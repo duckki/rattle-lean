@@ -1,0 +1,168 @@
+-- Observations on deterministic inputs shared with Generated.lean.
+from Prim.Native.Nat use ℕ, ◌/◌
+from RattleIntegers.Integer use ℤ, pos, negsuc
+from RattleIeee.Float use Format, binary32, binary64
+from RattleIeee.Bits use to_bits, of_bits
+from RattleIeee.Convert use rounded
+use RattleIeee.Arithmetic as F
+from RattleLanguage.Syntax use
+    IntTy, Ty, Term, u8, u16, u32, u64, u128, i8, i16, i32, i64, i128, usize, isize, raw_pointer,
+    bool, named, int, simd, array, maybe_uninit, generic, const_term, type_term, named_term,
+    array_term, simd_term, impl_term, apply_term, part_term, strict, wrapping, saturating,
+    add, sub, mul, div, rem, shl, shr, rotate_left, rotate_right
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Target use Target, x86_64, little_endian
+from RattleLanguage.Value use Value, Provenance, to_block, no_provenance, from_bits, width
+from RattleLanguage.Bytes use
+    byte_number, digits, number_bytes, overwrite, range, read_provenance, to_list
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Layout.Shapes use Field, Shape
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Types use
+    Concrete, Declarations, Environment, a_const, concrete_type, instance_of, instantiate, scalar, to_args
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, expose, store, map_pages
+from RattleLanguage.Options use bind, traverse
+from RattleLanguageTests.Targets use narrow, reversed
+from RattleMemory.Memory use pointer_into
+from RattleMemory.Result use Result, done
+from RattleDenotation.Operations use atomic_load, swap, compare_exchange
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use Outcome, State, running, halted
+from RattleMachine.History use Access
+from RattleMachine.World use Sleeper
+from RattleMachineTests.Build use first_call, over
+use RattleMachineTests.Deadlock as D
+from RattleMachineTests.Run use Schedule, first_memory, first_state, ending_from
+from RattleMachineTests.Script use no_scripts
+from CheckGenerated.Layouts use declarations
+from CheckGenerated.Blocks use after, cast, read, x, two_locals, with_a_hole
+from CheckGenerated.Generics use impls
+from CheckGenerated.Threads use atomic_message, contended, counting, early_free, mixed_sizes
+from CheckGenerated.Litmus use weak, strong, a_byte, put, outcomes, below
+from CheckGenerated.Parts use ring, signal
+from std.Bool use Bool, true, false
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, some, none, map as option_map
+from native.List use get_elem?, length
+
+abbrev integer_ops : IntTy → ℤ → ℤ → List (Option Value)
+integer_ops ty a b = map (λ op. int_binary op ty a b) [
+  add strict, sub strict, mul strict, div strict, rem strict,
+  add wrapping, sub wrapping, mul wrapping, div wrapping, rem wrapping,
+  add saturating, sub saturating, mul saturating, div saturating, rem saturating
+]
+
+abbrev shifts : IntTy → ℤ → ℤ → List (Option Value)
+shifts ty a b = map (λ op. int_binary op ty a b)
+    [ shl strict, shr strict, shl wrapping, shr wrapping, rotate_left, rotate_right ]
+
+abbrev rounding : Format → ℕ → List ℕ
+rounding f bits = map (λ mode. to_bits f (F.to_whole mode f (of_bits f bits)))
+    [ F.toward_zero, F.toward_negative, F.toward_positive, F.ties_away, F.ties_even ]
+
+abbrev converted : ℕ → ℕ
+converted bits = to_bits binary32 (rounded binary32 (of_bits binary64 bits))
+
+abbrev floating : Format → ℕ → ℕ → ℕ → List ℕ
+floating f a b c =
+    let x = of_bits f a in
+    let y = of_bits f b in
+    map (to_bits f) [ F.add f x y, F.sub f x y, F.mul f x y, F.div f x y, F.rem f x y,
+                      F.mul_add f x y (of_bits f c) ]
+
+abbrev encoded : Target → IntTy → ℕ → Option (List ℕ)
+encoded target ty bits =
+    bind ((int_layout target ty).encode 0 (Value.int ty (from_bits ty bits)))
+      λ bytes. traverse byte_number (to_list (width ty / 8) bytes)
+
+abbrev Details : Type 0
+Details = List (List ℕ) × ℕ × ℕ × List (Option ℕ) × Option ℕ
+
+abbrev details : Shape → Details
+details shape = (map (map λ (field : Field). field.offset) shape.variants, shape.tag.start,
+    shape.tag.size, shape.tags, shape.untagged)
+
+abbrev LayoutView : Type 0
+LayoutView = Option (ℕ × ℕ × Bool × ℕ × ℕ × ℕ × ℕ × Option Details)
+
+abbrev inspect_layout : Declarations → Concrete → LayoutView
+inspect_layout d t =
+    bind (layout_of d t) λ l.
+    some (l.size, l.align, l.inhabited, l.niche.bytes.start, l.niche.bytes.size,
+          l.niche.numbers.start, l.niche.numbers.size, option_map details (shape_of d t))
+
+abbrev layout_view : Target → Ty → LayoutView
+layout_view target ty =
+    bind (concrete_type target [] ty) (inspect_layout (declarations target))
+
+abbrev ring_view : Target → IntTy → ℕ → LayoutView
+ring_view target ty n =
+    inspect_layout (record (declarations target) { types = get_elem? [ ring ] })
+      (instance_of 0 (to_args [ scalar (int ty), a_const n ]))
+
+abbrev environment : Target → ℕ → List Concrete → List Term → Option Environment
+environment target count args terms =
+    instantiate (record (declarations target) { impls = get_elem? impls }) (over count terms) args
+
+abbrev stack : ℕ → ℕ → ℕ → List (Result (Option ℕ))
+stack block address size =
+    let p = pointer_into block address in
+    let reused = after (allocate_stack 8 8) 64 (after (free_stack x 8) tt two_locals) in
+    [ read p size two_locals, read p size reused ]
+
+abbrev allocate_at : ℕ → ℕ → Result (Option ℕ)
+allocate_at address align =
+    read (pointer_into 2 address) 1 (after (allocate_stack 8 align) address two_locals)
+
+abbrev write_at : ℕ → ℕ → ℕ → Result (Option ℕ)
+write_at block address size =
+    let bytes = number_bytes little_endian size 67305985 no_provenance in
+    read x 8 (after (store (pointer_into block address) size size bytes) tt two_locals)
+
+abbrev mapping : ℕ → ℕ → List (Result (Option ℕ))
+mapping block address =
+    let p = pointer_into block address in
+    [ read p 8 with_a_hole, read p 8 (after (map_pages 4096) (some 8192) with_a_hole) ]
+
+abbrev exposed : ℕ → List (Result Provenance)
+exposed address =
+    let visible = after (expose x) tt two_locals in
+    [ cast address two_locals, cast address visible,
+      cast address (after (allocate_stack 8 8) 64 (after (free_stack x 8) tt visible)) ]
+
+abbrev splice : ℕ → ℕ → Provenance
+splice n other = read_provenance 8
+    (overwrite (range 0 n) (digits 64 (to_block 0)) (digits 64 (to_block other)))
+
+abbrev run_case : Program → Schedule → Option (Outcome × List Event)
+run_case p schedule =
+    let scripts = no_scripts p in
+    ending_from p scripts (first_call p []) schedule (first_memory p scripts)
+
+abbrev message : Program
+message = atomic_message
+
+abbrev Snapshot : Type 0
+Snapshot = Option Outcome × ℕ × List (ℕ × ℕ × ℕ × Bool × Bool)
+    × List (Bool × Bool × Bool) × List (ℕ × ℕ × Bool) × List Event
+
+abbrev state_view : State → Snapshot
+state_view (halted outcome trace) = (some outcome, 0, [], [], [], trace)
+state_view (running threads world) =
+    let h = world.history in
+    let accesses = map (λ (a : Access). (a.location.block, a.location.addresses.start,
+        a.location.addresses.size, a.writes, a.is_atomic)) h.accesses in
+    let views = map (λ i. (h.views 0 i, h.views 1 i, h.fenced i)) (below (length h.accesses)) in
+    let sleepers = map (λ (s : Sleeper). (s.thread, s.address, s.has_timeout)) world.sleepers in
+    (none, length threads, accesses, views, sleepers, world.trace)
+
+abbrev snapshot : Program → D.Turns → Option Snapshot
+snapshot p turns =
+    let scripts = no_scripts p in
+    elim (first_memory p scripts) [
+      | done memory ↦
+          let initial = first_state p scripts (first_call p []) [] memory in
+          some (state_view (D.state_at p (D.take_turns p turns initial).0))
+      | _ ↦ none
+    ]

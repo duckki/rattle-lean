@@ -35,7 +35,7 @@ Git checkout at the pinned revision. It defaults to `../rattle`.
 | `make audit` | Structural checks, normalized equations and Lean elaboration | Rattle checkout |
 | `make coverage` | Inventory of named test statements and their status | Rattle checkout |
 | `make reference-tests` | AnTT checks of the six upstream test libraries | Rattle checkout and AnTT |
-| `make differential` | Lean tests and live comparisons of semantics, packed MIR and the frontend | Rattle checkout, AnTT and the named core module |
+| `make differential` | Lean tests, fixed and generated semantic comparisons, packed MIR and the frontend | Rattle checkout, AnTT and the named core module |
 | `make verify` | All of the above | Same as `make differential` |
 | `make compiler-check` | Separate check of files emitted by `mir` and `verdict --mir` | Rattle checkout and self-hosted compiler on x86-64 Linux |
 
@@ -119,21 +119,46 @@ diff, adjust the pin and inventory, and rerun every check.
 
 ## 2. Differential execution
 
-[The paired drivers](../tests/reference) evaluate fixed inputs in AnTT and
-Lean. The comparison preserves values, constructor names, field order,
+[The paired drivers](../tests/reference) evaluate fixed and generated inputs
+in AnTT and Lean. The comparison preserves values, constructor names, field order,
 argument grouping and list tails while accounting for namespaces and the
 two printers' syntax. Inspect `output.txt` and `lean.txt` in each check's
 directory on a mismatch. Keep each counterexample as a regression test.
 
-| Layer | Live observations in `CheckSemantics` | Next comparisons |
+| Layer | Fixed observations in `CheckSemantics` | Generated observations in `CheckGenerated` |
 |---|---|---|
-| Integers | Signed division, remainder and floor division | Generated sign and width boundaries |
-| IEEE | Binary32 addition, zeros, subnormals, infinities and NaN bits | Other operations, binary64 and rounding modes |
-| Language | Struct layout on three targets | Type instantiation, encodings and operator results |
-| Trees | Distinct answers to a request and both branches of a corecursive `M` | Longer prefixes, choices, faults and divergence |
-| Denotation | Coroutine label lookup, call requests and their continuations | Memory effects and choices within functions |
-| Memory | Stored value and mapped pages around a hole | Provenance, aliasing and impossible choices |
-| Machine | Calls, faults, vectors, generics, provenance, competing schedules, rejected choices, atomic outcomes, deadlocks and a refusal trace | Per-step state, more schedules and platform exchanges |
+| Integer arithmetic | Signed division, remainder and floor division | 270 inputs across signed and unsigned 8–128-bit types, strict, wrapping and saturating operations, shifts and rotations |
+| IEEE | Binary32 addition, zeros, subnormals, infinities and NaN bits | 136 inputs covering binary32 and binary64 arithmetic, fused multiply-add, five rounding modes and narrowing to binary32 |
+| Language | Struct layout on three targets | 252 inputs covering integer encoding, generic arguments, witness terms, layouts and enum tags on three targets |
+| Trees | Distinct answers to a request and both branches of a corecursive `M` | No direct probes |
+| Denotation | Coroutine label lookup, call requests and their continuations | No direct probes |
+| Memory | Stored value and mapped pages around a hole | 163 inputs covering overlapping accesses, allocation, free and reuse, remapping, exposed addresses and split pointer provenance |
+| Machine | Calls, faults, vectors, generics, provenance, competing schedules, rejected choices, atomic outcomes, deadlocks and a refusal trace | 129 inputs covering schedules, read hints, intermediate states and atomic operations |
+
+### Replaying generated inputs
+
+[The generator](../tools/verify/generated.py) enumerates 950 distinct input
+expressions in a fixed order. Each expression goes to both
+[AnTT](../tests/reference/Generated.antt) and [Lean](../tests/reference/Generated.lean).
+AnTT supplies the expected result. One input can produce a list of results,
+such as the 15 combinations of arithmetic operation and overflow mode.
+The generator constructs floating-point bit patterns with integer arithmetic.
+It tests large array counts through instantiation alone and uses small counts
+for layouts, including `Ring<T, N>`.
+
+Inspect `build/verify/CheckGenerated/cases.tsv` for the group, input and
+both results. To rerun a subset, pass a substring of the input column.
+The command replaces the generated report with the selected rows.
+
+```sh
+lake test
+ANTT=/path/to/antt python3 tools/verify/generated.py 'integer_ops i8 (negsuc 127) (negsuc 0)'
+```
+
+Omit the substring to rerun all 950 inputs. This check needs the pinned
+checkout and AnTT. The named core module is only needed for the frontend.
+
+### Execution observations and limits
 
 The denotation drivers inspect a call to function 7 and resume the caller
 with five different replies. They compare the callee, arguments, expected
@@ -141,7 +166,7 @@ result type and the next return or fault. The caller adds one to the reply.
 Values 0, 41 and 254 yield 1, 42 and 255. Overflow and a reply of type
 `unit` both fault.
 
-Machine comparisons use the upstream test placement, target, 2,000 units
+Whole-program comparisons use the upstream test placement, target, 2,000 units
 of fuel, and matching schedules and hints. The toy Linux platform exists only
 in tests. Vector comparisons include masked scatter and gather, a race
 that depends on the active lanes and a generic 128-bit operation on three
@@ -157,10 +182,21 @@ and a child that can wake its parent. The
 stops a thread's turn when it sleeps and checks each thread for blocking
 or completion after the prescribed turns.
 
+The generated machine inputs include 40 schedules with thread IDs and
+hints, 12 litmus programs and 77 snapshots. The schedules include all six
+interleavings of two reads and two writes, each with four pairs of read
+hints. The litmus programs include swap and compare-exchange. Snapshots
+use the deadlock driver's thread IDs and step budgets with hint zero.
+They compare thread counts, access locations and flags, both threads'
+views and the fence view at recorded accesses, sleepers, traces and any
+terminal outcome. The observations cover selected prefixes of message
+passing and futex programs and omit the full memory and continuations.
+
 A fault is an outcome. Both whole-program runners can give `none` for
-exhausted fuel or an impossible choice. Separating those causes requires
-more detailed observations. Add deterministic generated cases with
-reproducible seeds.
+exhausted fuel or an impossible choice. The memory probes distinguish
+`undefined` from `impossible` directly. Remaining work includes separating
+the causes of `none` in whole-program runs, longer tree prefixes, choices,
+faults and divergence, memory effects within functions and platform exchanges.
 
 ### Independent validation of `AnTT.M`
 

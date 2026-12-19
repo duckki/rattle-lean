@@ -4,7 +4,7 @@ import shutil
 
 import mir_types
 from common import OUT, RATTLE, SEMANTICS, check_source, output, require
-from observations import tokens
+from observations import record_source, record_values, tokens
 from reference import DRIVERS, evaluate, mounts, project
 
 INTERNAL = RATTLE / "compiler/mir/specs/Internal"
@@ -175,26 +175,17 @@ def literal(data):
 def check_values(src, results, samples, actual):
     # Parser.parse is total, even on invalid bytes. Only observe values
     # after AnTT and Lean both accept the corresponding byte sequence.
-    fields, values = [], []
-    for i, (name, _, data, _) in enumerate(samples):
+    expressions = []
+    for name, _, data, _ in samples:
         ty, convert = meaning(name, results[name])
-        fields.append(f"  pub sample_{i} : {ty}\n")
-        values.append(f"  sample_{i} = {convert} (parse G.{name} {literal(data)});\n")
+        expressions.append((ty, f"{convert} (parse G.{name} {literal(data)})"))
     header = (DRIVERS / "Grammar.antt").read_text()
     (src / "Lib.antt").write_text("pub mod Probe\n")
-    (src / "Probe.antt").write_text(header + "\npub record Results : Type 0 where\n" + "".join(fields)
-                                    + "\nabbrev pub observed : Results\nobserved = record {\n"
-                                    + "".join(values) + "}\n")
-    observed = evaluate(src)
+    (src / "Probe.antt").write_text(record_source(header, expressions))
+    reference = record_values(evaluate(src), len(samples))
     (src.parent / "lean.txt").write_text("\n".join(actual) + "\n")
-    require(observed.startswith("record {") and observed.endswith("}"), "Unexpected MIR values")
-    body = observed.removeprefix("record {").removesuffix("}")
-    reference = re.split(r"(?:^|; )sample_(\d+) = ", body)
-    require(len(reference) == 2 * len(samples) + 1 and len(samples) == len(actual),
-            f"Unexpected MIR value count. See {src.parent}")
-    for i, ((name, label, data, _), lean) in enumerate(zip(samples, actual)):
-        index, antt = reference[2 * i + 1:2 * i + 3]
-        require(index == str(i), f"Missing MIR sample {i}")
+    require(len(samples) == len(actual), f"Unexpected MIR value count. See {src.parent}")
+    for (name, label, data, _), antt, lean in zip(samples, reference, actual):
         check_value(name, label, data, antt, lean)
 
 

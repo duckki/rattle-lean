@@ -1,6 +1,7 @@
 """Compare compact test observations. The two pretty printers use different notation."""
 from itertools import zip_longest
 
+import generated
 import grammar
 import reference
 from common import OUT, check_source, output, require
@@ -25,6 +26,7 @@ def main():
     check_source()
     grammar.compare()
     compare("Observations", "CheckSemantics", reference.observations())
+    generated.compare()
     compare("Frontend", "CheckFrontend", reference.frontend())
 
 

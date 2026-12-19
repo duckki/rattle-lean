@@ -73,11 +73,28 @@ def frontend():
     return evaluate(src)
 
 
-def observations():
+def examples_project(name, examples):
     libraries = mounts(SEMANTICS / "machine/tests")
     libraries["RattleMachineTests"] = SEMANTICS / "machine/tests"
-    src = project("CheckSemantics", libraries)
+    src = project(name, libraries)
     # Keep upstream helper bodies intact. Make them visible only in the temporary project.
+    modules = [path.split("/")[1] for path in examples]
+    for path, helpers in examples.items():
+        layer, module = path.split("/")
+        text = (SEMANTICS / layer / "tests/src" / (module + ".antt")).read_text()
+        # Private imports must resolve to their copies in the same test library.
+        for private in modules:
+            text = text.replace(f"from RattleMachineTests.{private} use", f"from {name}.{private} use")
+        for helper in helpers:
+            signature = f"abbrev {helper} :"
+            require(text.count(signature) == 1, f"Missing {path}.{helper}")
+            text = text.replace(signature, f"abbrev pub {helper} :")
+        (src / (module + ".antt")).write_text(text)
+    (src / "Lib.antt").write_text("".join(f"pub mod {m}\n" for m in modules + ["Probe"]))
+    return src
+
+
+def observations():
     examples = {
         "language/Layouts": ["measure"],
         "memory/Blocks": ["read", "x", "two_locals", "page", "with_a_hole"],
@@ -93,20 +110,7 @@ def observations():
         "machine/Generics": ["linked", "grow_and_consume"],
         "machine/Pointers": ["copied_as"],
     }
-    modules = []
-    for path, helpers in examples.items():
-        layer, name = path.split("/")
-        modules.append(name)
-        text = (SEMANTICS / layer / "tests/src" / (name + ".antt")).read_text()
-        # Private imports must resolve to their copies in the same test library.
-        for private in ("Threads", "SystemCalls"):
-            text = text.replace(f"from RattleMachineTests.{private} use", f"from CheckSemantics.{private} use")
-        for helper in helpers:
-            signature = f"abbrev {helper} :"
-            require(text.count(signature) == 1, f"Missing {path}.{helper}")
-            text = text.replace(signature, f"abbrev pub {helper} :")
-        (src / (name + ".antt")).write_text(text)
-    (src / "Lib.antt").write_text("".join(f"pub mod {m}\n" for m in modules + ["Probe"]))
+    src = examples_project("CheckSemantics", examples)
     shutil.copyfile(DRIVERS / "Observations.antt", src / "Probe.antt")
     return evaluate(src)
 

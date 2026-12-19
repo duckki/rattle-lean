@@ -147,6 +147,9 @@ of all 450 named upstream test statements and lists sampled and proof-only
 cases separately. With AnTT and a stage 0 named core module, `make verify`
 also checks the upstream tests and compares live results across all seven
 semantics libraries, the packed MIR reader and the reference frontend.
+The semantic comparisons include [950 reproducible inputs](docs/plan.md#replaying-generated-inputs)
+for integer boundaries, floating-point rounding, memory and pointer
+provenance, generic types and layouts, and concurrent execution.
 The reader comparison checks 646 acceptance decisions and all 381
 accepted values, covering 225 tags and 10 records.
 

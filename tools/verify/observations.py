@@ -40,3 +40,22 @@ def tokens(text):
             item = "∷"
         yield item
     require(not stack, "Unterminated observation")
+
+
+def record_source(header, expressions):
+    """Batch heterogeneous AnTT probes in one record with numbered fields."""
+    fields, values = [], []
+    for i, (ty, expr) in enumerate(expressions):
+        fields.append(f"  pub sample_{i} : {ty}\n")
+        values.append(f"  sample_{i} = {expr};\n")
+    return (header + "\npub record Results : Type 0 where\n" + "".join(fields)
+            + "\nabbrev pub observed : Results\nobserved = record {\n" + "".join(values) + "}\n")
+
+
+def record_values(observed, count):
+    require(observed.startswith("record {") and observed.endswith("}"), "Unexpected AnTT record")
+    body = observed.removeprefix("record {").removesuffix("}")
+    parts = re.split(r"(?:^|; )sample_(\d+) = ", body)
+    require(not parts[0] and parts[1::2] == list(map(str, range(count))),
+            f"Expected {count} ordered AnTT samples, got {len(parts) // 2}")
+    return parts[2::2]
