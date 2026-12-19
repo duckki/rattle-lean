@@ -12,6 +12,8 @@ fmt:
 	time lake exe fmt
 
 audit: all
+	python3 tools/verify/test_bodies.py
+	python3 tools/verify/bodies.py
 	python3 tools/verify/audit.py
 
 test: all

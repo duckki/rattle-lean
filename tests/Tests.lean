@@ -2,6 +2,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 import Rattle
+import Checks.Evaluation
 import Logic.Semantics.Denotation.Labels
 import Logic.Semantics.Ieee.Hardware
 import Logic.Semantics.Language.Enums
@@ -340,6 +341,8 @@ def main (args : List String) : IO Unit := do
     (MIR.decode (← IO.FS.readBinFile "tests/fixtures/malformed.rtm")).toOption.isNone
   checkExamples
   checkObservations
+  expect "bounded array and vector layouts" Tests.Checks.Evaluation.layouts
+  expect "M cache boundary" Tests.Checks.Evaluation.cacheBoundary
   checkReader
   DecoderTests.checkFields
   DecoderTests.checkRepeat

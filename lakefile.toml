@@ -24,4 +24,4 @@ root = "FmtLauncher"
 [[lean_lib]]
 name = "SemanticTests"
 srcDir = "tests"
-globs = ["Logic.Semantics.**"]
+globs = ["Logic.Semantics.**", "Checks.**"]

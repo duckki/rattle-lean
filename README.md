@@ -134,14 +134,17 @@ of the program.
 
 ## Verifying the port
 
-`lake test` runs [semantic examples](tests/Logic/Semantics) and
+`lake test` checks the [observation laws of `AnTT.M`](tests/Checks/M.lean),
+[evaluation limits](tests/Checks/Evaluation.lean),
+[semantic examples](tests/Logic/Semantics) and
 [MIR regression tests](tests/Tests.lean) without a Rattle checkout.
 It checks decoding, linking, interpretation and equality after compiling
 dumped Lean source. The [binary fixtures](tests/fixtures) are synthetic.
 Files written by the self-hosted Rattle compiler remain untested.
 
 With the pinned Rattle checkout, `make audit` checks the definition inventory
-and `make coverage` lists upstream examples and their status. With AnTT and a
+and compares normalized equation bodies. `make coverage` lists upstream
+examples and their status. With AnTT and a
 stage 0 named core module, `make verify` also checks the upstream tests and
 compares live results across all seven semantics libraries, the packed MIR
 reader and the reference frontend. See the [verification plan](docs/plan.md)

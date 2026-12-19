@@ -132,6 +132,15 @@ def main():
 import Rattle
 open Lean Rattle Rattle.Integers Rattle.Language
 
+-- Check the five notation equations against the reductions in the source.
+example (a b : ℤ) : (a ≥ℤ b) = (b ≤ℤ a) := rfl
+example (a b : ℤ) : (a >ℤ b) = (b <ℤ a) := rfl
+example (s : Statement) (rest : Body) : (s ⨾ rest) = Body.seq s rest := rfl
+example {A B : Type} (x : Option A) (f : A → Option B) :
+    (x >>= f) = Rattle.Language.bind x f := by cases x <;> rfl
+example {B : Type} (x : Memory.Result Unit) (y : Memory.Result B) :
+    (x >> y) = (x >>= fun _ => y) := rfl
+
 def checkMembers (n : Name) (recordType : Bool) (expected : Array Name) :
     Elab.Command.CommandElabM Unit := do
   let env ← getEnv

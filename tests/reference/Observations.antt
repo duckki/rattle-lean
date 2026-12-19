@@ -1,7 +1,9 @@
 -- Observations of the pinned semantics and their upstream examples.
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌
+use std.M
+from std.Bool use Bool, true, false, cond
 from RattleIntegers.Integer use ℤ, negsuc, pos, floor_div, ◌/ℤ◌, ◌%ℤ◌
 from RattleIeee.Float use binary32
 from RattleIeee.Bits use of_bits, to_bits
@@ -50,10 +52,23 @@ mapping = program x86_64 []
     [ fn [] unit [ raw_pointer ] λ page.
         page ≔ intrinsic map_pages [ word 8 ] ⨾ return (constant unit 0) ⨾ skip ]
 
+abbrev grow : ℕ → M.F ℕ (λ _. Bool) ℕ
+grow n = (n, λ b. cond b (n + 3) (n + 1))
+
+abbrev branches : List ℕ
+branches =
+    let tree = M.corec ℕ (λ _. Bool) grow 0 in
+    let view = M.out _ _ (M.hold _ _ (M.out _ _ tree)) in
+    let left = M.out _ _ (view.1 false) in
+    let right = M.out _ _ (view.1 true) in
+    [ view.0, left.0, right.0, (M.out _ _ (left.1 false)).0, (M.out _ _ (left.1 true)).0,
+      (M.out _ _ (right.1 false)).0, (M.out _ _ (right.1 true)).0 ]
+
 abbrev pub observed :
-    List (ℤ × ℤ × ℤ) × List ℕ × List (Option (ℕ × ℕ)) × List (Option ℕ)
+    List ℕ × List (ℤ × ℤ × ℤ) × List ℕ × List (Option (ℕ × ℕ)) × List (Option ℕ)
     × List (Option Body) × List (Result (Option ℕ)) × List (Option (Outcome × List Event))
 observed = (
+  branches,
   map (λ n. (n /ℤ negsuc 2, n %ℤ pos 3, floor_div n 3))
     [ negsuc 6, negsuc 0, pos 0, pos 7, pos 18446744073709551616 ],
   map (λ n. to_bits binary32 (add binary32 (of_bits binary32 n) (of_bits binary32 n)))

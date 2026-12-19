@@ -14,6 +14,7 @@ open Tests.Memory.Blocks Tests.Machine.Programs Tests.Machine.Threads
     IO.println
       (reprStr
         (
+          Tests.Checks.Evaluation.branchObservations,
           integers.map (fun n => (n /ℤ .negsuc 2, n %ℤ .pos 3, floor_div n 3)),
           bits.map
             (fun n =>
