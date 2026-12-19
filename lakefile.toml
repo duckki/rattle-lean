@@ -1,0 +1,17 @@
+name = "rattle"
+version = "0.1.0"
+leanOptions = { autoImplicit = false }
+defaultTargets = ["Rattle", "rattle"]
+testDriver = "rattleTests"
+
+[[lean_lib]]
+name = "Rattle"
+
+[[lean_exe]]
+name = "rattle"
+root = "Main"
+
+[[lean_exe]]
+name = "rattleTests"
+root = "Tests"
+srcDir = "tests"
