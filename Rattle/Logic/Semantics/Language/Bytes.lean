@@ -43,7 +43,10 @@ def from_offset : Nat → Bytes → Bytes
   | offset, bytes, i => bytes (offset + i)
 
 def overwrite : Range → (new old : Bytes) → Bytes
-  | r, new, old, i => (match (in_range r i) with | true => new (i - r.start) | false => old i)
+  | r, new, old, i =>
+      (match (in_range r i) with
+        | true => new (i - r.start)
+        | false => old i)
 
 def from_list : List Byte → Bytes
   | [], _ => uninit
@@ -66,9 +69,9 @@ def byte_number : Byte → Option Nat
 def read_digits : (size : Nat) → Bytes → Option Nat
   | 0, _ => some 0
   | (Nat.succ size), bytes => do
-    let low ← byte_number (bytes 0)
-    let high ← read_digits size fun i => bytes (Nat.succ i)
-    some (low + 256 * high)
+      let low ← byte_number (bytes 0)
+      let high ← read_digits size fun i => bytes (Nat.succ i)
+      some (low + 256 * high)
 
 -- Converts between that order and the order in memory, in either direction.
 def in_order : Endianness → (size : Nat) → Bytes → Bytes
@@ -90,7 +93,8 @@ def byte_provenance : Byte → Provenance
 def same_provenance : Provenance → Provenance → Bool
   | Provenance.no_provenance, Provenance.no_provenance => true
   | (Provenance.to_block a), (Provenance.to_block b) => eqb a b
-  | (Provenance.to_function a f), (Provenance.to_function b g) => eqb a b && same_callee f g
+  | (Provenance.to_function a f), (Provenance.to_function b g) =>
+      eqb a b && same_callee f g
   | (Provenance.to_table a v), (Provenance.to_table b w) => eqb a b && same_type v w
   | (Provenance.to_c_function a f), (Provenance.to_c_function b g) => eqb a b && eqb f g
   | _, _ => false
@@ -99,6 +103,7 @@ def same_provenance : Provenance → Provenance → Bool
 def read_provenance : (size : Nat) → Bytes → Provenance
   | size, bytes =>
       let first := byte_provenance (bytes 0);
-      cond (all_below size fun i => same_provenance (byte_provenance (bytes i)) first) first Provenance.no_provenance
+      cond (all_below size fun i => same_provenance (byte_provenance (bytes i)) first)
+        first Provenance.no_provenance
 
 end Rattle.Language

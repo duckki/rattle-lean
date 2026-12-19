@@ -15,19 +15,22 @@ open IntTy
 -- crate supports.
 -- The system call that shows a panic's text. Every target has it, and a platform's row may do nothing.
 def is_report : (name : String) → Bool
-  | name => (match (compare "report" name) with | _root_.Ordering.eq => true | _ => false)
+  | name =>
+      (match (compare "report" name) with
+        | _root_.Ordering.eq => true
+        | _ => false)
 
 inductive PointerSize : Type where
   | bits32 : PointerSize
   | bits64 : PointerSize
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open PointerSize
 
 inductive Endianness : Type where
   | little_endian : Endianness
   | big_endian : Endianness
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Endianness
 
@@ -50,22 +53,26 @@ structure Target : Type where
   has_threads : Bool
   has_thread_locals : Bool
 
-def x86_64 : Target := {
-  pointer_size := PointerSize.bits64,
-  pointer_align := 8,
-  int_max_align := 16,
-  are_powers := ⟨3, 4, rfl, rfl⟩,
-  endianness := Endianness.little_endian,
-  max_atomic_size := 8,
-  has_fetch := fun _ _ => false,
-  page_size := 4096,
-  has_system_calls := true,
-  has_mapping := true,
-  has_threads := true,
-  has_thread_locals := true
-}
+def x86_64 : Target :=
+  {
+    pointer_size := PointerSize.bits64,
+    pointer_align := 8,
+    int_max_align := 16,
+    are_powers := ⟨3, 4, rfl, rfl⟩,
+    endianness := Endianness.little_endian,
+    max_atomic_size := 8,
+    has_fetch := fun _ _ => false,
+    page_size := 4096,
+    has_system_calls := true,
+    has_mapping := true,
+    has_threads := true,
+    has_thread_locals := true
+  }
 
-def word_bytes (target : Target) : Nat := (match target.pointer_size with | PointerSize.bits32 => 4 | PointerSize.bits64 => 8)
+def word_bytes (target : Target) : Nat :=
+  (match target.pointer_size with
+    | PointerSize.bits32 => 4
+    | PointerSize.bits64 => 8)
 
 def address_space (target : Target) : Nat := 256 ^ (word_bytes target)
 
@@ -75,9 +82,15 @@ def max_type_size (target : Target) : Nat := (address_space target) / 2 - 1
 -- The largest power of two that fits `isize`.
 def max_align (target : Target) : Nat := (address_space target) / 4
 
-def unsigned_word (target : Target) : IntTy := (match target.pointer_size with | PointerSize.bits32 => IntTy.u32 | PointerSize.bits64 => IntTy.u64)
+def unsigned_word (target : Target) : IntTy :=
+  (match target.pointer_size with
+    | PointerSize.bits32 => IntTy.u32
+    | PointerSize.bits64 => IntTy.u64)
 
-def signed_word (target : Target) : IntTy := (match target.pointer_size with | PointerSize.bits32 => IntTy.i32 | PointerSize.bits64 => IntTy.i64)
+def signed_word (target : Target) : IntTy :=
+  (match target.pointer_size with
+    | PointerSize.bits32 => IntTy.i32
+    | PointerSize.bits64 => IntTy.i64)
 
 def int_align (target : Target) : (size : Nat) → Nat
   | size => min size target.int_max_align

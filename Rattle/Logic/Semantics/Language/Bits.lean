@@ -31,22 +31,29 @@ def bits_reversed (width : Nat) : (bits : Nat) → Nat
   | bits => from_places width fun place => bit_at bits (width - 1 - place)
 
 def bytes_swapped (width : Nat) : (bits : Nat) → Nat
-  | bits => from_places width fun place => bit_at bits (width - 8 - place / 8 * 8 + place % 8)
+  | bits =>
+      from_places width fun place => bit_at bits (width - 8 - place / 8 * 8 + place % 8)
 
 -- The low bits, spread over the places where the mask is set.
 def deposited (width : Nat) : (bits mask : Nat) → Nat
   | bits, mask =>
-      from_places width fun place => bit_at mask place && bit_at bits (count_places place (bit_at mask))
+      from_places width
+        fun place => bit_at mask place && bit_at bits (count_places place (bit_at mask))
 
 -- The bits where the mask is set, packed into the low places.
 def extracted (width : Nat) : (bits mask : Nat) → Nat
-  | bits, mask => sum_places width fun place =>
-      cond (bit_at mask place && bit_at bits place) (2 ^ count_places place (bit_at mask)) 0
+  | bits, mask =>
+      sum_places width
+        fun place =>
+          cond (bit_at mask place && bit_at bits place)
+            (2 ^ count_places place (bit_at mask)) 0
 
 -- The low bits of a product whose additions are exclusive ors.
 def carryless_product (width : Nat) : (a b : Nat) → Nat
   | a, b =>
       (from_places width)
-        fun place => eqb (count_places (place + 1) (fun i => bit_at a i && bit_at b (place - i)) % 2) 1
+        fun place =>
+          eqb (count_places (place + 1) (fun i => bit_at a i && bit_at b (place - i)) % 2)
+            1
 
 end Rattle.Language

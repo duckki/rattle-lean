@@ -15,3 +15,8 @@ root = "Main"
 name = "rattleTests"
 root = "Tests"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "fmt"
+srcDir = "tools"
+root = "FmtLauncher"

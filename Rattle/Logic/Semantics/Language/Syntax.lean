@@ -44,7 +44,7 @@ inductive IntTy : Type where
   | i32 : IntTy
   | i64 : IntTy
   | i128 : IntTy
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open IntTy
 
@@ -60,11 +60,14 @@ inductive Ty : Type where
   | float : Ieee.Format → Ty  -- `f32` or `f64`, with every bit pattern
   | maybe_nan : Ieee.Format → Ty  -- that format's numbers, and one NaN that has no bits
   | array : Ty → (length : Nat) → Ty
-  | simd : (lane : Ty) → (count : Nat) → Ty  -- a vector of scalars, whose count is a power of two
+  | simd
+    : (lane : Ty)
+      → (count : Nat)
+      → Ty  -- a vector of scalars, whose count is a power of two
   | named : TypeId → Ty
   | maybe_uninit : Ty → Ty  -- any bytes, with that type's size and alignment
   | generic : TermIndex → Ty
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Ty
 
@@ -81,21 +84,21 @@ inductive Term : Type where
   | part_term : (witness : TermIndex) → (index : Nat) → Term
   -- A witness with more arguments. A generic associated type is a part that is applied like this.
   | apply_term : (witness : TermIndex) → (arguments : List TermIndex) → Term
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Term
 
 structure Generics : Type where
   parameter_count : Nat
   terms : List Term
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 inductive Operand : Type where
   | copy : Local → Operand
   -- In two's complement, or a float's pattern. Zero also stands for `()`, `false` and an
   -- uninitialized `maybe_uninit`.
   | constant : Ty → (bits : Nat) → Operand
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Operand
 
@@ -108,7 +111,7 @@ inductive Place : Type where
   -- `usize` or an `isize`, and the address wraps.
   | further : Place → (count : Operand) → Place
   | unaligned : Place → Place  -- it and its parts may be at any address
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Place
 
@@ -118,19 +121,21 @@ open Place
 inductive GenericArg : Type where
   | known : TermIndex → GenericArg
   | from_table : (pointer : Operand) → GenericArg
-  | table_part : (pointer : Operand) → (index : Nat) → GenericArg  -- its `Self`, or a supertrait
-  deriving _root_.Repr, BEq, DecidableEq
+  | table_part
+    : (pointer : Operand) → (index : Nat) → GenericArg  -- its `Self`, or a supertrait
+deriving _root_.Repr, BEq, DecidableEq
 
 open GenericArg
 
 inductive FunctionRef : Type where
   | function : FunctionId → List GenericArg → FunctionRef
   -- The trait fixes how the method is called, so a witness of any other faults.
-  | method : (witness : GenericArg) → TraitId → (index : Nat) → List GenericArg → FunctionRef
+  | method
+    : (witness : GenericArg) → TraitId → (index : Nat) → List GenericArg → FunctionRef
   -- Rattle's function pointers and C's are called differently, so each faults on the other's.
   | indirect : (pointer : Operand) → FunctionRef
   | indirect_c : (pointer : Operand) → FunctionRef
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open FunctionRef
 
@@ -140,7 +145,7 @@ inductive Mode : Type where
   | wrapping : Mode  -- for integers
   | saturating : Mode  -- for integers
   | any_nan : Mode  -- for floats: the result is a `float`, and a NaN gets any NaN's bits
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Mode
 
@@ -158,7 +163,7 @@ inductive UnaryOp : Type where
   | canonical : UnaryOp
   | sqrt : Mode → UnaryOp
   | to_whole : Mode → Ieee.Rounding → UnaryOp
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open UnaryOp
 
@@ -191,7 +196,7 @@ inductive BinaryOp : Type where
   | gt : BinaryOp  -- pointers compare by address
   | ge : BinaryOp  -- pointers compare by address
   | three_way : BinaryOp  -- of integers or pointers: -1, 0 or 1, as an `i8`
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open BinaryOp
 
@@ -202,7 +207,7 @@ inductive WideOp : Type where
   | overflowing_mul : WideOp
   | widening_mul : WideOp
   | widening_carryless_mul : WideOp
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open WideOp
 
@@ -213,14 +218,14 @@ inductive BulkOp : Type where
   | copy_nonoverlapping : BulkOp
   | fill_bytes : BulkOp
   | compare_bytes : BulkOp
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open BulkOp
 
 inductive Ordering : Type where
   | acquire_release : Ordering
   | seq_cst : Ordering
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Rattle.Language.Ordering
 
@@ -254,7 +259,7 @@ inductive Intrinsic : Type where
   | wait : Intrinsic
   | wake : Intrinsic
   | system_call : (name : String) → Intrinsic  -- only a backend knows its number
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Intrinsic
 
@@ -295,7 +300,7 @@ inductive Rvalue : Type where
   | static_pointer : StaticId → Rvalue
   | thread_local_pointer : StaticId → Rvalue
   | intrinsic : Intrinsic → List Operand → Rvalue
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Rvalue
 
@@ -305,31 +310,41 @@ inductive Mask : Type where
   | top_bits : Operand → Mask  -- of a vector of integers
   | set_bits : Operand → Mask  -- of an unsigned integer that has a bit for each lane
   | first_lanes : (count : Operand) → Mask
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Mask
 
 -- `Vectors.antt` has the meanings. In `each_lane`, in `select` and as a fallback, a scalar stands
 -- for itself in every lane.
 inductive VectorOp : Type where
-  | each_lane : Rvalue → VectorOp  -- a scalar copy, operator, cast, funnel shift or address intrinsic
-  | all_ones_if : Rvalue → VectorOp  -- a test in each lane, as an integer of all ones or zero
-  | lane_indices : VectorOp  -- the integers 0, 1, 2 and so on, which have to fit the lane type
+  | each_lane
+    : Rvalue
+      → VectorOp  -- a scalar copy, operator, cast, funnel shift or address intrinsic
+  | all_ones_if
+    : Rvalue → VectorOp  -- a test in each lane, as an integer of all ones or zero
+  | lane_indices
+    : VectorOp  -- the integers 0, 1, 2 and so on, which have to fit the lane type
   | select : Mask → (on_true on_false : Operand) → VectorOp
-  | fold : BinaryOp → (start lanes : Operand) → VectorOp  -- from a scalar, and then lane 0 up
+  | fold
+    : BinaryOp → (start lanes : Operand) → VectorOp  -- from a scalar, and then lane 0 up
   -- Moving lanes. An index past the end faults, except in `swizzle`.
   | get_lane : (lanes index : Operand) → VectorOp
   | set_lane : (lanes index value : Operand) → VectorOp
-  | shuffle : (first second : Operand) → (indices : List Nat) → VectorOp  -- into `first`, then `second`
+  | shuffle
+    : (first second : Operand)
+      → (indices : List Nat)
+      → VectorOp  -- into `first`, then `second`
   | shuffle_by : (first second indices : Operand) → VectorOp
   -- Each index picks an integer from the table, or from its own block of it. Past the end it is 0.
   | swizzle : (block : Option Nat) → (table indices : Operand) → VectorOp
   -- Conversions.
   | to_bools : Mask → VectorOp
-  | to_bitmask : Operand → VectorOp  -- a `u64`, from up to 64 `bool`s or integers' top bits
+  | to_bitmask
+    : Operand → VectorOp  -- a `u64`, from up to 64 `bool`s or integers' top bits
   | from_array : Operand → VectorOp
   | to_array : Operand → VectorOp
-  | reinterpret : Operand → VectorOp  -- as if stored, then loaded as another vector of its size
+  | reinterpret
+    : Operand → VectorOp  -- as if stored, then loaded as another vector of its size
   -- Memory, from one pointer or from a vector of them. These go from lane 0 up, and touch only the
   -- lanes where the mask is true, so the others needn't exist.
   | masked_load : Mask → (pointer fallback : Operand) → VectorOp
@@ -339,7 +354,7 @@ inductive VectorOp : Type where
   -- Steps that processors have instructions for.
   | sha256_rounds : (state words : Operand) → VectorOp
   | sha256_schedule : (words : Operand) → VectorOp
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open VectorOp
 
@@ -383,7 +398,7 @@ inductive AbortKind : Type where
   -- this out.
   | type_overflow : AbortKind
   | table_overflow : AbortKind  -- there is no room for a table that is built at run time
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open AbortKind
 
@@ -395,15 +410,18 @@ mutual
     | bulk : (destination : Local) → BulkOp → List Operand → Statement
     | call : (destination : Local) → FunctionRef → (arguments : List Operand) → Statement
     -- Loads one of a witness's constants. A witness of another trait faults.
-    | read_constant : (destination : Local) → (witness : GenericArg) → TraitId → (index : Nat) → Statement
+    | read_constant
+      : (destination : Local)
+        → (witness : GenericArg)
+        → TraitId → (index : Nat) → Statement
     -- Runs a body with `pointer` set to fresh stack memory. A variable whose address is taken lives
     -- there.
     | with_storage : (pointer : Local) → Ty → Body → Statement
     -- Runs a body that has a table's witness as one more generic argument. So its variables can
     -- have types that a `dyn` hides. The witness, terms and variables are numbered on from those
     -- outside. A witness of another trait faults.
-    | with_witness :
-        (table : Operand) → TraitId → List Term → (variables : List Ty) → Body → Statement
+    | with_witness
+      : (table : Operand) → TraitId → List Term → (variables : List Ty) → Body → Statement
     | cond : (condition : Operand) → (on_true on_false : Body) → Statement
     | switch : Operand → Arms → Statement
     | block : Body → Statement
@@ -415,18 +433,18 @@ mutual
     | label : Nat → Statement  -- does nothing, but a coroutine can be resumed here
     | abort : AbortKind → Statement
     | unreachable : Statement
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 
   inductive Body : Type where
     | skip : Body
     | seq : Statement → Body → Body
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 
   -- A switch takes the first arm whose keys include the integer's bits.
   inductive Arms : Type where
     | arm : (keys : List Nat) → Body → Arms → Arms
     | otherwise : Body → Arms
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 end
 
 open Statement Body Arms
@@ -439,7 +457,7 @@ structure Function : Type where
   result : Ty
   variables : List Ty
   body : Body
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 def local_types : Function → List Ty
   | f => f.parameters ++ f.variables
@@ -455,17 +473,19 @@ structure Repr : Type where
   -- For a struct of one integer, such as `NonZero`: the first and last valid value, read as unsigned.
   -- The rest are its niche. The last may be too large, which suits a `usize` on every target.
   valid : Option (Nat × Nat)
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
-def default_repr : Repr := { orders := [], discriminants := [], tag := none, align := 1, valid := none }
+def default_repr : Repr :=
+  { orders := [], discriminants := [], tag := none, align := 1, valid := none }
 
 -- An enum lists the fields of each variant. A struct is an enum with one variant.
 structure TypeDefinition : Type where
   generics : Generics
   variants : List (List Ty)
   repr : Repr
-  hides_niche : Bool  -- for a cell, whose bytes can change while an enum around it is matched
-  deriving _root_.Repr, BEq, DecidableEq
+  hides_niche
+    : Bool  -- for a cell, whose bytes can change while an enum around it is matched
+deriving _root_.Repr, BEq, DecidableEq
 
 -- A constant can't be computed from a generic parameter, so building a table runs no code.
 inductive ImplConstant : Type where
@@ -473,7 +493,7 @@ inductive ImplConstant : Type where
   -- A constant of one of the impl's own witness parameters, as in `const N: u8 = T::N`.
   | forwarded : (parameter : TermIndex) → TraitId → (index : Nat) → ImplConstant
   | const_parameter : TermIndex → ImplConstant  -- as in `const N: usize = M`
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open ImplConstant
 
@@ -481,16 +501,17 @@ open ImplConstant
 structure Impl : Type where
   trait : TraitId
   generics : Generics
-  parts : List TermIndex  -- `Self`, associated types and supertraits, in the trait's order
+  parts
+    : List TermIndex  -- `Self`, associated types and supertraits, in the trait's order
   constants : List ImplConstant
   methods : List (FunctionId × List TermIndex)
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- Each thread gets its own copy on first use, filled with zeros. It has no destructor.
 structure ThreadLocal : Type where
   terms : List Term
   type : Ty
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- A value that the defining crate has already computed.
 mutual
@@ -501,12 +522,12 @@ mutual
     | function_constant : FunctionId → List TermIndex → Constant
     | table_constant : (witness : TermIndex) → Constant
     | static_constant : StaticId → (offset : Nat) → Constant
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 
   inductive Constants : Type where
     | no_constants : Constants
     | next_constant : Constant → Constants → Constants
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 end
 
 open Constant Constants
@@ -519,6 +540,6 @@ structure Static : Type where
   type : Ty
   initial : Constant
   writable : Bool
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 end Rattle.Language

@@ -25,18 +25,26 @@ open Held
 
 -- Forwarding goes to a smaller witness, so it needs no limit on depth.
 mutual
-  def constant_of (declarations : Declarations) : (witness : Concrete) → TraitId → (index : Nat) → Option Held
-    | (Concrete.witness_of id arguments), trait, index => Language.bind (declarations.impls id) fun impl =>
-        Language.bind (cond (eqb impl.trait trait) impl.constants[index]? none) ((fun
-          | ImplConstant.in_static found => some (Held.by_static found)
-          | ImplConstant.forwarded parameter own which => constant_in declarations arguments parameter own which
-          | ImplConstant.const_parameter parameter =>
-              Language.bind (Language.bind ((from_args arguments)[parameter]?) as_const)
-                fun n => some (Held.by_table n)))
+  def constant_of (declarations : Declarations)
+      : (witness : Concrete) → TraitId → (index : Nat) → Option Held
+    | (Concrete.witness_of id arguments), trait, index =>
+        Language.bind (declarations.impls id)
+          fun impl =>
+            Language.bind (cond (eqb impl.trait trait) impl.constants[index]? none)
+              ((fun
+                | ImplConstant.in_static found => some (Held.by_static found)
+                | ImplConstant.forwarded parameter own which =>
+                    constant_in declarations arguments parameter own which
+                | ImplConstant.const_parameter parameter =>
+                    Language.bind
+                      (Language.bind ((from_args arguments)[parameter]?) as_const)
+                      fun n => some (Held.by_table n)))
     | _, _, _ => none
 
-  def constant_in (declarations : Declarations) : GenericArgs → (parameter : Nat) → TraitId → (index : Nat) → Option Held
-    | (GenericArgs.next_arg first _), 0, trait, index => constant_of declarations first trait index
+  def constant_in (declarations : Declarations)
+      : GenericArgs → (parameter : Nat) → TraitId → (index : Nat) → Option Held
+    | (GenericArgs.next_arg first _), 0, trait, index =>
+        constant_of declarations first trait index
     | (GenericArgs.next_arg _ rest), (Nat.succ parameter), trait, index =>
         constant_in declarations rest parameter trait index
     | GenericArgs.no_args, _, _, _ => none

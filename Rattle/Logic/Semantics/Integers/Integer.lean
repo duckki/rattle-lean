@@ -14,13 +14,13 @@ namespace Rattle.Integers
 inductive ℤ where
   | pos : Nat → ℤ
   | negsuc : Nat → ℤ
-  deriving Repr, BEq, DecidableEq
+deriving Repr, BEq, DecidableEq
 
 open ℤ
 
 def negative : Nat → ℤ
   | 0 => pos 0
-  | n+1 => negsuc n
+  | n + 1 => negsuc n
 
 def difference (m n : Nat) : ℤ :=
   cond (leb n m) (pos (m - n)) (negsuc (n - Nat.succ m))
@@ -87,15 +87,21 @@ structure LE (a b : ℤ) : Prop where
   by_parts : positive_part a + negative_part b ≤ positive_part b + negative_part a
 
 structure LT (a b : ℤ) : Prop where
-  by_parts : Nat.succ (positive_part a + negative_part b) ≤ positive_part b + negative_part a
+  by_parts
+    : Nat.succ (positive_part a + negative_part b) ≤ positive_part b + negative_part a
 
 scoped infix:50 " ≤ℤ " => LE
 scoped infix:50 " <ℤ " => LT
 scoped notation:50 a:51 " ≥ℤ " b:51 => b ≤ℤ a
 scoped notation:50 a:51 " >ℤ " b:51 => b <ℤ a
 
-def eqb_ℤ (a b : ℤ) := eqb (positive_part a + negative_part b) (positive_part b + negative_part a)
-def leb_ℤ (a b : ℤ) := leb (positive_part a + negative_part b) (positive_part b + negative_part a)
-def ltb_ℤ (a b : ℤ) := ltb (positive_part a + negative_part b) (positive_part b + negative_part a)
+def eqb_ℤ (a b : ℤ) :=
+  eqb (positive_part a + negative_part b) (positive_part b + negative_part a)
+
+def leb_ℤ (a b : ℤ) :=
+  leb (positive_part a + negative_part b) (positive_part b + negative_part a)
+
+def ltb_ℤ (a b : ℤ) :=
+  ltb (positive_part a + negative_part b) (positive_part b + negative_part a)
 
 end Rattle.Integers

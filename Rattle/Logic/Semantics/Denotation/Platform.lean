@@ -23,14 +23,15 @@ structure SystemRequest : Type where
   name : String
   arguments : List Nat
   sent : List (List Nat)  -- the bytes of each buffer that it reads
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- A request with its reply.
 structure Exchange : Type where
   request : SystemRequest
-  received : List (List Nat)  -- what it wrote at the start of each buffer that it may fill
+  received
+    : List (List Nat)  -- what it wrote at the start of each buffer that it may fill
   result : ℤ
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- A run's trace is a list of these. So compiled code can't just pretend to have been refused.
 inductive Event : Type where
@@ -38,7 +39,7 @@ inductive Event : Type where
   | replied : (thread : Nat) → Exchange → Event
   | map_refused : (size : Nat) → Event
   | spawn_refused : (stack_size : Nat) → Event
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Event
 
@@ -52,14 +53,14 @@ def calls_in : List Event → List Event := without is_refusal
 structure Buffer : Type where
   start : Pointer
   size : Nat
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- What a call's operands stand for.
 structure Footprint : Type where
   arguments : List Nat
   sent : List Buffer
   filled : List Buffer
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 structure SystemCall : Type where
   -- A call first loads these two, which the trace doesn't show. For most calls they are empty.
@@ -73,9 +74,12 @@ structure SystemCall : Type where
   -- What the platform may reply, given the trace so far.
   allows : (trace : List Event) → Exchange → Bool
   -- It may always give a reply that fills no buffer, such as an error.
-  can_answer : (trace : List Event) → (request : SystemRequest)
-      → ∃ result : ℤ, fits i32 result = true
-        ∧ allows trace { request := request, received := [], result := result } = true
+  can_answer
+    : (trace : List Event)
+      → (request : SystemRequest)
+      → ∃ result : ℤ,
+          fits i32 result = true
+          ∧ allows trace { request := request, received := [], result := result } = true
 
 -- A call that waits for its reply.
 structure OpenCall : Type where

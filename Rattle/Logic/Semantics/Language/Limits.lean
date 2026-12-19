@@ -13,6 +13,6 @@ namespace Rattle.Language
 structure CompilationConfig : Type where
   -- How deeply types can nest by value, and how long a chain of associated types can be.
   max_type_depth : Nat
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 end Rattle.Language

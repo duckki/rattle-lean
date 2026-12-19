@@ -22,7 +22,9 @@ def minus : Nat → Nat → ℤ
 -- The number of binary digits of an n below 2 ^ (2 ^ k).
 def span : Nat → Nat → Nat
   | 0, n => n
-  | (Nat.succ k), n => let s := cond (ltb n (2 ^ (2 ^ k))) 0 (2 ^ k); s + span k (n / 2 ^ s)
+  | (Nat.succ k), n =>
+      let s := cond (ltb n (2 ^ (2 ^ k))) 0 (2 ^ k);
+      s + span k (n / 2 ^ s)
 
 -- The first k from j on with n below 2 ^ (2 ^ k). `b` says whether j is one.
 def climb : Nat → Bool → Nat → Nat → Nat
@@ -52,12 +54,14 @@ def count_trailing_zeros : Nat → Nat → Nat
 def odd : Nat → Bool → Nat → Nat → Nat → Float
   | _, s, 0, _, _ => Float.fin s 0 (ℤ.pos 0)
   | d, s, (Nat.succ q), k, l =>
-      let t := count_trailing_zeros d (Nat.succ q); Float.fin s (Nat.succ q / 2 ^ t) (minus (k + t) l)
+      let t := count_trailing_zeros d (Nat.succ q);
+      Float.fin s (Nat.succ q / 2 ^ t) (minus (k + t) l)
 
 -- q * 2 ^ k times the format's smallest value, or an infinity if that is too large.
 def units : Format → Bool → Nat → Nat → Float
   | f, s, q, k =>
-      cond (ltb (q * 2 ^ k) (2 ^ (low f + Nat.succ (emax f)))) (odd (Nat.succ (prec f)) s q k (low f)) (Float.inf s)
+      cond (ltb (q * 2 ^ k) (2 ^ (low f + Nat.succ (emax f))))
+        (odd (Nat.succ (prec f)) s q k (low f)) (Float.inf s)
 
 -- The value nearest to num / den, with sign s. In units of the smallest value that is n / den, of
 -- which the format keeps `prec` digits and drops k.
@@ -65,6 +69,7 @@ def round : Format → Bool → Nat → Nat → Float
   | f, s, num, den =>
       let n := num * 2 ^ low f;
       let k := size (n / den) - prec f;
-      let u := den * 2 ^ k; units f s (nearest (n / u) (compare (n % u * 2) u)) k
+      let u := den * 2 ^ k;
+      units f s (nearest (n / u) (compare (n % u * 2) u)) k
 
 end Rattle.Ieee

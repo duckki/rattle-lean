@@ -46,7 +46,8 @@ instance : Monad (Tree E) where
   pure := pure
   bind := bind
 
-def grow_iterate (body : A → Tree E (A ⊕ B)) (t : Tree E (A ⊕ B)) : Node E B (Tree E (A ⊕ B)) :=
+def grow_iterate (body : A → Tree E (A ⊕ B)) (t : Tree E (A ⊕ B))
+    : Node E B (Tree E (A ⊕ B)) :=
   graft (Sum.elim (fun a => .choose (.fin 0) fun _ => body a) .ret) id (root t)
 
 def iterate (body : A → Tree E (A ⊕ B)) (a : A) : Tree E B :=

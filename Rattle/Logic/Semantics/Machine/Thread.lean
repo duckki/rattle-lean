@@ -36,21 +36,32 @@ def new_thread : Invocation → Thread
   | invocation => Thread.at_node (op (Sum.inr invocation) Trees.pure) []
 
 inductive ThreadStep (program : Program) : Thread → Thread → Type where
-  | chooses :
-      (arity : Arity) → (next : Choice arity → Computation) → (callers : List Caller) →
-      (choice : Choice arity)
+  | chooses
+    : (arity : Arity)
+      → (next : Choice arity → Computation)
+      → (callers : List Caller)
+      → (choice : Choice arity)
       → ThreadStep program
           (at_node (choose arity next) callers)
           (at_node (root (next choice)) callers)
-  | reserves : (room : Room) → (next : Unit → Computation) → (callers : List Caller)
+  | reserves
+    : (room : Room)
+      → (next : Unit → Computation)
+      → (callers : List Caller)
       → ThreadStep program
           (at_node (op (Sum.inl (reserve room)) next) callers)
           (at_node (root (next ())) callers)
-  | calls : (invocation : Invocation) → (next : Caller) → (callers : List Caller)
+  | calls
+    : (invocation : Invocation)
+      → (next : Caller)
+      → (callers : List Caller)
       → ThreadStep program
           (at_node (op (Sum.inr invocation) next) callers)
           (at_node (root (enter program invocation)) (next :: callers))
-  | returns : (value : Value) → (caller : Caller) → (callers : List Caller)
+  | returns
+    : (value : Value)
+      → (caller : Caller)
+      → (callers : List Caller)
       → ThreadStep program
           (at_node (ret value) (caller :: callers))
           (at_node (root (caller value)) callers)

@@ -38,7 +38,9 @@ def whole : Format → Float → Bool
   | _, (Float.nan _ _ _) => false
   | _, (Float.inf _) => false
   | f, (Float.fin s m e) =>
-      eqb (m * up e % down e) 0 && leb (m * up e / down e) (2 ^ prec f) && not (s && eqb m 0)
+      eqb (m * up e % down e) 0
+      && leb (m * up e / down e) (2 ^ prec f)
+      && not (s && eqb m 0)
 
 -- Whether an integer's magnitude is at most 2 ^ prec.
 def in_float : Format → ℤ → Bool

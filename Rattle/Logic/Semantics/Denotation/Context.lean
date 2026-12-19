@@ -60,25 +60,30 @@ def as_number : IntTy → Value → Option Nat
 def usize_value (context : Context) : Nat → Value
   | n => int (unsigned_word context.declarations.target) (ℤ.pos n)
 
-def as_usize (context : Context) : Value → Option Nat := as_number (unsigned_word context.declarations.target)
+def as_usize (context : Context) : Value → Option Nat :=
+  as_number (unsigned_word context.declarations.target)
 
-def concrete (context : Context) : Ty → Option Concrete := concrete_type context.declarations.target context.environment
+def concrete (context : Context) : Ty → Option Concrete :=
+  concrete_type context.declarations.target context.environment
 
 def type_layout (context : Context) : Ty → Option Layout
   | ty => Language.bind (concrete context ty) (layout_of context.declarations)
 
 def has_type (context : Context) : Value → Ty → Bool
-  | value, ty => is_some (Language.bind (type_layout context ty) fun layout => layout.encode 0 value)
+  | value, ty =>
+      is_some (Language.bind (type_layout context ty) fun layout => layout.encode 0 value)
 
 def have_types (context : Context) : List Value → List Ty → Bool
   | [], [] => true
-  | (value :: values), (ty :: types) => has_type context value ty && (have_types context) values types
+  | (value :: values), (ty :: types) =>
+      has_type context value ty && (have_types context) values types
   | _, _ => false
 
 -- Generic code can't rule out a type with no layout, so using one isn't a fault.
 def with_layout (context : Context) : Concrete → (Layout → Option Action) → Option Action
-  | ty, next => (match (layout_of context.declarations ty) with
-    | some layout => next layout
-    | none => performs (abort AbortKind.type_overflow) Empty.elim)
+  | ty, next =>
+      (match (layout_of context.declarations ty) with
+        | some layout => next layout
+        | none => performs (abort AbortKind.type_overflow) Empty.elim)
 
 end Rattle.Denotation

@@ -65,7 +65,8 @@ def takeBytes (n : Nat) : Parser ByteArray := do
 
 def number (n : Nat) : Parser Nat := do
   let mut result := 0
-  for i in [:n] do result := result ||| ((← byte) <<< (8 * i))
+  for i in [:n] do
+    result := result ||| ((← byte) <<< (8 * i))
   return result
 
 def word64 := number 8
@@ -93,7 +94,7 @@ def boolean : Parser Bool := do
 def signed64 : Parser Integers.ℤ := do
   let negative ← boolean
   let d ← word64
-  if d >= 2^63 then failureAt "signed distance out of bounds"
+  if d >= 2 ^ 63 then failureAt "signed distance out of bounds"
   return if negative then .negsuc d else .pos d
 
 def wide : Parser Nat := do
@@ -119,7 +120,8 @@ def optionalField (action : Parser α) : Parser (Option α) := do
 def many (count : Nat) (action : Parser α) : Parser (List α) := do
   if count > (← remaining) then failureAt "impossible list length"
   let mut xs := []
-  for _ in [:count] do xs := (← action) :: xs
+  for _ in [:count] do
+    xs := (← action) :: xs
   return xs.reverse
 
 def packed (action : Parser α) : Parser (List α) := do

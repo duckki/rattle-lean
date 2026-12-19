@@ -19,7 +19,7 @@ inductive Float : Type where
   | nan : Bool → Bool → Nat → Float
   | inf : Bool → Float
   | fin : Bool → Nat → ℤ → Float
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Rattle.Ieee.Float
 
@@ -29,7 +29,7 @@ def canonical_nan : Float := Float.nan false true 0
 inductive Format : Type where
   | binary32 : Format
   | binary64 : Format
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Format
 

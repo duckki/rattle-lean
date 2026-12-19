@@ -30,7 +30,8 @@ def lt : Float → Float → Bool
   | (Float.inf s), (Float.fin _ _ _) => s
   | (Float.fin _ _ _), (Float.nan _ _ _) => false
   | (Float.fin _ _ _), (Float.inf t) => not t
-  | (Float.fin s m e), (Float.fin t n d) => below s (m * up e * down d) t (n * up d * down e)
+  | (Float.fin s m e), (Float.fin t n d) =>
+      below s (m * up e * down d) t (n * up d * down e)
 
 def eq : Float → Float → Bool
   | (Float.nan _ _ _), _ => false
@@ -39,7 +40,8 @@ def eq : Float → Float → Bool
   | (Float.inf _), (Float.fin _ _ _) => false
   | (Float.fin _ _ _), (Float.nan _ _ _) => false
   | (Float.fin _ _ _), (Float.inf _) => false
-  | (Float.fin s m e), (Float.fin t n d) => level s (m * up e * down d) t (n * up d * down e)
+  | (Float.fin s m e), (Float.fin t n d) =>
+      level s (m * up e * down d) t (n * up d * down e)
 
 def le : Float → Float → Bool
   | x, y => lt x y || eq x y

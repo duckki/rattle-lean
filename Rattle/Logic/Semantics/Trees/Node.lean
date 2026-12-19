@@ -12,15 +12,17 @@ structure Signature where
   Answer : Operation → Type
 
 abbrev sum (E F : Signature) : Signature :=
-  { Operation := E.Operation ⊕ F.Operation
-    Answer := Sum.elim E.Answer F.Answer }
+  {
+    Operation := E.Operation ⊕ F.Operation
+    Answer := Sum.elim E.Answer F.Answer
+  }
 
 scoped infixr:30 " ⊕ₛ " => sum
 
 inductive Arity where
   | fin : Nat → Arity
   | ω : Arity
-  deriving Repr, DecidableEq
+deriving Repr, DecidableEq
 
 def Choice : Arity → Type
   | .fin n => Fin (n + 1)

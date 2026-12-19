@@ -141,3 +141,20 @@ self-hosted Rattle compiler remain untested.
 
 The port includes code from Rattle under [Apache 2.0](LICENSE-Rattle).
 See [NOTICE-Rattle](NOTICE-Rattle).
+
+## Formatting
+
+Run `lake build` first so the formatter can load project imports. On first
+use, [the launcher](tools/FmtLauncher.lean) fetches leanfmt through
+Reservoir and builds it with the project's Lean toolchain in `.lake/leanfmt`.
+
+| Command | Files |
+|---|---|
+| `lake exe fmt --check` | Check Lean files changed in `origin/main...HEAD` |
+| `lake exe fmt --check --all` | Check all tracked Lean files |
+| `lake exe fmt --check Rattle/Logic/Semantics/Language/MemoryOp.lean` | Check an explicit path |
+
+By default, the launcher selects files changed in commits since the merge
+base with `origin/main` and checks their current working-tree contents.
+Pass explicit paths for files with only uncommitted changes. Omit `--check`
+to format the selected files in place.

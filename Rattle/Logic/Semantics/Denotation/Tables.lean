@@ -29,7 +29,8 @@ def builds_tables : Language.Function → Bool
 
 def if_late : FunctionRef → Option FunctionRef
   | (method (GenericArg.known _) _ _ _) => none
-  | (method source trait index (first :: rest)) => some (method source trait index (first :: rest))
+  | (method source trait index (first :: rest)) =>
+      some (method source trait index (first :: rest))
   | _ => none
 
 def late_method : Statement → Option FunctionRef

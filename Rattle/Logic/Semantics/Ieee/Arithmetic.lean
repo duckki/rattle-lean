@@ -33,7 +33,8 @@ def add : Format → Float → Float → Float
   | _, (Float.inf s), (Float.fin _ _ _) => Float.inf s
   | _, (Float.fin _ _ _), (Float.nan _ _ _) => canonical_nan
   | _, (Float.fin _ _ _), (Float.inf t) => Float.inf t
-  | f, (Float.fin s m e), (Float.fin t n d) => sum f s (m * up e * down d) t (n * up d * down e) (down e * down d)
+  | f, (Float.fin s m e), (Float.fin t n d) =>
+      sum f s (m * up e * down d) t (n * up d * down e) (down e * down d)
 
 def sub : Format → Float → Float → Float
   | f, x, y => add f x (neg y)
@@ -42,10 +43,13 @@ def mul : Format → Float → Float → Float
   | _, (Float.nan _ _ _), _ => canonical_nan
   | _, (Float.inf _), (Float.nan _ _ _) => canonical_nan
   | _, (Float.inf s), (Float.inf t) => Float.inf (unlike s t)
-  | _, (Float.inf s), (Float.fin t n _) => cond (eqb n 0) canonical_nan (Float.inf (unlike s t))
+  | _, (Float.inf s), (Float.fin t n _) =>
+      cond (eqb n 0) canonical_nan (Float.inf (unlike s t))
   | _, (Float.fin _ _ _), (Float.nan _ _ _) => canonical_nan
-  | _, (Float.fin s m _), (Float.inf t) => cond (eqb m 0) canonical_nan (Float.inf (unlike s t))
-  | f, (Float.fin s m e), (Float.fin t n d) => round f (unlike s t) (m * up e * (n * up d)) (down e * down d)
+  | _, (Float.fin s m _), (Float.inf t) =>
+      cond (eqb m 0) canonical_nan (Float.inf (unlike s t))
+  | f, (Float.fin s m e), (Float.fin t n d) =>
+      round f (unlike s t) (m * up e * (n * up d)) (down e * down d)
 
 def div : Format → Float → Float → Float
   | _, (Float.nan _ _ _), _ => canonical_nan
@@ -72,11 +76,14 @@ def rem : Format → Float → Float → Float
 def root_below : Nat → Nat → Nat
   | 0, _ => 0
   | (Nat.succ k), n =>
-      let r := 2 * root_below k (n / 4); cond (leb ((r + 1) * (r + 1)) n) (r + 1) r
+      let r := 2 * root_below k (n / 4);
+      cond (leb ((r + 1) * (r + 1)) n) (r + 1) r
 
 -- Twice the square root of n if that is whole, and otherwise the nearest odd number.
 def root_twice : Nat → Nat
-  | n => let r := root_below (size n) n; 2 * r + cond (eqb (r * r) n) 0 1
+  | n =>
+      let r := root_below (size n) n;
+      2 * r + cond (eqb (r * r) n) 0 1
 
 -- The root is taken to 2271 binary places, plus one bit that is set if it is inexact. No value of
 -- a format, or midpoint of two, lies between that and the real root.
@@ -94,7 +101,8 @@ def mul_add : Format → Float → Float → Float → Float
   | _, (Float.nan _ _ _), _, _ => canonical_nan
   | f, (Float.inf s), y, z => add f (mul f (Float.inf s) y) z
   | _, (Float.fin _ _ _), (Float.nan _ _ _), _ => canonical_nan
-  | f, (Float.fin s m e), (Float.inf t), z => add f (mul f (Float.fin s m e) (Float.inf t)) z
+  | f, (Float.fin s m e), (Float.inf t), z =>
+      add f (mul f (Float.fin s m e) (Float.inf t)) z
   | _, (Float.fin _ _ _), (Float.fin _ _ _), (Float.nan _ _ _) => canonical_nan
   | _, (Float.fin _ _ _), (Float.fin _ _ _), (Float.inf u) => Float.inf u
   | f, (Float.fin s m e), (Float.fin t n d), (Float.fin u k g) =>
@@ -127,7 +135,7 @@ inductive Rounding : Type where
   | toward_positive : Rounding
   | ties_away : Rounding
   | ties_even : Rounding
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Rounding
 

@@ -11,7 +11,7 @@ inductive Result (A : Type) where
   | done : A → Result A
   | undefined : Result A
   | impossible : Result A
-  deriving Repr
+deriving Repr
 
 open Result
 

@@ -23,7 +23,8 @@ def is_some {A : Type} : Option A → Bool
 
 def traverse {A B : Type} : (A → Option B) → List A → Option (List B)
   | _, [] => some []
-  | f, (first :: rest) => bind (f first) fun b => bind (traverse f rest) fun others => some (b :: others)
+  | f, (first :: rest) =>
+      bind (f first) fun b => bind (traverse f rest) fun others => some (b :: others)
 
 def «repeat» {A : Type} : Nat → A → List A
   | 0, _ => []
@@ -35,7 +36,9 @@ def all {A : Type} : (A → Bool) → List A → Bool
 
 def find {A : Type} : (A → Bool) → List A → Option A
   | _, [] => none
-  | test, (first :: rest) => let later := find test rest; cond (test first) (some first) later
+  | test, (first :: rest) =>
+      let later := find test rest;
+      cond (test first) (some first) later
 
 def any {A : Type} : (A → Bool) → List A → Bool
   | _, [] => false
@@ -43,7 +46,9 @@ def any {A : Type} : (A → Bool) → List A → Bool
 
 def without {A : Type} : (A → Bool) → List A → List A
   | _, [] => []
-  | test, (first :: rest) => let kept := without test rest; cond (test first) kept (first :: kept)
+  | test, (first :: rest) =>
+      let kept := without test rest;
+      cond (test first) kept (first :: kept)
 
 def pair_up {A B C : Type} : (A → B → C) → List A → List B → List C
   | f, (a :: left), (b :: right) => f a b :: pair_up f left right

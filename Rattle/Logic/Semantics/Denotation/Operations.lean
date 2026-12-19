@@ -51,7 +51,8 @@ inductive Request : Type where
   -- up for no reason, and it must if it has a timeout.
   | wait : Pointer → (expected : Nat) → (has_timeout : Bool) → Request
   | wake : (address : Nat) → (count : Option Nat) → Request  -- `none` wakes them all
-  | await_reply : OpenCall → Request  -- where the machine leaves a thread after a `system_call`
+  | await_reply
+    : OpenCall → Request  -- where the machine leaves a thread after a `system_call`
 
 open Request
 
@@ -66,7 +67,7 @@ def RequestAnswer : Request → Type
 -- The caller says what type it expects back, since that can change how arguments are passed.
 inductive Invocation : Type where
   | call : Callee → (arguments : List Value) → (result : Concrete) → Invocation
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Invocation
 

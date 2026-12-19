@@ -34,8 +34,14 @@ def as_float_type : Ty → Option FloatTy
 def as_float : Value → Option (FloatTy × Ieee.Float)
   | float format bits =>
       some ({ format := format, is_maybe_nan := false }, of_bits format bits)
-  | maybe_nan format number => some ({ format := format, is_maybe_nan := true },
-      (match number with | some bits => of_bits format bits | none => canonical_nan))
+  | maybe_nan format number =>
+      some
+        (
+          { format := format, is_maybe_nan := true },
+          (match number with
+            | some bits => of_bits format bits
+            | none => canonical_nan)
+        )
   | _ => none
 
 -- Operands have one format. If either is a `maybe_nan`, so is the result.
@@ -50,6 +56,7 @@ def float_value (ty : FloatTy) : Ieee.Float → Value
       let bits := Ieee.to_bits ty.format x;
       cond ty.is_maybe_nan (maybe_nan ty.format (only_if (not (Ieee.is_nan x)) bits))
         (float ty.format bits)
+
 -- For the result of arithmetic. With `any_nan` it is a `maybe_nan`, whose bits are chosen next.
 def float_result : Mode → FloatTy → Ieee.Float → Option Value
   | strict, ty, x => only_if (ty.is_maybe_nan || not (Ieee.is_nan x)) (float_value ty x)

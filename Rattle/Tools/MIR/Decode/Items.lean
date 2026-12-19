@@ -21,10 +21,10 @@ def getEntry : Parser (Language.Function → Language.Function) := do
   match ← byte with
   | 0 => return id
   | 1 =>
-    let tag ← getPlace
-    let localId ← u32
-    let count ← u32
-    return fun f => Denotation.resumed ⟨f, tag, localId, count⟩
+      let tag ← getPlace
+      let localId ← u32
+      let count ← u32
+      return fun f => Denotation.resumed ⟨f, tag, localId, count⟩
   | tag => failureAt s!"invalid Entry tag {tag}"
 
 -- Items.function_of applies the entry to the written function.
@@ -38,7 +38,13 @@ def getFunction (limit : Nat) : Parser Language.Function := do
 
 -- compiler/mir/src/item.rt:41 (Repr)
 def getRepresentation : Parser Language.Repr := do
-  return ⟨← packed (packed u32), ← packed signed64, ← optionalField getIntTy, ← word64, ← optionalField (pair word64 word64)⟩
+  return ⟨
+    ← packed (packed u32),
+    ← packed signed64,
+    ← optionalField getIntTy,
+    ← word64,
+    ← optionalField (pair word64 word64)
+  ⟩
 
 -- compiler/mir/src/item.rt:51 (TypeDefinition)
 def getTypeDefinition : Parser TypeDefinition := do
@@ -58,7 +64,13 @@ def getImplConstant : Parser ImplConstant := do
 
 -- compiler/mir/src/item.rt:75 (Impl)
 def getImpl : Parser Impl := do
-  return ⟨← word64, ← getGenerics, ← packed u32, ← packed getImplConstant, ← packed getMethod⟩
+  return ⟨
+    ← word64,
+    ← getGenerics,
+    ← packed u32,
+    ← packed getImplConstant,
+    ← packed getMethod
+  ⟩
 
 -- compiler/mir/src/item.rt:84 (ThreadLocal)
 def getThreadLocal : Parser ThreadLocal := do
@@ -74,7 +86,7 @@ inductive Declaration where
   | impl : Impl → Declaration
   | thread_local : ThreadLocal → Declaration
   | static : Static → Declaration
-  deriving _root_.Repr, BEq
+deriving _root_.Repr, BEq
 
 def getDeclaration (limit : Nat) : Parser Declaration := do
   match ← byte with

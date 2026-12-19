@@ -82,11 +82,12 @@ def eqb_Format : Ieee.Format → Ieee.Format → Bool
 structure Callee : Type where
   id : FunctionId
   generic_args : List Concrete
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 def same_callee : Callee → Callee → Bool
   | a, b =>
-      same_type (Concrete.witness_of a.id (to_args a.generic_args)) (Concrete.witness_of b.id (to_args b.generic_args))
+      same_type (Concrete.witness_of a.id (to_args a.generic_args))
+        (Concrete.witness_of b.id (to_args b.generic_args))
 
 -- Names one allocation. Ids are never reused, though addresses are.
 abbrev BlockId : Type := Nat
@@ -98,20 +99,20 @@ inductive Provenance : Type where
   | to_function : (origin : Nat) → Callee → Provenance
   | to_c_function : (origin : Nat) → FunctionId → Provenance
   | to_table : (origin : Nat) → (witness : Concrete) → Provenance
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Provenance
 
 structure Pointer : Type where
   address : Nat
   provenance : Provenance
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 -- A stored pointer's provenance travels with each of its bytes.
 inductive Byte : Type where
   | uninit : Byte
   | byte : (number : Nat) → Provenance → Byte
-  deriving _root_.Repr, BEq, DecidableEq
+deriving _root_.Repr, BEq, DecidableEq
 
 open Byte
 
@@ -125,12 +126,12 @@ mutual
     | ptr : Pointer → Value
     | any_bytes : Concrete → List Byte → Value  -- a `maybe_uninit` of that type
     | aggregate : Concrete → (variant : Nat) → Values → Value
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 
   inductive Values : Type where
     | no_values : Values
     | next_value : Value → Values → Values
-    deriving _root_.Repr, BEq, DecidableEq
+  deriving _root_.Repr, BEq, DecidableEq
 end
 
 open Value Values

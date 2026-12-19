@@ -11,6 +11,6 @@ abbrev beq := Bool.beq
 
 def all_below : Nat → (Nat → Bool) → Bool
   | 0, _ => true
-  | n+1, p => p n && all_below n p
+  | n + 1, p => p n && all_below n p
 
 end Rattle

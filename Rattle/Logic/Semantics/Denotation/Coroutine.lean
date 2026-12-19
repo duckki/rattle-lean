@@ -37,13 +37,18 @@ mutual
   def from_label (number : Nat) : Body → Option Body
     | Body.skip => none
     | Body.seq first rest =>
-        first_of (Language.bind (inside number first) fun part => some (append part rest)) (from_label number rest)
+        first_of (Language.bind (inside number first) fun part => some (append part rest))
+          (from_label number rest)
 
   def inside (number : Nat) : Statement → Option Body
     | label own => only_if (eqb own number) Body.skip
-    | block body => Language.bind (from_label number body) fun part => some (block part ⨾ Body.skip)
-    | Statement.loop body => Language.bind (from_label number body) fun part => some (block part ⨾ Statement.loop body ⨾ Body.skip)
-    | Statement.cond _ on_true on_false => first_of (from_label number on_true) (from_label number on_false)
+    | block body =>
+        Language.bind (from_label number body) fun part => some (block part ⨾ Body.skip)
+    | Statement.loop body =>
+        Language.bind (from_label number body)
+          fun part => some (block part ⨾ Statement.loop body ⨾ Body.skip)
+    | Statement.cond _ on_true on_false =>
+        first_of (from_label number on_true) (from_label number on_false)
     | Statement.switch _ arms => inside_arms number arms
     | _ => none
 
@@ -65,16 +70,19 @@ def or_abort : Option Body → Body
 
 def entries : Body → (label_count : Nat) → Arms
   | _, 0 => Arms.otherwise (or_abort none)
-  | body, (Nat.succ number) => Arms.arm [ number ] (or_abort (from_label number body)) (entries body number)
+  | body, (Nat.succ number) =>
+      Arms.arm [number] (or_abort (from_label number body)) (entries body number)
 
 -- This is what a coroutine means. A backend jumps to the labels instead.
 def resumed : Coroutine → Language.Function
-  | c => { c.function with
-    body :=
-        Statement.assign c.tag_local (load c.tag)
-        ⨾ Statement.switch (copy c.tag_local) (entries c.function.body c.label_count)
-        ⨾ Body.skip
-  }
+  | c =>
+      {
+        c.function with
+          body :=
+            Statement.assign c.tag_local (load c.tag)
+            ⨾ Statement.switch (copy c.tag_local) (entries c.function.body c.label_count)
+            ⨾ Body.skip
+      }
 
 -- A local, and the field that keeps it while the coroutine is suspended.
 structure Saved : Type where
@@ -87,12 +95,19 @@ def save : List Saved → (rest : Body) → Body
 
 def restore : List Saved → (rest : Body) → Body
   | [], rest => rest
-  | (first :: others), rest => Statement.assign first.«local» (load first.home) ⨾ restore others rest
+  | (first :: others), rest =>
+      Statement.assign first.«local» (load first.home) ⨾ restore others rest
 
 -- Returns `value`, and goes on with `rest` at the next resume.
-def yield : (tag : Place) → (number : Nat) → List Saved → (value : Operand) → (rest : Body) → Body
+def yield
+    : (tag : Place)
+      → (number : Nat)
+      → List Saved → (value : Operand) → (rest : Body) → Body
   | tag, number, saved, value, rest =>
       save saved
-        (store tag (constant (int IntTy.u32) number) ⨾ Statement.«return» value ⨾ label number ⨾ restore saved rest)
+        (store tag (constant (int IntTy.u32) number)
+          ⨾ Statement.«return» value
+          ⨾ label number
+          ⨾ restore saved rest)
 
 end Rattle.Denotation

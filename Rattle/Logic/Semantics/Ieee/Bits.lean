@@ -33,7 +33,8 @@ def quiet : Format → Nat
 def of_fields : Format → Bool → Nat → Nat → Float
   | f, s, 0, t => odd (prec f) s t 0 (low f)
   | f, s, (Nat.succ x), t =>
-      cond (eqb (Nat.succ x) (ones f)) (cond (eqb t 0) (Float.inf s) (Float.nan s (leb (quiet f) t) (t % quiet f)))
+      cond (eqb (Nat.succ x) (ones f))
+        (cond (eqb t 0) (Float.inf s) (Float.nan s (leb (quiet f) t) (t % quiet f)))
         (odd (prec f) s (hid f + t) x (low f))
 
 def of_bits : Format → Nat → Float
@@ -48,6 +49,7 @@ def to_bits : Format → Float → Nat
   | f, (Float.inf s) => cond s (top f) 0 + ones f * hid f
   | f, (Float.fin s m e) =>
       let n := m * up e * 2 ^ low f / down e;
-      let k := size n - prec f; cond s (top f) 0 + k * hid f + n / 2 ^ k
+      let k := size n - prec f;
+      cond s (top f) 0 + k * hid f + n / 2 ^ k
 
 end Rattle.Ieee

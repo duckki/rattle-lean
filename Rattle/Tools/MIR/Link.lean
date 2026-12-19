@@ -11,9 +11,13 @@ namespace Rattle.MIR
 def link (a b : MIR) : Except String MIR := do
   unless a.compiler.isSome && a.compiler == b.compiler && a.limits == b.limits do
     throw "expected crates from the same compiler with the same limits"
-  let mir := { a with
-    functions := a.functions ++ b.functions
-    declarations := a.declarations ++ b.declarations, foreign := a.foreign ++ b.foreign }
+  let mir :=
+    {
+      a with
+        functions := a.functions ++ b.functions
+        declarations := a.declarations ++ b.declarations,
+        foreign := a.foreign ++ b.foreign
+    }
   mir.checkIds
   return mir
 
@@ -37,15 +41,37 @@ def core_any_trait : Language.TraitId :=
 def program (mir : MIR) (target := Language.x86_64) : Denotation.Program :=
   let fs := Std.HashMap.ofList (mir.functions.map fun f => (f.id, f.item))
   let ds := Std.HashMap.ofList (mir.declarations.map fun d => (d.id, d.item))
-  { declarations := {
-      target, limits := mir.limits, any_trait := core_any_trait
-      types := fun id => match (ds[id]? : Option Codec.Declaration) with | some (.type_definition t) => some t | _ => none
-      impls := fun id => match (ds[id]? : Option Codec.Declaration) with | some (.impl i) => some i | _ => none
-      thread_locals := fun id => match (ds[id]? : Option Codec.Declaration) with | some (.thread_local t) => some t | _ => none }
+  {
+    declarations :=
+      {
+        target,
+        limits := mir.limits,
+        any_trait := core_any_trait
+        types :=
+          fun id =>
+            match (ds[id]? : Option Codec.Declaration) with
+            | some (.type_definition t) => some t
+            | _ => none
+        impls :=
+          fun id =>
+            match (ds[id]? : Option Codec.Declaration) with
+            | some (.impl i) => some i
+            | _ => none
+        thread_locals :=
+          fun id =>
+            match (ds[id]? : Option Codec.Declaration) with
+            | some (.thread_local t) => some t
+            | _ => none
+      }
     functions := fun id => fs[id]?
-    statics := mir.declarations.filterMap fun d =>
-      match d.item with | .static s => some s | _ => none
+    statics :=
+      mir.declarations.filterMap
+        fun d =>
+          match d.item with
+          | .static s => some s
+          | _ => none
     foreign := Denotation.no_foreign_code
-    system_calls := fun _ => none }
+    system_calls := fun _ => none
+  }
 
 end Rattle.MIR

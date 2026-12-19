@@ -219,15 +219,15 @@ def getOperand : Parser Operand := do
 def getProjection : Parser (Place → Place) := do
   match ← byte with
   | 0 =>
-    let variant ← u32
-    let index ← u32
-    return fun place => .field_of place variant index
+      let variant ← u32
+      let index ← u32
+      return fun place => .field_of place variant index
   | 1 =>
-    let index ← getOperand
-    return fun place => .element_of place index
+      let index ← getOperand
+      return fun place => .element_of place index
   | 2 =>
-    let count ← getOperand
-    return fun place => .further place count
+      let count ← getOperand
+      return fun place => .further place count
   | 3 => return .unaligned
   | tag => failureAt s!"invalid Projection tag {tag}"
 
@@ -258,7 +258,8 @@ def getRvalue : Parser Rvalue := do
   | 0 => return .operand (← getOperand)
   | 1 => return .unary (← getUnaryOp) (← getTy) (← getOperand)
   | 2 => return .binary (← getBinaryOp) (← getTy) (← getOperand) (← getOperand)
-  | 3 => return .mul_add (← getMode) (← getTy) (← getOperand) (← getOperand) (← getOperand)
+  | 3 =>
+      return .mul_add (← getMode) (← getTy) (← getOperand) (← getOperand) (← getOperand)
   | 4 => return .cast (← getTy) (← getTy) (← getOperand)
   | 5 => return .truncating_cast (← getTy) (← getTy) (← getOperand)
   | 6 => return .saturating_cast (← getTy) (← getTy) (← getOperand)

@@ -30,13 +30,16 @@ structure Program : Type where
   system_calls : (name : String) → Option SystemCall
   -- What a function with no MIR does. Foreign code is any tree, so it can use memory and call back.
   -- If it reads the bits of a `maybe_nan`'s NaN, its tree has to choose them.
-  foreign : FunctionId → (arguments : List Value) → (result : Concrete) → Tree (Op ⊕ₛ Call) Value
+  foreign
+    : FunctionId
+      → (arguments : List Value) → (result : Concrete) → Tree (Op ⊕ₛ Call) Value
 
 -- In a standalone program, calling a function with no MIR faults.
 def no_foreign_code : FunctionId → List Value → Concrete → Tree (Op ⊕ₛ Call) Value
   | _, _, _ => node Node.fault
 
-def tree_for (program : Program) : Option Language.Function → Invocation → Tree (Op ⊕ₛ Call) Value
+def tree_for (program : Program)
+    : Option Language.Function → Invocation → Tree (Op ⊕ₛ Call) Value
   | (some f), (call callee arguments result) =>
       denotation program.declarations f callee.generic_args arguments result
   | none, (call callee arguments result) =>
