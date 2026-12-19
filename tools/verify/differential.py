@@ -1,36 +1,10 @@
 """Compare compact test observations. The two pretty printers use different notation."""
-import re
 from itertools import zip_longest
 
 import grammar
 import reference
 from common import OUT, check_source, output, require
-
-
-def tokens(text):
-    # The probes contain no string or character literals. Preserve constructor
-    # names, argument grouping, tuples, field order, list tails and all values.
-    require('"' not in text, "Unexpected string in probe output")
-    text = re.sub(r"\b(?:\w+\.)+(\w+)", r"\1", text)
-    text = text.replace("record {", "{").replace(":=", "=").replace(";", ",")
-    text = re.sub(r"\((\w+)\)", r"\1", text)
-    items = re.findall(r"\w+|\[\]|[^\s]", text)
-    stack = []
-    for item in items:
-        if item in ("(", "{", "["):
-            stack.append(item)
-            if item == "[":
-                continue
-        elif item in (")", "}", "]"):
-            require(stack and stack.pop() == {")": "(", "}": "{", "]": "["}[item],
-                    f"Unbalanced observation at {item}")
-            if item == "]":
-                yield "∷"
-                item = "[]"
-        elif item == "," and stack and stack[-1] == "[":
-            item = "∷"
-        yield item
-    require(not stack, "Unterminated observation")
+from observations import tokens
 
 
 def compare(driver, project, observed):

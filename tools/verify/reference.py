@@ -83,14 +83,24 @@ def observations():
         "memory/Blocks": ["read", "x", "two_locals", "page", "with_a_hole"],
         "trees/Asking": ["Ask", "add_one"],
         "denotation/Labels": ["here"],
+        "denotation/Trees": ["tree_of", "add_one", "number"],
         "machine/Threads": ["atomic_message", "contended", "early_free"],
         "machine/Programs": ["factorial", "gcd", "call_moved"],
+        "machine/Vectors": ["on_three", "beside_a_writer", "scattering"],
+        "machine/SystemCalls": [],
+        "machine/Parts": ["signal", "is_stuck", "waits_alone"],
+        "machine/Litmus": ["put", "loses_a_wake"],
+        "machine/Generics": ["linked", "grow_and_consume"],
+        "machine/Pointers": ["copied_as"],
     }
     modules = []
     for path, helpers in examples.items():
         layer, name = path.split("/")
         modules.append(name)
         text = (SEMANTICS / layer / "tests/src" / (name + ".antt")).read_text()
+        # Private imports must resolve to their copies in the same test library.
+        for private in ("Threads", "SystemCalls"):
+            text = text.replace(f"from RattleMachineTests.{private} use", f"from CheckSemantics.{private} use")
         for helper in helpers:
             signature = f"abbrev {helper} :"
             require(text.count(signature) == 1, f"Missing {path}.{helper}")

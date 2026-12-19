@@ -7,9 +7,17 @@ namespace Tests.Machine.SystemCalls
 open Rattle Rattle.Language Rattle.Denotation Rattle.Machine
 open Tests.Machine.Programs Tests.Machine.Threads
 
+def asking (name : String) (arguments : List Nat) (sent : List (List Nat))
+    : SystemRequest :=
+  ⟨name, arguments, sent⟩
+
+def answer (request : SystemRequest) (received : List (List Nat)) (result : Nat)
+    : Exchange :=
+  ⟨request, received, .pos result⟩
+
 def whole_call (request : SystemRequest) (received : List (List Nat)) (result : Nat)
     : List Event :=
-  [.requested 0 request, .replied 0 ⟨request, received, .pos result⟩]
+  [.requested 0 request, .replied 0 (answer request received result)]
 
 def with_a_byte (body : Local → Local → Body) :=
   [fn [] .unit [.non_null, .isize]

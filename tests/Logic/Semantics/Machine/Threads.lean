@@ -7,7 +7,7 @@ namespace Tests.Machine.Threads
 open Rattle Rattle.Machine Rattle.Language Tests.Machine.Programs
 
 abbrev Code := Local → Local → Local → Local → Local → Local → Body
-def word (n : Nat) : Operand := .constant .usize n
+export Tests.Machine.Build (word)
 def cell (x : Local) : Place := .deref (.copy x) long
 
 def name_cells (page x y z : Local) (rest : Body) : Body :=

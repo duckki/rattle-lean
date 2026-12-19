@@ -22,7 +22,6 @@ def offsets (ds : List TypeDefinition) :=
       s.variants.map (fun fs => fs.map (·.offset))
 
 def asking (repr : Rattle.Language.Repr) (d : TypeDefinition) := { d with repr }
-def structType (fields : List Ty) := enumType [fields]
 
 -- case a_tag_grows_over_padding
 #guard tags [enumType [[], [.int .u32]]] == some ((0,4),[some 0,some 1])

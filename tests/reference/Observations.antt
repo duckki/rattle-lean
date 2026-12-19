@@ -8,26 +8,37 @@ from RattleIntegers.Integer use ℤ, negsuc, pos, floor_div, ◌/ℤ◌, ◌%ℤ
 from RattleIeee.Float use binary32
 from RattleIeee.Bits use of_bits, to_bits
 from RattleIeee.Arithmetic use add
-from RattleTrees.Tree use op, ret, root, trigger, ◌>>=◌
+from RattleTrees.Tree use op, ret, fault, root, trigger, ◌>>=◌
 from RattleDenotation.Coroutine use from_label
+from RattleDenotation.Operations use Invocation, atomic_load
 from RattleDenotation.Program use Program
 from RattleDenotation.Platform use Event
-from RattleLanguage.Syntax use Body, Function, named, block, skip, ◌⨾◌, raw_pointer, unit, intrinsic, map_pages, return, constant
+from RattleLanguage.Syntax use
+    Body, Function, named, block, skip, ◌⨾◌, raw_pointer, unit, intrinsic, map_pages, return, constant,
+    call, function, copy, u32, usize
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value
 from RattleLanguageTests.Targets use narrow, reversed
 from RattleMemory.Result use Result
 from RattleMachine.Machine use Outcome
-from RattleMachineTests.Build use program, first_call, number, fn, word, ◌≔◌
+from RattleMachineTests.Build use program, first_call, number, fn, word, long, ◌≔◌
+from RattleMachineTests.Deadlock use deadlocks
 from RattleMachineTests.Run use Schedule, heap_is_full, first_memory, ending_from
 from RattleMachineTests.Script use no_scripts
 from CheckSemantics.Layouts use measure
 from CheckSemantics.Blocks use read, x, two_locals, page, with_a_hole
 from CheckSemantics.Asking use Ask, add_one
 from CheckSemantics.Labels use here
+use CheckSemantics.Trees
 from CheckSemantics.Threads use atomic_message, contended, early_free
 from CheckSemantics.Programs use factorial, gcd, call_moved
-from std.List use List, [], map, ◌∷◌
+from CheckSemantics.Vectors use on_three, beside_a_writer, scattering
+from CheckSemantics.Parts use signal, is_stuck, waits_alone
+from CheckSemantics.Litmus use weak, strong, outcomes, put, loses_a_wake
+from CheckSemantics.Generics use linked, grow_and_consume
+from CheckSemantics.Pointers use copied_as
+from std.List use List, [], map, ◌∷◌, ◌++◌
+from std.Logic use inr
 from std.Option use Option, some, none
 
 abbrev answer : ℕ → Option ℕ
@@ -36,16 +47,33 @@ answer n = elim (root (trigger {E = Ask} tt >>= add_one)) [
   | _ ↦ none
 ]
 
-abbrev ending : List Function → List Value → Option (Outcome × List Event)
-ending code args =
-    let p = program x86_64 [] code in
+-- Observe the call before the machine answers it, then resume the caller.
+abbrev resume_call : Value → Option (Invocation × Option Value)
+resume_call reply =
+    let body = call 0 (function 7 []) [ copy 0 ] ⨾ Trees.add_one in
+    elim (root (Trees.tree_of body 3)) [
+      | op (inr request) next ↦ elim (root (next reply)) [
+          | ret value ↦ some (request, some value)
+          | fault ↦ some (request, none)
+          | _ ↦ none
+        ]
+      | _ ↦ none
+    ]
+
+abbrev run_program : Program → List Value → Schedule → Option (Outcome × List Event)
+run_program p args schedule =
     let scripts = no_scripts p in
-    ending_from p scripts (first_call p args) [] (first_memory p scripts)
+    ending_from p scripts (first_call p args) schedule (first_memory p scripts)
+
+abbrev ending : List Function → List Value → Option (Outcome × List Event)
+ending code args = run_program (program x86_64 [] code) args []
 
 abbrev finds : Program → Schedule → Option (Outcome × List Event)
-finds p schedule =
-    let scripts = no_scripts p in
-    ending_from p scripts (first_call p []) schedule (first_memory p scripts)
+finds p = run_program p []
+
+abbrev blocked : Bool → Bool
+blocked wakes =
+    let p = signal wakes in deadlocks p (first_call p []) [ (0, 50), (1, 50) ]
 
 abbrev mapping : Program
 mapping = program x86_64 []
@@ -66,7 +94,9 @@ branches =
 
 abbrev pub observed :
     List ℕ × List (ℤ × ℤ × ℤ) × List ℕ × List (Option (ℕ × ℕ)) × List (Option ℕ)
-    × List (Option Body) × List (Result (Option ℕ)) × List (Option (Outcome × List Event))
+    × List (Option Body) × List (Option (Invocation × Option Value))
+    × List (Result (Option ℕ)) × List Bool × List (List (List ℕ))
+    × List (Option (Outcome × List Event))
 observed = (
   branches,
   map (λ n. (n /ℤ negsuc 2, n %ℤ pos 3, floor_div n 3))
@@ -76,7 +106,12 @@ observed = (
   map (λ target. measure target (named 0)) [ x86_64, narrow, reversed ],
   map answer [ 0, 1, 42, 18446744073709551616 ],
   map (λ n. from_label n (block here ⨾ skip)) [ 0, 1, 2 ],
+  map resume_call [ Trees.number 0, Trees.number 41, Trees.number 254, Trees.number 255, Value.unit ],
   [ read x 8 two_locals, read (page 1) 8 with_a_hole, read (page 2) 8 with_a_hole ],
+  [ blocked false, blocked true, is_stuck (waits_alone []), is_stuck (waits_alone [ constant long 1000 ]),
+    loses_a_wake true, loses_a_wake false ],
+  [ outcomes [ [ weak (put 1) 0, weak atomic_load 1 ], [ weak (put 1) 1, weak atomic_load 0 ] ],
+    outcomes [ [ strong (put 1) 0, strong atomic_load 1 ], [ strong (put 1) 1, strong atomic_load 0 ] ] ],
   [ ending [ factorial 0 ] [ number 5 ], ending [ gcd ] [ number 1071, number 462 ],
     ending [ call_moved, factorial 1 ] [ number 0 ],
     ending [ call_moved, factorial 1 ] [ number 1 ],
@@ -84,5 +119,10 @@ observed = (
     finds atomic_message [ (0, 0), (1, 0), (1, 0), (0, 0), (0, 1) ],
     finds contended [ (0, 0), (1, 0) ],
     finds contended [ (0, 0), (1, 0), (0, 1) ],
-    finds early_free [ (0, 0), (1, 0) ], finds mapping [ (0, heap_is_full) ] ]
+    finds early_free [ (0, 0), (1, 0) ], finds mapping [ (0, heap_is_full) ],
+    run_program (linked grow_and_consume []) [ number 2 ] [],
+    finds (copied_as raw_pointer) [], finds (copied_as usize) [],
+    finds (scattering [ 5, 0, 5, 100 ] 7) [], finds (scattering [ 5, 0, 5, 100 ] 15) [],
+    finds (beside_a_writer 13) [ (0, 0), (1, 0) ], finds (beside_a_writer 15) [ (0, 0), (1, 0) ] ]
+  ++ map (λ target. finds (on_three target u32 4 3 3) []) [ x86_64, narrow, reversed ]
 )

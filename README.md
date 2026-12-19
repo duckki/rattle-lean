@@ -140,15 +140,21 @@ of the program.
 [MIR regression tests](tests/Tests.lean) without a Rattle checkout.
 It checks decoding, linking, interpretation and equality after compiling
 dumped Lean source. The [binary fixtures](tests/fixtures) are synthetic.
-Files written by the self-hosted Rattle compiler remain untested.
 
 With the pinned Rattle checkout, `make audit` checks the definition inventory
-and compares normalized equation bodies. `make coverage` lists upstream
-examples and their status. With AnTT and a
-stage 0 named core module, `make verify` also checks the upstream tests and
-compares live results across all seven semantics libraries, the packed MIR
-reader and the reference frontend. See the [verification plan](docs/plan.md)
-for setup, evidence, remaining cases and limitations.
+and compares normalized equation bodies. `make coverage` checks the mapping
+of all 450 named upstream test statements and lists sampled and proof-only
+cases separately. With AnTT and a stage 0 named core module, `make verify`
+also checks the upstream tests and compares live results across all seven
+semantics libraries, the packed MIR reader and the reference frontend.
+The reader comparison checks 646 acceptance decisions and all 381
+accepted values, covering 225 tags and 10 records.
+
+On x86-64 Linux, `make compiler-check` uses the self-hosted Rattle compiler
+to produce crate and whole-program MIR and check both Lean round trips.
+This separate check still needs its first run with a real compiler.
+See the [verification plan](docs/plan.md) for setup, evidence, remaining
+cases and limitations.
 
 The port includes code from Rattle under [Apache 2.0](LICENSE-Rattle).
 See [NOTICE-Rattle](NOTICE-Rattle).

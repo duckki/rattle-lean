@@ -1,4 +1,4 @@
-.PHONY: all fmt-check fmt audit test coverage reference-tests differential verify
+.PHONY: all fmt-check fmt audit test coverage reference-tests differential compiler-check verify
 
 all:
 	time lake build
@@ -26,6 +26,10 @@ reference-tests:
 	python3 tools/verify/reference.py
 
 differential: test
+	python3 tools/verify/test_differential.py
 	python3 tools/verify/differential.py
+
+compiler-check: all
+	python3 tools/verify/compiler.py
 
 verify: audit coverage reference-tests differential

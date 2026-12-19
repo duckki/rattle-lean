@@ -22,12 +22,12 @@ def output(*args):
     return result.stdout
 
 
-def check_source():
+def check_source(*additional_paths):
     require(SEMANTICS.is_dir(), "Set RATTLE_ROOT to the upstream Git checkout containing antt/ and rattle/.")
     head = output("git", "-C", UPSTREAM, "rev-parse", "HEAD").strip()
     require(head == REVISION, f"Expected Rattle {REVISION}, found {head}")
     changed = output("git", "-C", UPSTREAM, "status", "--porcelain", "--",
-                     "rattle", "antt/lib")
+                     "rattle", "antt/lib", *additional_paths)
     require(not changed, f"Reference sources differ from {REVISION}\n{changed}")
     OUT.mkdir(parents=True, exist_ok=True)
 

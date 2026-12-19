@@ -28,6 +28,8 @@ def reversed : Target :=
 def enumType (variants : List (List Ty)) : TypeDefinition :=
   ⟨⟨0, []⟩, variants, default_repr, false⟩
 
+def structType (fields : List Ty) := enumType [fields]
+
 def types : List TypeDefinition :=
   [
     enumType [[.int .u8, .int .u64, .int .u16]],

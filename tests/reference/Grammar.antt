@@ -1,0 +1,32 @@
+-- Compare the syntax denoted by each parsed value. Projection and Entry
+-- are functions in the Lean decoder, so give both sides the same input.
+from Prim.Native.Nat use ℕ
+from Rattle.mir.specs.Internal.Parser use parse
+use Rattle.mir.specs.Internal.Grammar as G
+use Rattle.mir.specs.Meaning as M
+use Rattle.mir.specs.Items
+use Rattle.mir.specs.Bodies
+use Rattle.mir.specs.Constants
+use Rattle.mir.specs.Declared
+from Rattle.mir.specs.Types.BodyArm use Arm
+from Rattle.mir.specs.Types.Items.ItemEntry use Entry
+from Rattle.mir.types use rvalue-Projection as Projection
+use RattleLanguage.Syntax as S
+use RattleIeee.Float
+use RattleIeee.Arithmetic
+from std.List use List, [], ◌∷◌
+
+abbrev projection_of : Projection → S.Place
+projection_of p = M.project (S.deref (S.copy 13) S.unit) [ p ]
+
+abbrev entry_of : Entry → S.Function
+entry_of e = Items.enter e (record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [];
+  result = S.unit;
+  variables = [];
+  body = S.skip;
+})
+
+abbrev arm_of : Arm → List ℕ × S.Body
+arm_of a = (a.keys, Bodies.body_of a.body)

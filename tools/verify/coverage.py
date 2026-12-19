@@ -7,19 +7,10 @@ TESTS = ROOT / "tests"
 # Proofs about the driver, fairness or alignment. Keep these visible separately.
 PROOF = {
     "Machine/Deadlock": {"root_is_top", "of_every_thread", "deadlocked", "from_memory"},
+    "Machine/Parts": {"in_turns", "so_it_need_not_terminate"},
     "Machine/Run": {"possible_from", "possible"},
     "Machine/Fairness": {"pausing_forever_is_unfair"},
     "Language/Layouts": {"x86_64_aligns_by_powers"},
-}
-
-# All private examples in these modules have Lean counterparts. Reject lost
-# markers, including removal of an entire file and its import.
-COVERED = {
-    "Denotation/Labels", "Ieee/Hardware", "Language/Enums", "Language/Floats",
-    "Language/Layouts", "Language/Operators", "Language/Recorded",
-    "Machine/Coroutines", "Machine/Fairness", "Machine/Programs", "Machine/SystemCalls",
-    "Machine/Threads", "Memory/Blocks",
-    "Trees/Asking",
 }
 
 
@@ -70,8 +61,10 @@ def main():
         rows.extend(f"{name}\t{case}\t{cases[name, case]}" for case in names)
     report = OUT / "coverage.tsv"
     report.write_text("\n".join(rows) + "\n")
-    lost = [key for key, status in cases.items() if key[0] in COVERED and status == "pending"]
-    require(not lost, f"Cases missing from previously covered modules: {lost}")
+    # Every executable statement at this revision now has a marker. This
+    # also catches deletion of a whole module along with its test import.
+    pending = [key for key, status in cases.items() if status == "pending"]
+    require(not pending, f"Missing Lean checks for {pending}")
     counts = Counter(cases.values())
     print(f"{len(modules)} upstream modules, {len(cases)} named statements: "
           f"{counts['case']} executable cases, {counts['kernel']} kernel checks, {counts['sample']} sampled, "

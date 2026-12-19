@@ -1,7 +1,7 @@
 -- Ported from rattle/logic/semantics/machine/tests/src/{Programs,Build}.antt
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
-import Logic.Semantics.Machine.Linux
+import Logic.Semantics.Machine.Build
 
 namespace Tests.Machine.Programs
 open Rattle Rattle.Language Rattle.Machine
@@ -20,8 +20,7 @@ def exampleMIR (functions : List Language.Function) : MIR :=
     []
   ⟩
 
-def long : Ty := .int .u64
-def number (n : Nat) : Value := .int .u64 (.pos n)
+export Tests.Machine.Build (long number)
 
 def factorial (ownId : Nat) : Language.Function :=
   fn [long] long [long]
@@ -68,11 +67,8 @@ def testProgram (functions : List Language.Function) : Denotation.Program :=
 -- Invoke the machine directly so that an absent function reaches the semantics.
 def endingOf (functions : List Language.Function) (args : List Value)
     (schedule : Schedule := [])
-    : Option Ending := do
-  let p := testProgram functions
-  let result := (p.functions 0).bind fun f => concrete_type x86_64 [] f.result
-  let call := Denotation.Invocation.call ⟨0, []⟩ args (result.getD (.scalar .unit))
-  run p 2000 schedule (← start call (initial_memory p (placement p)))
+    : Option Ending :=
+  Build.ending (testProgram functions) args schedule
 
 -- case recursion
 #guard endingOf [factorial 0] [number 5] == some (.returned (number 120), [])

@@ -1,0 +1,7 @@
+// Adapted from rattle/tests/prover/files/damaged.sh
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+#[lang = "prelude"]
+pub mod prelude {}
+
+pub fn status() -> u8 ensures { result ≡ 7 } { 7 }

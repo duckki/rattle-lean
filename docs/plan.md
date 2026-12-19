@@ -37,6 +37,7 @@ Git checkout at the pinned revision. It defaults to `../rattle`.
 | `make reference-tests` | AnTT checks of the six upstream test libraries | Rattle checkout and AnTT |
 | `make differential` | Lean tests and live comparisons of semantics, packed MIR and the frontend | Rattle checkout, AnTT and the named core module |
 | `make verify` | All of the above | Same as `make differential` |
+| `make compiler-check` | Separate check of files emitted by `mir` and `verdict --mir` | Rattle checkout and self-hosted compiler on x86-64 Linux |
 
 Use the Rust AnTT executable built from the pinned checkout, either on
 `PATH` or via `ANTT`. Set `RATTLE_CORE` to an AnTT module exporting
@@ -130,15 +131,36 @@ directory on a mismatch. Keep each counterexample as a regression test.
 | IEEE | Binary32 addition, zeros, subnormals, infinities and NaN bits | Other operations, binary64 and rounding modes |
 | Language | Struct layout on three targets | Type instantiation, encodings and operator results |
 | Trees | Distinct answers to a request and both branches of a corecursive `M` | Longer prefixes, choices, faults and divergence |
-| Denotation | Coroutine label lookup inside a block | Intermediate effects and continuations |
+| Denotation | Coroutine label lookup, call requests and their continuations | Memory effects and choices within functions |
 | Memory | Stored value and mapped pages around a hole | Provenance, aliasing and impossible choices |
-| Machine | Calls, faults, competing schedules, rejected choices and a refusal trace | Per-step state, more schedules and platform exchanges |
+| Machine | Calls, faults, vectors, generics, provenance, competing schedules, rejected choices, atomic outcomes, deadlocks and a refusal trace | Per-step state, more schedules and platform exchanges |
+
+The denotation drivers inspect a call to function 7 and resume the caller
+with five different replies. They compare the callee, arguments, expected
+result type and the next return or fault. The caller adds one to the reply.
+Values 0, 41 and 254 yield 1, 42 and 255. Overflow and a reply of type
+`unit` both fault.
 
 Machine comparisons use the upstream test placement, target, 2,000 units
 of fuel, and matching schedules and hints. The toy Linux platform exists only
-in tests. A fault is an outcome. Both runners can give `none` for exhausted
-fuel or an impossible choice. Separating those causes requires more detailed
-observations. Add deterministic generated cases with reproducible seeds.
+in tests. Vector comparisons include masked scatter and gather, a race
+that depends on the active lanes and a generic 128-bit operation on three
+targets. The drivers also compare polymorphic recursion and copying a
+pointer through pointer and integer types.
+
+For store buffering, the drivers compare the complete lists of outcomes
+that the [litmus tests](../tests/Logic/Semantics/Machine/Litmus.lean)
+enumerate for acquire/release and sequentially consistent operations.
+They also compare a futex handshake, a wait with and without a timeout,
+and a child that can wake its parent. The
+[deadlock driver](../tests/Logic/Semantics/Machine/Deadlock.lean)
+stops a thread's turn when it sleeps and checks each thread for blocking
+or completion after the prescribed turns.
+
+A fault is an outcome. Both whole-program runners can give `none` for
+exhausted fuel or an impossible choice. Separating those causes requires
+more detailed observations. Add deterministic generated cases with
+reproducible seeds.
 
 ### Independent validation of `AnTT.M`
 
@@ -164,11 +186,32 @@ code. The report counts named statements, so one row may cover many inputs.
 
 | Status in `coverage.tsv` | Count | Meaning |
 |---|---:|---|
-| `case` | 194 | Lean checks the stated observation with `#guard` |
-| `kernel` | 2 | Lean checks the exact size equation by reduction |
+| `case` | 430 | Lean checks the stated observation with `#guard` |
+| `kernel` | 8 | Lean proves two size equations, four tree equalities, a loop law and a system call equation |
 | `sample` | 2 | Finite instances of a more general claim |
-| `proof` | 8 | Proofs about the driver, fairness or alignment |
-| `pending` | 244 | 31 denotation and 213 machine statements still to port |
+| `proof` | 10 | Upstream proofs about the driver, fairness, termination or alignment, checked only by AnTT |
+| `pending` | 0 | Unclassified statements fail `make coverage` |
+
+All 34 named [denotation statements](../tests/Logic/Semantics/Denotation)
+have Lean counterparts. The [tree tests](../tests/Logic/Semantics/Denotation/Trees.lean)
+use `hold_out` to prove equality of entire trees for returns and faults,
+which have no children. The [loop test](../tests/Logic/Semantics/Denotation/Clauses.lean)
+checks `after_iteration` for arbitrary locals.
+
+The [machine tests](../tests/Logic/Semantics/Machine) cover 246 executable
+statements and one [kernel equality](../tests/Logic/Semantics/Machine/Lists.lean)
+for calls without a header or buffer list. For `Ends` and `Scheduled`, the
+[test helpers](../tests/Logic/Semantics/Machine/Build.lean) run the supplied
+example and compare its outcome and full event trace. Lean observes
+computation trees directly. AnTT also checks the proofs that its scripts
+witness possible runs. In [Parts](../tests/Logic/Semantics/Machine/Parts.lean),
+Lean checks the concrete deadlock schedule. The proof that a schedule
+witnesses an ending (`in_turns`) and the nontermination argument
+(`so_it_need_not_terminate`) remain upstream.
+
+The two sampled statements are `a_small_constant_needs_no_target` and
+`an_operation_has_a_child_for_each_answer`. Keep their general claims
+distinct from the tested instances.
 
 ### Evaluation limits
 
@@ -193,31 +236,77 @@ stack space. Keep huge layouts in kernel checks. Eager execution of those
 layouts remains impractical. For a new limit, record the failing evaluator and operation,
 check the expected result independently and add a bounded executable case.
 
-Continue under [tests/Logic/Semantics](../tests/Logic/Semantics), mirroring
+For new upstream examples, use [tests/Logic/Semantics](../tests/Logic/Semantics), mirroring
 the upstream library and module. Import each file in [Tests.lean](../tests/Tests.lean).
 Put `-- case upstream_name` directly above the corresponding `#guard`.
-Use `-- sample` for a finite observation or `-- kernel` above a reduction
-example. Mark finished modules in `COVERED` to catch lost tests. Coverage
-checks the mapping. Run `make test` to execute the tests. Prioritize the
-remaining denotation trees, vectors, generics, pointers and memory-model cases.
+Use `-- sample` for a finite observation or `-- kernel` above a proved
+`example`. Keep proof-only declarations explicit in `PROOF`. Coverage
+checks every module for missing and duplicate markers. Run `make test`
+to execute the tests.
 
 ## 4. MIR pipeline
 
-- [Packed MIR](../tools/verify/grammar.py) compares Lean reader acceptance with
-  AnTT's executable shape predicates for 503 inputs. These include one valid
-  and one truncated representative for each of 225 alternatives and 10 records,
-  unknown tags, padding, counts, repeat encodings, options and primitive widths.
-  Acceptance alone cannot detect a tag mapped to the wrong constructor.
-  Extend this to compare decoded values for every tag. Keep checksums and
-  outer framing in the file-level regression suite.
-- [The frontend probe](../tests/reference/Frontend.antt) runs parsing, naming
-  and translation in the AnTT frontend, omitting the backend. It compares
-  the full function and repeated-array static against hand-encoded MIR
-  decoded in Lean, then compares the outcome and trace. Lean also checks
-  the ordinary file adapter and compiles the dumped source.
-- **Pending**. Collect real crate and whole-program files from the self-hosted
-  compiler. Record the compiler revision, source, commands, dependencies
-  and expected outcome and trace. The checked-in fixtures are synthetic.
+### Packed values
+
+[The grammar check](../tools/verify/grammar.py) compares Lean reader
+acceptance with AnTT's shape predicates on 646 inputs. For each of the
+225 alternatives and 10 records it includes a valid example and a truncated
+one. Additional inputs exercise distinct arguments of the same type,
+nonempty lists, nested bodies, options, padding, counts, repeat encodings,
+unknown tags and integer widths.
+
+For all 381 accepted inputs, the [AnTT probe](../tests/reference/Grammar.antt)
+runs the upstream parser and converts its result to semantic syntax. The
+[Lean probe](../tests/reference/Grammar.lean) decodes the same bytes. For
+projections and entries, the probes apply the result to a common place or
+function. The comparison preserves constructors, field order, argument
+grouping and values. It accounts for the printers' notation and the four
+declaration wrapper names. The [regression tests](../tools/verify/test_differential.py)
+include valid shapes with deliberately wrong constructors and swapped fields.
+
+The checkout omits the generated `Rattle.mir.types` module. The
+[test harness](../tools/verify/mir_types.py) reconstructs its data and record
+declarations from the AnTT grammar and type aliases, and checks tag and
+field order against the compiler's `.rt` sources. AnTT checks and runs the
+unmodified `Grammar`, `Meaning`, `Bodies`, `Constants` and `Items` modules
+and the upstream `declared_as` definition. See `build/verify/CheckShapes/`
+and `build/verify/CheckValues/` for inputs and outputs.
+
+### Files and frontend
+
+[The frontend probe](../tests/reference/Frontend.antt) runs parsing, naming
+and translation in the AnTT frontend, omitting the backend. It compares
+the full function and repeated-array static against hand-encoded MIR
+decoded in Lean, then compares the outcome and trace. Lean also checks
+the ordinary file adapter and compiles the dumped source. Checksums and
+outer framing are covered by [file regressions](../tests/Tests.lean).
+
+**Pending first compiler run.** The checked-in fixtures are synthetic.
+On x86-64 Linux, use a self-hosted compiler built from the pinned checkout.
+The [compiler check](../tools/verify/compiler.py) defaults to
+`$RATTLE_ROOT/rattle/build/rattle`. Override the path when needed.
+
+```sh
+make compiler-check RATTLE_COMPILER=/path/to/rattle
+```
+
+The [two-crate example](../tests/reference/compiler) follows upstream's
+`tests/prover/files/damaged.sh`. The application calls `lib::status`.
+Both contracts specify a return value of 7. The check compiles both crates
+with `mir`, checks `rattle interpret` for `returned 7` and empty stdout,
+and links `app.rtm` with `lib.rtm` in Lean. It also runs `verdict --mir` on
+the library and application theorems. Lean must return `u8 7` with an empty
+event trace for both `app::main` and the whole program's `@main`, before
+and after compiling each dump.
+
+Each run gets a fresh `build/verify/compiler-*/` directory with the source
+revision, input files, library hashes, exact compiler commands and any
+outputs produced. After `interpret`, it records the compiler ID from the
+crate header separately from the source revision. The executable is supplied
+separately. Run
+`python3 tools/verify/compiler.py --prepare` to inspect the inputs and
+commands without a compiler. Preparation alone supplies no evidence about
+compiler-emitted files.
 
 Use the following command for a supplied file. It links dependencies, runs
 the entry, compiles the dumped Lean module, and checks both structural
