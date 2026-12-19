@@ -1,0 +1,49 @@
+-- Adapted from rattle/reference/stage0/src/Lib.antt and machine/tests/src/Build.antt
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleReference.Names.Items use Items, no_item
+from RattleReference.Prelude use text
+from RattleStage0 use
+    Named, Translated, files_of, items_of, name_crate, parse_pieces, then_named, translate_batch
+from CheckFrontend.Named_core use value as core
+from RattleReference.Encoding.BuiltIn use of_code, of_static
+from RattleLanguage.Syntax use Function, Static
+from RattleLanguage.Target use x86_64
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use Outcome
+from RattleMachineTests.Build use program, first_call
+from RattleMachineTests.Run use first_memory, ending_from
+from RattleMachineTests.Script use no_scripts
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev initial : Items
+initial = items_of (then_named (λ _. no_item) core) core
+
+abbrev named : Named
+named = name_crate initial (record { name = text "test"; dependencies = []; files = [] })
+  (files_of [ parse_pieces [ ([], text "pub fn main() -> u8 { 7 }\npub static REPEAT: [u8; 3] = [65; 3];") ] ]) []
+
+abbrev value : Translated
+value = translate_batch (items_of (then_named initial.earlier named) named) initial.count (named.indexes tt).count
+
+abbrev pub observed : Option (ℕ × Function × Static × Option (Outcome × List Event))
+observed = elim named.failures [
+  | [] ↦ elim value.failures [
+      | [] ↦ elim value.skipped [
+          | [] ↦ elim value.definitions [
+              | of_code id function ∷ of_static item ∷ [] ↦
+                  let plain = program x86_64 [] [ function ] in
+                  let whole = record plain { statics = [ item ] } in
+                  let scripts = no_scripts whole in
+                  some (id, function, item,
+                    ending_from whole scripts (first_call whole []) [] (first_memory whole scripts))
+              | _ ↦ none
+            ]
+          | _ ↦ none
+        ]
+      | _ ↦ none
+    ]
+  | _ ↦ none
+]

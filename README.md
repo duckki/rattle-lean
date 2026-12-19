@@ -132,12 +132,20 @@ because file IDs are 64-bit hashes. The default program has no foreign code
 or system call handlers. Such calls fault. No host calls are made on behalf
 of the program.
 
-[Tests](tests/Tests.lean) check packed MIR acceptance and rejection, exercise
-interpretation and compile generated Lean files to compare the definitions
-with the decoded MIR. One test compares hand-encoded bytes against the
-function and static produced by Rattle's AnTT reference frontend. The
-[binary fixtures](tests/fixtures) are synthetic. Files written by the
-self-hosted Rattle compiler remain untested.
+## Verifying the port
+
+`lake test` runs [semantic examples](tests/Logic/Semantics) and
+[MIR regression tests](tests/Tests.lean) without a Rattle checkout.
+It checks decoding, linking, interpretation and equality after compiling
+dumped Lean source. The [binary fixtures](tests/fixtures) are synthetic.
+Files written by the self-hosted Rattle compiler remain untested.
+
+With the pinned Rattle checkout, `make audit` checks the definition inventory
+and `make coverage` lists upstream examples and their status. With AnTT and a
+stage 0 named core module, `make verify` also checks the upstream tests and
+compares live results across all seven semantics libraries, the packed MIR
+reader and the reference frontend. See the [verification plan](docs/plan.md)
+for setup, evidence, remaining cases and limitations.
 
 The port includes code from Rattle under [Apache 2.0](LICENSE-Rattle).
 See [NOTICE-Rattle](NOTICE-Rattle).

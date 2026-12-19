@@ -1,0 +1,73 @@
+-- Observations of the pinned semantics and their upstream examples.
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use ℤ, negsuc, pos, floor_div, ◌/ℤ◌, ◌%ℤ◌
+from RattleIeee.Float use binary32
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Arithmetic use add
+from RattleTrees.Tree use op, ret, root, trigger, ◌>>=◌
+from RattleDenotation.Coroutine use from_label
+from RattleDenotation.Program use Program
+from RattleDenotation.Platform use Event
+from RattleLanguage.Syntax use Body, Function, named, block, skip, ◌⨾◌, raw_pointer, unit, intrinsic, map_pages, return, constant
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value
+from RattleLanguageTests.Targets use narrow, reversed
+from RattleMemory.Result use Result
+from RattleMachine.Machine use Outcome
+from RattleMachineTests.Build use program, first_call, number, fn, word, ◌≔◌
+from RattleMachineTests.Run use Schedule, heap_is_full, first_memory, ending_from
+from RattleMachineTests.Script use no_scripts
+from CheckSemantics.Layouts use measure
+from CheckSemantics.Blocks use read, x, two_locals, page, with_a_hole
+from CheckSemantics.Asking use Ask, add_one
+from CheckSemantics.Labels use here
+from CheckSemantics.Threads use atomic_message, contended, early_free
+from CheckSemantics.Programs use factorial, gcd, call_moved
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, some, none
+
+abbrev answer : ℕ → Option ℕ
+answer n = elim (root (trigger {E = Ask} tt >>= add_one)) [
+  | op _ next ↦ elim (root (next n)) [ ret value ↦ some value | _ ↦ none ]
+  | _ ↦ none
+]
+
+abbrev ending : List Function → List Value → Option (Outcome × List Event)
+ending code args =
+    let p = program x86_64 [] code in
+    let scripts = no_scripts p in
+    ending_from p scripts (first_call p args) [] (first_memory p scripts)
+
+abbrev finds : Program → Schedule → Option (Outcome × List Event)
+finds p schedule =
+    let scripts = no_scripts p in
+    ending_from p scripts (first_call p []) schedule (first_memory p scripts)
+
+abbrev mapping : Program
+mapping = program x86_64 []
+    [ fn [] unit [ raw_pointer ] λ page.
+        page ≔ intrinsic map_pages [ word 8 ] ⨾ return (constant unit 0) ⨾ skip ]
+
+abbrev pub observed :
+    List (ℤ × ℤ × ℤ) × List ℕ × List (Option (ℕ × ℕ)) × List (Option ℕ)
+    × List (Option Body) × List (Result (Option ℕ)) × List (Option (Outcome × List Event))
+observed = (
+  map (λ n. (n /ℤ negsuc 2, n %ℤ pos 3, floor_div n 3))
+    [ negsuc 6, negsuc 0, pos 0, pos 7, pos 18446744073709551616 ],
+  map (λ n. to_bits binary32 (add binary32 (of_bits binary32 n) (of_bits binary32 n)))
+    [ 0, 2147483648, 1, 1065353216, 2139095039, 2139095040, 2139095041 ],
+  map (λ target. measure target (named 0)) [ x86_64, narrow, reversed ],
+  map answer [ 0, 1, 42, 18446744073709551616 ],
+  map (λ n. from_label n (block here ⨾ skip)) [ 0, 1, 2 ],
+  [ read x 8 two_locals, read (page 1) 8 with_a_hole, read (page 2) 8 with_a_hole ],
+  [ ending [ factorial 0 ] [ number 5 ], ending [ gcd ] [ number 1071, number 462 ],
+    ending [ call_moved, factorial 1 ] [ number 0 ],
+    ending [ call_moved, factorial 1 ] [ number 1 ],
+    finds atomic_message [ (0, 0), (1, 0), (1, 0), (0, 1), (0, 1) ],
+    finds atomic_message [ (0, 0), (1, 0), (1, 0), (0, 0), (0, 1) ],
+    finds contended [ (0, 0), (1, 0) ],
+    finds contended [ (0, 0), (1, 0), (0, 1) ],
+    finds early_free [ (0, 0), (1, 0) ], finds mapping [ (0, heap_is_full) ] ]
+)

@@ -20,3 +20,8 @@ srcDir = "tests"
 name = "fmt"
 srcDir = "tools"
 root = "FmtLauncher"
+
+[[lean_lib]]
+name = "SemanticTests"
+srcDir = "tests"
+globs = ["Logic.Semantics.**"]

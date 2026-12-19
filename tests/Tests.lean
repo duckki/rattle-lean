@@ -2,8 +2,24 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 import Rattle
+import Logic.Semantics.Denotation.Labels
+import Logic.Semantics.Ieee.Hardware
+import Logic.Semantics.Language.Enums
+import Logic.Semantics.Language.Floats
+import Logic.Semantics.Language.Layouts
+import Logic.Semantics.Language.Operators
+import Logic.Semantics.Language.Recorded
+import Logic.Semantics.Machine.Coroutines
+import Logic.Semantics.Machine.Fairness
+import Logic.Semantics.Machine.Linux
+import Logic.Semantics.Machine.Programs
+import Logic.Semantics.Machine.SystemCalls
+import Logic.Semantics.Machine.Threads
+import Logic.Semantics.Memory.Blocks
+import Logic.Semantics.Trees.Asking
 
 open Rattle Rattle.Language Rattle.Machine
+open Tests.Machine.Programs
 
 def expect (label : String) (ok : Bool) : IO Unit :=
   unless ok do throw (IO.userError s!"failed: {label}")
@@ -29,33 +45,6 @@ def checkRun (mir : MIR) (entry : String) (expected : Outcome)
   let actual ← IO.ofExcept (mir.interpret entry 256 args [] schedule)
   unless actual == (expected, []) do
     throw (IO.userError s!"{entry}: expected {repr expected}, got {repr actual}")
-
-def fn (params : List Ty) (result : Ty) (vars : List Ty) (body : Body)
-    : Language.Function :=
-  ⟨⟨0, []⟩, params, result, vars, body⟩
-
-def exampleMIR (functions : List Language.Function) : MIR :=
-  ⟨
-    none,
-    ⟨128⟩,
-    some 0,
-    functions.zipIdx.map fun (f, i) => ⟨i, s!"example::{i}", f⟩,
-    [],
-    []
-  ⟩
-
-def long : Ty := .int .u64
-def number (n : Nat) : Value := .int .u64 (.pos n)
-
-def factorial : Language.Function :=
-  fn [long] long [long]
-    (.switch (.copy 0)
-        (.arm [0, 1] (.return (.constant long 1) ⨾ .skip) (.otherwise .skip))
-      ⨾ .assign 1 (.binary (.sub .strict) long (.copy 0) (.constant long 1))
-      ⨾ .call 1 (.function 0 []) [.copy 1]
-      ⨾ .assign 1 (.binary (.mul .strict) long (.copy 0) (.copy 1))
-      ⨾ .return (.copy 1)
-      ⨾ .skip)
 
 def vectorAdd (mode : Mode) : Language.Function :=
   let byte := Ty.int .u8
@@ -88,7 +77,7 @@ def publication : MIR :=
     ]
 
 def checkExamples : IO Unit := do
-  let fact := exampleMIR [factorial]
+  let fact := exampleMIR [factorial 0]
   checkRun fact "@main" (.returned (number 120)) [number 5]
   checkRun fact "@main" .faulted [number 21]
   let lanes := [7, 44, 8, 15].map (fun n => Value.int .u8 (.pos n))
@@ -213,17 +202,18 @@ def repeatDecl (raw : ByteArray) : ByteArray :=
   let terms := packed 3 (⟨#[0, 6, 0, 5]⟩ ++ le 3 8 ++ ⟨#[6, 0, 1]⟩)
   ⟨#[3]⟩ ++ le 18061 8 ++ terms ++ ⟨#[9, 2, 5, 9, 2]⟩ ++ le 3 8 ++ raw ++ ⟨#[1]⟩
 
+def referenceCrate (valid : ByteArray) : ByteArray :=
+  crate
+    (⟨#[1]⟩
+      ++ item 18060 "test::main" mainBytes
+      ++ ⟨#[1]⟩
+      ++ item 18061 "test::REPEAT" valid
+      ++ ⟨#[0]⟩)
+
 def checkRepeat : IO Unit := do
   let scalar : ByteArray := ⟨#[0, 6, 0, 0, 65]⟩
   let valid := repeatDecl (packed 1 scalar)
-  let file :=
-    crate
-      (⟨#[1]⟩
-        ++ item 18060 "test::main" mainBytes
-        ++ ⟨#[1]⟩
-        ++ item 18061 "test::REPEAT" valid
-        ++ ⟨#[0]⟩)
-  let mir ← IO.ofExcept (MIR.decode file)
+  let mir ← IO.ofExcept (MIR.decode (referenceCrate valid))
   let u8 := Ty.int .u8
   let expected : Language.Function :=
     ⟨
@@ -283,21 +273,42 @@ def checkRepeat : IO Unit := do
 
 end DecoderTests
 
-def roundTrip (path : String) : IO Unit := do
-  let mir ← MIR.load path
+def roundTrip (path : String) (deps : List String := [])
+    (execution : Option (String × Nat) := none)
+    : IO Unit := do
+  let mut mir ← MIR.load path
+  for dep in deps do
+    mir ← IO.ofExcept (mir.link (← MIR.load dep))
+  let expected ←
+    execution.mapM fun (entry, fuel) => IO.ofExcept (mir.interpret entry fuel)
   IO.FS.withTempDir
     fun dir => do
       let file := dir / "Dump.lean"
-      let check :=
+      let mut check :=
         "\n#eval show IO Unit from do\n"
-        ++ s!"  let original ← Rattle.MIR.load {reprStr path}\n"
+        ++ s!"  let mut original ← Rattle.MIR.load {reprStr path}\n"
+        ++ s!"  for dep in ({reprStr deps} : List String) do\n"
+        ++ "    original ← IO.ofExcept (original.link (← Rattle.MIR.load dep))\n"
         ++ "  unless RattleDump.mir == original do throw (IO.userError \"dump mismatch\")\n"
+      if let some (entry, fuel) := execution then
+        let some ending := expected | throw (IO.userError "missing expected result")
+        check :=
+          check
+          ++ s!"  let ending ← IO.ofExcept (RattleDump.mir.interpret {reprStr entry} {fuel})\n"
+          ++ s!"  unless ending == {reprStr ending} do throw (IO.userError \"execution mismatch\")\n"
       IO.FS.writeFile file (mir.dumpLean ++ check)
       let result ← IO.Process.output { cmd := "lean", args := #[file.toString] }
       unless result.exitCode == 0 do
         throw (IO.userError s!"checking {path}: {result.stdout}{result.stderr}")
+  if let some ending := expected then IO.println (reprStr ending)
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  unless args.isEmpty do
+    let entry :: fuel :: path :: deps := args
+    | throw (IO.userError "usage: lake exe rattleTests ENTRY FUEL FILE [DEPENDENCY ...]")
+    let some fuel := fuel.toNat? | throw (IO.userError "expected nonnegative fuel")
+    roundTrip path deps (some (entry, fuel))
+    return
   let demo ← MIR.load "tests/fixtures/demo.rtm"
   let whole ← MIR.load "tests/fixtures/whole.mir"
   let decls ← MIR.load "tests/fixtures/declarations.rtm"
@@ -334,4 +345,6 @@ def main : IO Unit := do
   DecoderTests.checkRepeat
   for name in ["demo.rtm", "whole.mir", "declarations.rtm"] do
     roundTrip ("tests/fixtures/" ++ name)
+  roundTrip "tests/fixtures/missing.rtm" ["tests/fixtures/lib.rtm"]
+    (some ("demo::main", 64))
   IO.println "MIR loading, interpretation, and Lean round trips passed."
