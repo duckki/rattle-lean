@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Normalize the notation used by the AnTT and Lean pretty printers."""
 import re
 

@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Shared paths and upstream pin for the optional reference checks."""
 import os
 from pathlib import Path

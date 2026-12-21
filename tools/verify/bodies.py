@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Compare the equations in the pinned AnTT subset with their Lean counterparts.
 
 This is a source comparison. Keep application grouping and clause order visible.

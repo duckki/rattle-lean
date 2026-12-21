@@ -1,4 +1,4 @@
--- Lean counterparts of the native AnTT primitives used by the semantics.
+-- Local: Lean implementations of the AnTT native primitives.
 module
 
 @[expose] public section

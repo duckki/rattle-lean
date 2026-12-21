@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Regression tests for the comparison of AnTT and Lean observations."""
 from collections import Counter
 from io import StringIO

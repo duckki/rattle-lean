@@ -1,3 +1,4 @@
+-- Local: Lean regression checks for Rattle evaluation.
 -- Resource-sensitive checks. Keep the huge shapes in kernel reductions only.
 import Checks.M
 import Logic.Semantics.Language.Layouts

@@ -1,3 +1,4 @@
+-- Local: Differential test paired with Frontend.lean.
 -- Adapted from rattle/reference/stage0/src/Lib.antt and machine/tests/src/Build.antt
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0

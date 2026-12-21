@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Compare compact test observations. The two pretty printers use different notation."""
 from itertools import zip_longest
 
@@ -26,6 +27,8 @@ def main():
     check_source()
     grammar.compare()
     compare("Observations", "CheckSemantics", reference.observations())
+    for driver in ("Loans", "Rules"):
+        compare(driver, "Check" + driver, reference.typing(driver))
     generated.compare()
     compare("Frontend", "CheckFrontend", reference.frontend())
 

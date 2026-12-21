@@ -1,3 +1,4 @@
+-- Local: Command line interface to the Lean interpreter.
 import Rattle
 
 open Rattle

@@ -1,3 +1,4 @@
+<!-- Local: Verification protocol for this Lean port. -->
 # Verifying the Rattle port
 
 The reference is [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/logic/semantics).
@@ -32,10 +33,10 @@ Git checkout at the pinned revision. It defaults to `../rattle`.
 | Command | What it runs | Additional inputs |
 |---|---|---|
 | `make test` | Lean build, observation laws, evaluation limits, semantic examples, decoder tests and dump round trips | None |
-| `make audit` | Structural checks, normalized equations and Lean elaboration | Rattle checkout |
+| `make audit` | Logic inventory, imports and axioms, selected typing interfaces, normalized execution equations and Lean elaboration | Rattle checkout |
 | `make coverage` | Inventory of named test statements and their status | Rattle checkout |
 | `make reference-tests` | AnTT checks of the six upstream test libraries | Rattle checkout and AnTT |
-| `make differential` | Lean tests, fixed and generated semantic comparisons, packed MIR and the frontend | Rattle checkout, AnTT and the named core module |
+| `make differential` | Lean tests, fixed and generated semantic comparisons, loan trees, typing rule conditions, packed MIR and the frontend | Rattle checkout, AnTT and the named core module |
 | `make verify` | All of the above | Same as `make differential` |
 | `make compiler-check` | Separate check of files emitted by `mir` and `verdict --mir` | Rattle checkout and self-hosted compiler on x86-64 Linux |
 
@@ -117,6 +118,35 @@ interfaces. Inspect the candidate `build/verify/reviewed.tsv` diff and update
 only the reviewed entries. For an upstream update, also review the source
 diff, adjust the pin and inventory, and rerun every check.
 
+### File provenance
+
+`make audit` writes `build/verify/provenance.tsv`. Look up a path in the
+first column to find its reference files and revision or its local role.
+The [header audit](../tools/verify/provenance.py) resolves abbreviated
+paths such as `typing/src/Rules/Control.antt` under `rattle/logic/` and
+expands brace lists. Every Lean file under `Rattle/Logic` must cite a
+source file in the pinned checkout. A citation identifies the comparison
+target. It can also refer to a proof adapted for Lean.
+
+For formats
+that cannot carry a comment, including JSON and binary MIR fixtures, the
+audit keeps the origin in a separate table in the script. It compares
+Rattle's license and notice byte for byte. The inventory checks every
+tracked path when run in a Git checkout.
+
+### Logic beyond execution
+
+The [Logic audit](logic-audit.md) reports the scope of the typing and
+safety port. `logic.tsv` counts the files in `logic-files.tsv` by library.
+`logic-api.tsv` lists the names and member lists checked in selected
+interfaces and marks the declarations without a standalone check.
+`logic-rules.tsv` inventories the public declarations under `typing/src/Rules`
+and pairs [mapped rules](logic-audit.md#typing-rules) with their Lean source
+locations, declaration kinds, and representation differences. The generated
+`api.log` shows the full Lean types for manual comparison.
+The audit checks the imports and axiom dependencies of each Lean Logic
+module. Equation normalization remains specific to execution semantics.
+
 ## 2. Differential execution
 
 [The paired drivers](../tests/reference) evaluate fixed and generated inputs
@@ -124,6 +154,14 @@ in AnTT and Lean. The comparison preserves values, constructor names, field orde
 argument grouping and list tails while accounting for namespaces and the
 two printers' syntax. Inspect `output.txt` and `lean.txt` in each check's
 directory on a mismatch. Keep each counterexample as a regression test.
+
+`CheckLoans` compares observations on twelve loan trees against
+`RattleTyping.Loans`, including shallow and deep access, field and referent
+projections, guard preservation, settlement and loan expiry. It also checks
+live keys and the order of atoms in a spare token.
+`CheckRules` compares decisions about beginning and ending lifetimes,
+guard limits and reorderings, the resulting lists of live and ended atoms,
+and the variant numbers left to a default switch arm.
 
 | Layer | Fixed observations in `CheckSemantics` | Generated observations in `CheckGenerated` |
 |---|---|---|

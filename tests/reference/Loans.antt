@@ -1,0 +1,53 @@
+-- Local: Differential test paired with Loans.lean.
+-- Access, projection, guard and join examples using the pinned Rattle definitions.
+from Prim.Native.Nat use ℕ
+from RattleOwnership.Tokens use Token, entire
+from RattleTyping.Loans {0} use
+    Loans, a_break, a_guard, a_move, a_reader, a_writer, after_end, any_of, behind, clean, has,
+    in_variant, is_live_key, is_settled, is_whole_behind, left, lent_to, lent_with, loans_fit,
+    marks, marks_at, maybe_moved, moved_out, on_contents, on_field, on_referent, right, shared_with,
+    spare_of, with_exact, with_marks
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none, some
+
+abbrev fields : Loans
+fields = on_field 1 2 (lent_with 7) (on_field 1 0 (shared_with 3) clean)
+
+abbrev child : Loans
+child = on_referent (on_contents maybe_moved) fields
+
+abbrev guarded : Loans
+guarded =
+    with_marks (record (marks clean) { exact = record { is_empty = false; guard = some [ 9 ] } })
+      (on_referent maybe_moved clean)
+
+abbrev empty : Loans
+empty = with_marks (record (marks clean) { exact = record { is_empty = true; guard = none } }) clean
+
+abbrev broken : Loans
+broken = with_marks (record (marks clean) { may_be_broken = true }) clean
+
+abbrev twice : Loans
+twice = shared_with 3 (shared_with 5 (shared_with 3 fields))
+
+abbrev test : Loans → List Bool
+test L = [ any_of false [ a_writer, a_reader ] L, any_of true [ a_writer, a_move, a_break ] L,
+    any_of false [ a_move ] L, any_of true [ a_guard ] L, is_whole_behind L, is_settled L,
+    loans_fit L clean, loans_fit L twice, has a_move (marks (with_exact L broken)),
+    has a_guard (marks (with_exact L broken)) ]
+
+abbrev token : Token
+token = record { lifetime = [ 20 ]; portions = λ _. entire }
+
+abbrev pub observed : List (List Bool) × List (List ℕ)
+observed =
+    (map test [ clean, moved_out, lent_to 7, fields, child, guarded, empty, broken,
+          after_end 7 fields, after_end 3 twice, shared_with 3 clean,
+          on_referent (lent_with 8) clean ]
+        ++ [ [ is_live_key 3 [ (1, 7), (3, 2) ], is_live_key 7 [ (1, 7) ] ] ],
+      [ (marks (in_variant 2 (in_variant 1 fields))).writers,
+        (marks_at [ right, left, left ] twice).readers,
+        (marks_at [ right, left, left ] (after_end 3 twice)).readers,
+        (marks_at [ behind, left ] (shared_with 9 child)).readers,
+        (spare_of 3 [ 3, 1 ] [ (1, 7), (2, 5), (3, 2) ] token).lifetime ])

@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Compare the same deterministic input expressions in AnTT and Lean."""
 import argparse
 from collections import Counter

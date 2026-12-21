@@ -3,6 +3,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 import Rattle
 import Checks.Evaluation
+import Checks.Lowering
+import Checks.Safe
+import Checks.ByRules
+import Checks.Adequacy
+import Checks.Planting
+import Checks.Resources
 import Logic.Semantics.Denotation.Clauses
 import Logic.Semantics.Denotation.Digest
 import Logic.Semantics.Denotation.Labels

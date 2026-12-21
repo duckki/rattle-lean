@@ -1,3 +1,4 @@
+# Local: Build and comparison targets for this Lean port.
 .PHONY: all fmt-check fmt audit test coverage reference-tests differential compiler-check verify
 
 all:

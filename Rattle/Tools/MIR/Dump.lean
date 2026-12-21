@@ -1,3 +1,4 @@
+-- Local: Lean source printer for decoded Rattle MIR.
 module
 
 public import Rattle.Tools.MIR.Link

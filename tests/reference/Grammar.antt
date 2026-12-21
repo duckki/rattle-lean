@@ -1,3 +1,4 @@
+-- Local: Differential test paired with Grammar.lean.
 -- Compare the syntax denoted by each parsed value. Projection and Entry
 -- are functions in the Lean decoder, so give both sides the same input.
 from Prim.Native.Nat use ℕ

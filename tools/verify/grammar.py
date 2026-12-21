@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Compare acceptance and semantic values for every packed MIR rule."""
 import re
 import shutil

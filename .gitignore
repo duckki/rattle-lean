@@ -1,3 +1,4 @@
+# Local: Ignore local build output and caches.
 /.lake/
 /build/
 .DS_Store

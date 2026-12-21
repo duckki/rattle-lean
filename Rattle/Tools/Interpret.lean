@@ -1,3 +1,4 @@
+-- Local: Driver for executing packed Rattle MIR in Lean.
 module
 
 public import Rattle.Tools.MIR.Link

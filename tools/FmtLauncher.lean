@@ -1,3 +1,4 @@
+-- Local: Lean formatter launcher for this repository.
 -- Adapted from duckki/leanfmt, skills/leanfmt/examples/FmtLauncher.lean.
 
 open System

@@ -1,3 +1,4 @@
+-- Local: Differential test paired with Generated.lean.
 -- Observations on deterministic inputs shared with Generated.lean.
 from Prim.Native.Nat use ℕ, ◌/◌
 from RattleIntegers.Integer use ℤ, pos, negsuc

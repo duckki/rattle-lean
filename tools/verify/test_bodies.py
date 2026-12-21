@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Regression tests for the checks themselves. No temporary edits to the port."""
 from pathlib import Path
 from tempfile import TemporaryDirectory

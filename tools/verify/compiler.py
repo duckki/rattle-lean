@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Build and compare crate and whole-program files with a self-hosted Rattle."""
 import argparse
 import hashlib

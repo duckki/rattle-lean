@@ -1,3 +1,4 @@
+-- Local: Differential test paired with Generated.antt.
 import Tests
 
 open Rattle Rattle.Language Rattle.Integers

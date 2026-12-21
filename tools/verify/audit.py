@@ -1,9 +1,12 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Inventory the pinned AnTT subset and check the corresponding Lean API and review record."""
 from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import re
 
+import logic
+import provenance
 from common import OUT, ROOT, SEMANTICS, UPSTREAM, check_source, module, output, require
 
 PORT = ROOT / "Rattle/Logic/Semantics"
@@ -48,7 +51,7 @@ def declarations(text):
         members = []
         equations = 0
         if kind:
-            field = r"^" + indent + r"  (?:pub )?([\w«» ]+) :"
+            field = r"^" + indent + r"  (?:pub )?([\w«» ≺]+) :"
             for names in re.findall(field, body, re.M):
                 members.extend(n.strip("«»") for n in names.split())
         else:
@@ -75,6 +78,13 @@ def lean_equations(lean):
                 count += 1
         result[match[2].strip("«»")] = count or 1
     return result
+
+
+def check_members(commands, dest, kind, members):
+    field = kind == "record"
+    commands.extend(f"#check {dest}.{m}" for m in members)
+    ids = ", ".join(f'`{m}' if field else f'`{dest}.{m}' for m in members)
+    commands.append(f"run_cmd checkMembers `{dest} {str(field).lower()} #[{ids}]")
 
 
 def inventory(path, commands, counts):
@@ -113,16 +123,15 @@ def inventory(path, commands, counts):
             else:
                 field = kind == "record"
                 counts["fields" if field else "constructors"] += len(members)
-                commands.extend(f"#check {dest}.{m}" for m in members)
-                ids = ", ".join(f'`{m}' if field else f'`{dest}.{m}' for m in members)
-                commands.append(f"run_cmd checkMembers `{dest} {str(field).lower()} #[{ids}]")
+                check_members(commands, dest, kind, members)
         yield f"{rel}\t{kind}\t{raw}\t{dest}\t{equations}\t{lean_count}\t{' '.join(members)}"
     if Counter(expected) != Counter(actual):
         raise SystemExit(f"{rel}: missing {Counter(expected)-Counter(actual)}, extra {Counter(actual)-Counter(expected)}")
 
 
 def main():
-    check_source()
+    check_source("LICENSE", "NOTICE")
+    print(f"Provenance: {provenance.audit()}. See {OUT / 'provenance.tsv'}.")
     sources = sorted(p for p in SEMANTICS.glob("*/src/**/*.antt")
                      if "Proofs" not in p.parts and p.stem != "Proofs")
     expected = {PORT / module(p).with_suffix(".lean") for p in sources}
@@ -163,6 +172,9 @@ def checkMembers (n : Name) (recordType : Bool) (expected : Array Name) :
     (OUT / "definitions.tsv").write_text("\n".join(rows) + "\n")
     candidate = OUT / REVIEW.name
     candidate.write_text("\n".join(reviewed) + "\n")
+    scope = logic.inventory(commands)
+    interfaces = logic.interfaces(commands, declarations, check_members)
+    rules = logic.rules(commands, declarations, check_members)
     probe = OUT / "CheckPort.lean"
     probe.write_text("\n".join(commands) + "\n")
     (OUT / "api.log").write_text(output("lake", "env", "lean", probe))
@@ -172,6 +184,9 @@ def checkMembers (n : Name) (recordType : Bool) (expected : Array Name) :
     require(not modules, f"Review changed modules {modules} against the pinned source. Compare {REVIEW} with {candidate}.")
     print(f"{len(sources)} modules, {len(rows)-1} declarations, {counts['equations']} equations, "
           f"{counts['constructors']} constructors, {counts['fields']} fields. See {OUT / 'definitions.tsv'}.")
+    print(f"Logic inventory: {scope}. See {OUT / 'logic.tsv'}.")
+    print(f"Logic API: {interfaces}. See {OUT / 'logic-api.tsv'}.")
+    print(f"Typing rules: {rules}. See {OUT / 'logic-rules.tsv'}.")
 
 
 if __name__ == "__main__":

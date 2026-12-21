@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Account for named examples and private lemmas in the pinned test libraries."""
 from collections import Counter
 import re

@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Build isolated AnTT drivers using only sources under the selected checkout."""
 import json
 import os
@@ -15,8 +16,8 @@ def mounts(project):
     return {name: (project / path).resolve() for name, path in config["mounts"].items()}
 
 
-def project(name, libraries):
-    root = OUT / name
+def project(name, libraries, directory=OUT):
+    root = directory / name
     src = root / "src"
     src.mkdir(parents=True, exist_ok=True)
     config = {"name": name, "mounts": {key: str(value) for key, value in libraries.items()},
@@ -112,6 +113,13 @@ def observations():
     }
     src = examples_project("CheckSemantics", examples)
     shutil.copyfile(DRIVERS / "Observations.antt", src / "Probe.antt")
+    return evaluate(src)
+
+
+def typing(name):
+    src = project("Check" + name, mounts(RATTLE / "logic/typing/tests"))
+    (src / "Lib.antt").write_text("pub mod Probe\n")
+    shutil.copyfile(DRIVERS / (name + ".antt"), src / "Probe.antt")
     return evaluate(src)
 
 

@@ -1,5 +1,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Reference: rattle/compiler/interpreter/src/program.rt
+-- Reference: rattle/compiler/base/src/item.rt
 module
 
 public import Rattle.Logic.Semantics.Denotation.Program

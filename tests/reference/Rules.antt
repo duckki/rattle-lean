@@ -1,0 +1,45 @@
+-- Local: Differential test paired with Rules.lean.
+-- The executable conditions in the typing rules.
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use
+    Statement, Ty, arm, assign, copy, known, loop, operand, otherwise, read_constant, seq, skip,
+    switch, with_storage
+from RattleOwnership.Model use listed, model_at, number, number_of, unlisted
+from RattleSep.Statements.Symbolic use assigns
+from RattleTyping.Context.Pieces {0} use doubled
+from RattleTyping.Context.Reserves {0} use tally
+from RattleTyping.Loans {0} use Live
+from RattleTyping.Proofs.Loans {0} use now_ended, now_live, still_live
+from RattleTyping.Rules.Lending.Guards {0} use may_guard, same_guards
+from RattleTyping.Rules.Lifetimes {0} use may_begin, may_end
+from RattleTyping.Rules.Switches {0} use not_listed
+from std.Bool use Bool
+from std.List use List, [], map, ◌∷◌
+
+abbrev live : List Live
+live = [ (7, 1), (3, 2), (3, 4), (1, 5) ]
+
+abbrev guards : List (List ℕ)
+guards = [ [ 1, 7 ], [ 1 ], [ 1, 7 ] ]
+
+abbrev nested : Statement
+nested = loop (seq (with_storage 1 Ty.unit
+    (seq (switch (copy 0)
+      (arm [ 2 ] (seq (assign 2 (operand (copy 3))) skip)
+        (otherwise (seq (assign 4 (operand (copy 0))) skip)))) skip))
+    (seq (read_constant 5 (known 0) 0 0) skip))
+
+abbrev pub observed : List Bool × List (List ℕ)
+observed = ([ assigns 0 nested, assigns 1 nested, assigns 2 nested, assigns 3 nested,
+      assigns 4 nested, assigns 5 nested, may_begin 3 live guards, may_begin 4 live guards, may_begin 7 [] guards, may_end 0 [],
+      may_end 7 guards, may_end 3 guards, may_guard 3 [ 7 ] live guards,
+      may_guard 4 [ 7, 1 ] live guards, may_guard 4 [ 8 ] live guards,
+      same_guards guards [ [ 1, 7 ], [ 1, 7 ], [ 1 ] ],
+      same_guards guards [ [ 7, 1 ], [ 1, 7 ], [ 1 ] ], same_guards guards [ [ 1, 7 ], [ 1 ] ] ],
+    [ map doubled [ 0, 1, 2, 4, 7 ],
+      map (tally [ [ 1, 1 ], [ 1, 2 ], [ 2 ] ]).of_key [ 0, 1, 2, 3 ],
+      map number_of (unlisted (listed [ number 8, number 4, number 3 ])),
+      map (λ k. number_of (model_at [ number 7, number 2 ] k)) [ 0, 1, 2 ],
+      map (λ x. x.1) (now_live (4, 9) live), now_ended 3 live [ 11 ],
+      map (λ x. x.1) (still_live 3 live), not_listed [ 2, 8, 5, 2 ] 1 6,
+      map (λ x. x.0) (now_live (8, 6) live) ])

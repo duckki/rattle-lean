@@ -1,3 +1,4 @@
+-- Local: Differential test paired with Grammar.antt.
 import Rattle
 
 open Rattle.Codec

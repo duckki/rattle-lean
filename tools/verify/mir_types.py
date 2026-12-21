@@ -1,3 +1,4 @@
+# Local: Verification tooling for the Lean port of Rattle.
 """Supply the type declarations that the self-hosted compiler normally generates.
 
 Only the carrier types are missing from the checkout. Recover their parameters
