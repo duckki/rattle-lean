@@ -1,0 +1,162 @@
+-- Local: Rust MIR comparison fixture for tools/check_rust_mir.py.
+open Tests.Rust.LoanTests
+example : RustMir.input_0 = pair (.Copy arg) := by rfl
+
+open Tests.Rust.Coverage in
+example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_0).map Prod.fst)
+    (Tests.Rust.Entry.evidence RustMir.input_0 (fun _ => id)) copyPermissions := by
+  apply copy_coverage (accepted := fun src => src = RustMir.input_0) _ _ _ _ rfl
+  · rintro _ rfl
+    decide +kernel
+  · rintro _ rfl
+    exact ⟨[[⟨[],.copy⟩,⟨[],.copy⟩]],rfl,by simp,by simp⟩
+  · rintro _ rfl
+    rfl
+
+open Tests.Rust.Places Rust.Borrow.Places
+-- Check the argument of each translated function against both judgments.
+example : ∃ body, BorrowSafe (Tests.Rust.Places.describes RustMir.input_2) body 0 pairRef ∧
+    LoanSafe (Tests.Rust.Places.describes RustMir.input_2) body 0 :=
+  fixture _ (by decide +kernel) rfl split_ok
+example : ∃ body, BorrowSafe (Tests.Rust.Places.describes RustMir.input_3) body 0
+    (fun _ => ⟨False, False⟩) ∧ LoanSafe (Tests.Rust.Places.describes RustMir.input_3) body 0 :=
+  fixture _ (by decide +kernel) rfl swap_ok
+
+-- Include all four locals using source-level moves at the two final uses.
+example : Rust.Correctness.Covered (Tests.Rust.Places.lower RustMir.input_2)
+    (splitEvidence RustMir.input_2) splitPermissions :=
+  split_covered _ (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl
+
+-- Optimized MIR erases reborrows and can copy a non-Copy temporary.
+example : Tests.Rust.Places.uses RustMir.input_1 1 =
+    some [⟨[.behind], .write⟩, ⟨[.behind], .write⟩] := by rfl
+example : Tests.Rust.Places.uses RustMir.input_2 2 =
+    some [⟨[], .write⟩, ⟨[], .copy⟩] := by rfl
+
+example : ¬ Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_2).map Prod.fst)
+    (Tests.Rust.Entry.evidence RustMir.input_2 (fun _ => id)) splitPermissions :=
+  Tests.Rust.Coverage.raw_copy_refutes _ (by decide +kernel) rfl
+
+-- The delayed assignment covers every Rattle local on both arms.
+open Tests.Rust.Entry
+
+example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_5).map Prod.fst)
+    (evidence RustMir.input_5 (fun _ => id)) choosePermissions :=
+  choose_covered _ (by decide +kernel) (by rfl)
+
+example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_6).map Prod.fst)
+    (evidence RustMir.input_6 restoreSelect) selectPermissions :=
+  select_covered _ (by decide +kernel) (by rfl)
+
+-- The same lowering passes borrow checks in both cases. Only a reference
+-- contract supplies the read permission required by the load.
+example : Tests.Resources.VerifiedRead RustMir.input_7 :=
+  Tests.Resources.verified_read
+
+-- The address of the referent supports two successive loads and a
+-- separate function returning a shared child and its read permission.
+example : Tests.Resources.VerifiedReborrows RustMir.input_8 RustMir.input_9 :=
+  Tests.Resources.verified_reborrows
+
+-- Full ownership admits both operations. Read permission alone allows a
+-- machine state in which the same store is undefined.
+example : Tests.Resources.VerifiedStore RustMir.input_10 :=
+  Tests.Resources.verified_store
+
+-- Two distinct field accesses through one allocation.
+example : Tests.Resources.VerifiedFields RustMir.input_11 :=
+  Tests.Resources.verified_fields
+
+-- Compute the release from the child's final use before separating locals.
+example : Tests.Resources.VerifiedLastUse RustMir.input_12 :=
+  Tests.Resources.verified_last_use
+
+-- The same two paths justify the dispatch loop at every instantiation.
+example : Tests.Rust.Entry.VerifiedChoose RustMir.input_5 :=
+  Tests.Rust.Entry.verified_choose _ (by decide +kernel) rfl
+
+-- Follow all four machine requests, including the scope exit.
+example : Tests.Rust.Storage.Verified RustMir.input_13 :=
+  Tests.Rust.Storage.verified
+-- Keep the field loan live through the final use of the shared reborrow.
+example : Tests.Resources.VerifiedNested RustMir.input_14 :=
+  Tests.Resources.verified_nested
+
+-- The same issue ends in different places on the two paths.
+example : Rust.Correctness.Covered (some Tests.Rust.Edges.fn)
+    (Tests.Rust.Edges.evidence RustMir.input_15) Tests.Rust.Edges.perms :=
+  Tests.Rust.Edges.covered _ (by decide +kernel) rfl rfl
+
+example : Tests.Rust.Edges.liveOut RustMir.input_9 =
+    some [⟨0,1,1,[.behind],false⟩] := rfl
+example : Tests.Rust.Edges.liveOut RustMir.input_20 =
+    some [⟨0,2,1,.behind :: field 1,true⟩,⟨2,1,2,[.behind],false⟩] := rfl
+
+example : Tests.Resources.VerifiedReturnField RustMir.input_20 :=
+  Tests.Resources.verified_return_field
+
+-- Check the exact functions used in the proofs, including the call target.
+open Tests.Rust.Storage.Pair in
+example : Rust.Correctness.Covered (some two)
+    (Tests.Rust.Storage.Pair.evidence RustMir.input_16) permissions :=
+  Tests.Rust.Storage.Pair.covered _ (by decide +kernel) rfl
+
+example : Tests.Rust.Translation.result RustMir.input_17 =
+    some Tests.Rust.Control.repeatIf := by decide +kernel
+example : orderedPaths RustMir.input_17 = none := rfl
+
+-- Every source row used by repeat_analyzed and repeat_safe, including
+-- both successors of the loop header, is checked on the fresh capture.
+open Tests.Rust.Control Rust.Translation in
+example : [0,1,2].map (sourceEvents RustMir.input_17 {}) =
+    [0,1,2].map (repeatSource.accesses repeatIf) := by decide +kernel
+open Rust.Translation in
+example : [0,1,2].all (fun i => (routesAt RustMir.input_17 {} i).any List.isEmpty) :=
+  by decide +kernel
+
+private def item (i : Nat) : Option Rattle.Language.Function := do
+  let mir ← (Rust.translate RustMir.source).toOption
+  return (← mir.functions[i]?).item
+
+example : item 18 = some Tests.Rust.Control.echo := by decide +kernel
+open Tests.Rust.Control in
+example : Rust.Correctness.Covered (item 17) (events RustMir.input_17 false) perms := by
+  rw [show item 17 = some repeatIf by decide +kernel]
+  exact Tests.Rust.Control.covered _ false rfl
+
+open Tests.Rust.Control in
+example : Rust.Correctness.Covered (item 19) (events RustMir.input_19 true) perms := by
+  rw [show item 19 = some forward by decide +kernel]
+  exact Tests.Rust.Control.covered _ true rfl
+
+-- Check both returned aliases and their region bounds on the same
+-- rustc function whose raw Copy events are inspected above.
+open Tests.Rust.Routes in
+example : ∃ f, Tests.Rust.Places.lower RustMir.input_2 = some f ∧
+    Rust.BorrowSafe (splitSource RustMir.input_2) f := split_safe
+
+open Tests.Rust.Routes.Call in
+set_option maxHeartbeats 5000000 in
+example : ∃ f, item 22 = some f ∧ Rust.BorrowSafe (fromCrate RustMir.source 22 21) f := by
+  let present : (item 22).isSome := by decide +kernel
+  let f := (item 22).get present
+  refine ⟨f,(Option.some_get present).symm,safe _ _ _ f rfl ?_ ?_ ?_ ?_ ?_⟩
+  all_goals try unfold f present
+  all_goals decide +kernel
+
+open Tests.Rust.Components in
+example : Verified RustMir.input_24 := peel_safe
+open Tests.Rust.Components in
+example : Verified RustMir.input_25 := array_safe
+open Tests.Rust.Components in
+example : Verified RustMir.input_26 := some_safe
+open Tests.Rust.Components in
+example : Verified RustMir.input_27 := none_safe
+open Tests.Rust.Components in
+example : Verified RustMir.input_28 := ok_safe
+
+-- rustc materializes the first dereference before reading the second.
+open Rust.Translation in
+example : routesAt RustMir.input_23 {} 0 =
+    some [(0,⟨[⟨(0,[.behind]),false⟩],(2,[]),[((0,[.behind]),(2,[]))],[],[],[]⟩)] :=
+  by decide +kernel

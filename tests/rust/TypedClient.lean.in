@@ -1,0 +1,6 @@
+-- Local: Library calls share normal typed-body lowering, glue and linking.
+open RustMir Rattle.Language
+def byte (x : Nat) := Value.int .u8 (.pos x)
+def observations : List (String × List Value) :=
+  [(7,3),(7,252),(7,253),(108,255)].map fun (x,y) => ("compute",[byte x,byte y])
+#guard (mir.interpret "discard" 3000 [byte 5]).toOption == some (.returned .unit,[])

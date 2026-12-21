@@ -34,3 +34,16 @@ compiler-check: all
 	python3 tools/verify/compiler.py
 
 verify: audit coverage reference-tests differential
+
+.PHONY: rust-check
+rust-check:
+	lake build Rust Checks.Lowering Checks.Rust Checks.RustBorrow Checks.RustPlaces Checks.RustRoutes Checks.RustComponents Checks.RustEntry Checks.RustStorage Checks.RustControl Checks.RustEdges Checks.RustCoverage Checks.RustUniversal Checks.RustStoreLoop Checks.RustIndex Checks.RustAnTT Checks.Resources
+	python3 tools/check_rust_mir.py
+
+.PHONY: rust-typed-check
+rust-typed-check: rust-check
+
+.PHONY: rust-typed-reference
+rust-typed-reference:
+	lake build Rust.Tools.AnTT Checks.Resources
+	python3 tools/verify/typed.py --check

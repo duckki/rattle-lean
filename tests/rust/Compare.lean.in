@@ -1,0 +1,55 @@
+-- Local: Rust MIR comparison fixture for tools/check_rust_mir.py.
+-- Appended to the module generated from core.rs.
+open Rattle.Language RustMir
+open Rattle.Denotation (Context has_type run_function)
+
+example (c : Context) (v : Value) (h : has_type c v (.generic 0) = true)
+    : Rattle.Trees.root (run_function c fn_identity [v]) = .ret v :=
+  Tests.Rust.generic_identity c v h
+
+def number (n : Nat) : Value := .int .u8 (.pos n)
+
+def observe (p : Rattle.MIR) (name : String) (args : List Value)
+    (generics : List Concrete := []) : IO String :=
+  match p.interpret name 3000 args generics with
+  | .ok (.returned (.int _ (.pos n)), []) => pure (toString n)
+  | .ok (.aborted .user_abort, []) => pure "null"
+  | .ok other => throw (IO.userError s!"unexpected result for {name} {repr args}: {repr other}")
+  | .error msg => throw (IO.userError msg)
+
+#eval show IO Unit from do
+  -- Provide a Rattle impl for Add<u8>. Its only method is the imported add.
+  let add ← IO.ofExcept (mir.entryId "add")
+  let impl : Impl := ⟨1001, ⟨0, [.type_term (.int .u8)]⟩, [0], [], [(add, [])]⟩
+  let base := { mir with declarations := ⟨1000, "Add_u8", .impl impl⟩ :: mir.declarations }
+  IO.ofExcept base.checkIds
+  let mut values := #[]
+  for x in [0, 1, 21, 127, 128, 254, 255] do
+    values := values.push (← observe base "identity" [number x] [.scalar (.int .u8)])
+    values := values.push (← observe base "use_identity" [number x])
+    values := values.push (← observe base "twice" [number x] [.scalar (.int .u8), .witness_of 1000 .no_args])
+    values := values.push (← observe base "via_call" [number x])
+    values := values.push (← observe base "add" [number x, number 3])
+    values := values.push (← observe base "slice_call" [number x])
+    values := values.push (← observe base "option_value" [number x])
+    values := values.push (← observe base "result_value" [number 255, number x])
+    values := values.push (← observe base "last_use" [number x])
+    values := values.push (← observe base "accumulate" [number x, number 2])
+    values := values.push (← observe base "nested" [number x])
+  let signed := fun n => Value.int .i8 (from_bits .i8 n)
+  for x in [128, 249, 0, 7, 127] do
+    values := values.push (← observe base "negate" [signed x])
+    values := values.push (← observe base "shift" [number 3, number x])
+    for y in [255, 0, 2] do
+      values := values.push (← observe base "divide_signed" [signed x, signed y])
+  for n in [0, 1, 2, 5, 12, 13] do
+    values := values.push (← observe base "factorial" [.int .u32 (.pos n)])
+  let xs := Value.aggregate (.array_of (.scalar (.int .u8)) 3) 0
+    (Rattle.Language.to_values ([7, 11, 13].map number))
+  for i in [:5] do
+    values := values.push (← observe base "select" [xs, .int .u64 (.pos i)])
+  for (start, stop) in [(253, 2), (4, 4), (7, 1), (128, 130), (125, 127)] do
+    values := values.push (← observe base "range_sum" [signed start, signed stop])
+  for x in [:256] do
+    values := values.push (← observe base "score" [number x])
+  IO.println ("[" ++ String.intercalate "," values.toList ++ "]")

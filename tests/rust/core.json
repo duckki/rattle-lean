@@ -1,0 +1,10 @@
+{
+  "maybe": {"types": ["T"]},
+  "identity": {"types": ["T"]},
+  "twice": {
+    "types": ["T"],
+    "methods": [
+      {"name": "<T as Add>::add", "trait": 1001, "slot": 0}
+    ]
+  }
+}

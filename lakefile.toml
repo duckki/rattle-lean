@@ -1,12 +1,15 @@
-# Local: Lake targets for the Rattle module and its tests.
+# Local: Lake targets for the Rattle and Rust modules and their tests.
 name = "rattle"
 version = "0.1.0"
 leanOptions = { autoImplicit = false }
-defaultTargets = ["Rattle", "rattle"]
+defaultTargets = ["Rattle", "Rust", "rattle"]
 testDriver = "rattleTests"
 
 [[lean_lib]]
 name = "Rattle"
+
+[[lean_lib]]
+name = "Rust"
 
 [[lean_exe]]
 name = "rattle"
@@ -26,3 +29,8 @@ root = "FmtLauncher"
 name = "SemanticTests"
 srcDir = "tests"
 globs = ["Logic.Semantics.**", "Checks.**"]
+
+[[lean_lib]]
+name = "Miri"
+srcDir = "vendor/lean-miri"
+globs = ["Miri.MIR.**"]

@@ -1,0 +1,4 @@
+-- Local: Recursive drop and traversal of shared leaves.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  [0,7,254,255].map fun x => ("run",[.int .u8 (.pos x)])

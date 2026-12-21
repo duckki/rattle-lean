@@ -13,7 +13,8 @@ definitions to a Lean source file.
 
 `import Rattle.Compiler.Body.Lowering` adds the typed-body compiler
 specification. `Rattle.Typed.lower_function` lowers a typed function to
-ordinary MIR.
+ordinary MIR. See the [audit guide](rust.md#manual-audit) for the upstream
+source mapping and the Rust adapter that uses it.
 
 ## Build and run
 
@@ -149,6 +150,8 @@ of the program.
 [type-specific holders](../tests/Checks/Planting.lean),
 [whole-program adequacy](../tests/Checks/Adequacy.lean),
 [a memory fault with concrete ownership resources](../tests/Checks/Resources.lean),
+[Rust lowering](../tests/Checks/RustExecution.lean) and a
+[polymorphic Rust example](../tests/Checks/Rust.lean),
 [semantic examples](../tests/Logic/Semantics) and
 [MIR regression tests](../tests/Tests.lean) without a Rattle checkout.
 It checks decoding, linking, interpretation and equality after compiling

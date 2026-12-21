@@ -1,0 +1,19 @@
+-- Local: Rust MIR comparison fixture for tools/check_rust_mir.py.
+-- These input functions include projections, calls, and cyclic control flow.
+open Rattle.Language RustMir
+
+#guard mir.functions.length == 29
+#guard (mir.interpret "repeat_if" 200 [.bool false]).toOption == some (.returned (.bool false), [])
+#guard (mir.interpret "repeat_if" 200 [.bool true]).toOption.isNone
+
+#eval show IO Unit from do
+  for b in [true, false] do
+    for (name, args, types) in [
+      ("local", [.bool b], []),
+      ("two_locals", [.bool (!b), .bool b], []),
+      ("forward", [.bool b], []),
+      ("choose", [.bool b, .bool true, .bool false], [.scalar .bool])
+    ] do
+      let result ← IO.ofExcept (mir.interpret name 200 args types)
+      unless result == (.returned (.bool b), []) do
+        throw (IO.userError s!"{name} {b} returned {repr result}")

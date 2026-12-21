@@ -1,0 +1,8 @@
+{
+  "pair": {"types": ["T"]},
+  "adts": {
+    "Duo": {"types": ["T"], "fields": {"left": "T", "right": "T"}},
+    "Choice": {"types": ["T"], "variants": {"Empty": [], "One": ["T"], "Two": ["T", "T"]}},
+    "Point": {"fields": {"x": "u8", "y": "u8"}}
+  }
+}

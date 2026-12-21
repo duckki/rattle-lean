@@ -3,6 +3,7 @@ import Rattle.Logic.Sep.Adequate.Adequacy
 import Rattle.Logic.Checker.Function
 import Rattle.Logic.Checker.Planting
 import Rattle.Logic.Typing.Holders.Stored
+import Rust.Proofs.Adequacy
 
 namespace Tests.Adequacy
 open Rattle Rattle.Assertions Rattle.Language Rattle.Denotation Rattle.Triples
@@ -152,8 +153,7 @@ private theorem load {p : Program} (noStatics : p.statics = []) : Started S p ma
 
 private theorem start : Initialized S program main := (load rfl).initialized
 
-example (events) : ¬ Machine.MayEnd program main .faulted events :=
-  (adequate (S := S) verified start).no_fault events
+example : Rust.NoFault program main := Rust.Proofs.noFault (S := S) verified start
 
 example (x events) (ends : Machine.MayEnd program main (.returned x) events)
     : x = .bool true := by

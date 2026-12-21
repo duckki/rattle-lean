@@ -1,0 +1,9 @@
+-- Local: Poll through the Rust driver. The task context is never dereferenced.
+open RustMir Rattle.Language
+def pollOnceOrTwice (n : Nat) (twice : Bool) :=
+  (mir.interpret "drive" 5000 [.int .u8 (.pos n), .ptr ⟨8,.to_block 0⟩, .bool twice]).toOption
+#guard pollOnceOrTwice 17 false == some (.returned (.int .u8 (.pos 18)),[])
+#guard pollOnceOrTwice 255 false == some (.aborted .user_abort,[])
+#guard pollOnceOrTwice 17 true == some (.aborted .user_abort,[])
+#guard (mir.interpret "drive_empty" 5000 [.ptr ⟨8,.to_block 0⟩]).toOption ==
+  some (.returned (.bool true),[])

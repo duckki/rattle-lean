@@ -1,0 +1,14 @@
+-- Local: Execute array patterns, diverging calls and structural substitutions.
+def byte (n : Nat) := Value.int .u8 (.pos n)
+#guard (mir.interpret "fill_select" 700 [byte 30]).toOption == some (.returned (byte 30),[])
+#guard (mir.interpret "end" 700 [byte 24]).toOption == some (.returned (byte 24),[])
+#guard (mir.interpret "empty" 700 []).toOption == some (.returned (byte 0),[])
+#guard (mir.interpret "concrete" 700 [byte 17]).toOption == some (.returned .unit,[])
+#guard (mir.interpret "relay_forever" 100 []).toOption.isNone
+
+def runPair (a b : Bool) :=
+  (supplied.interpret "discard_pair" 1000 [.bool a,.bool b]
+    [.scalar .bool, .witness_of 101 .no_args]).toOption
+#guard runPair false false == some (.returned .unit,[])
+#guard runPair false true == some (.aborted .user_abort,[])
+#guard runPair true false == some (.aborted .user_abort,[])

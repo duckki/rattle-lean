@@ -1,0 +1,76 @@
+-- Local: Rust borrow safety specification over Rattle MIR.
+module
+
+public import Rust.Logic.Access
+
+@[expose] public section
+namespace Rust.Borrow
+
+open Rattle.Typing
+
+-- The separate source obligations for a mutable or immutable initialized local.
+structure Permissions where
+  copyable : Prop
+  mutable : Prop
+
+def Authorized (p : Permissions) : Access → Prop
+  | .copy => p.copyable
+  | .destroy | .write | .lend _ => p.mutable
+  | _ => True
+
+-- A flat Rust description of one local at a point. Each active loan is
+-- identified by its issuance key. A write can initialize a moved-out local.
+structure Facts where
+  initialized : Bool
+  exclusive : List Key
+  shared : List Key
+
+def available : Facts := ⟨true, [], []⟩
+
+def CanRead (s : Facts) : Prop := s.initialized = true ∧ s.exclusive = []
+def CanWrite (s : Facts) : Prop := s.exclusive = [] ∧ s.shared = []
+
+/-- Initialization, mutability, Copy and active-loan conflicts for the
+    supplied sequence. Loan liveness is supplied, not inferred. -/
+def Accepts (p : Permissions) (s : Facts) : List Access → Prop
+  | [] => True
+  | .copy :: rest => p.copyable ∧ CanRead s ∧ Accepts p s rest
+  | .move :: rest =>
+      s.initialized = true ∧ CanWrite s ∧ Accepts p ⟨false, [], []⟩ rest
+  | .destroy :: rest =>
+      p.mutable ∧ s.initialized = true ∧ CanWrite s ∧ Accepts p ⟨false, [], []⟩ rest
+  | .share k :: rest =>
+      CanRead s ∧ Accepts p {s with shared := k :: s.shared} rest
+  | .lend k :: rest =>
+      p.mutable ∧ s.initialized = true ∧ CanWrite s ∧ Accepts p ⟨true, [k], []⟩ rest
+  | .write :: rest => p.mutable ∧ CanWrite s ∧ Accepts p available rest
+  | .endLoan k :: rest =>
+      Accepts p
+        {
+          s with
+            exclusive := s.exclusive.filter (· != k), shared := s.shared.filter (· != k)
+        }
+        rest
+
+def facts (L : Loans) : Facts :=
+  let m := marks L
+  ⟨!(has .a_move m), m.writers, m.readers⟩
+
+-- Interval formulation. Until a loan ends the owner cannot move or overwrite
+-- the local or lend it exclusively. A live exclusive loan also rules out reads.
+def Compatible (exclusive : Bool) : Access → Prop
+  | .endLoan _ => True
+  | .copy | .share _ => exclusive = false
+  | .destroy | .move | .lend _ | .write => False
+
+def Live (s : Facts) (exclusive : Bool) (k : Key) : Prop :=
+  k ∈ if exclusive then s.exclusive else s.shared
+
+/-- Rust-style owner permissions for one local in an ordinary Rattle body.
+    The caller supplies source access information and initial loan facts. -/
+def BorrowSafe (describes : Accesses) (body : Rattle.Language.Body)
+    (i : Rattle.Language.Local) (p : Permissions) (s : Facts)
+    : Prop :=
+  OnLocal describes body i (Accepts p s)
+
+end Rust.Borrow

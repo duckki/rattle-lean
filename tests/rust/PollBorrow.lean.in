@@ -1,0 +1,122 @@
+-- Local: Borrow safety of Rust 1.100.1's generated poll body for async fn empty.
+namespace PollBorrow
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+set_option maxHeartbeats 4000000
+private def tag : Path := .behind :: field 0
+def crate := #[RustMir.input_4]
+def facts (_ : Nat) : BorrowEvidence where
+  permissions i p := ⟨i = 4 ∧ p = tag,i = 4 ∧ p = tag⟩
+  outlives _ := False
+  -- Last use of Pin's exclusive pointer in the generated poll body.
+  info := {moved := fun b n => b == 0 && n == 4}
+private def src := (facts 0).source crate 0
+private def fn :=
+  {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.generic 5,.non_null]}
+
+private def transfer (a : Slot) (i : Nat) (p : Path) : Route :=
+  ⟨[⟨a,true⟩],(i,[]),[(a,(i,p))],[],[],[]⟩
+private def ctx := transfer (1,[]) 6 []
+private def resume := transfer (6,[]) 5 (field 0)
+private def pin := transfer (0,field 0) 4 []
+private def start : List Step :=
+  [.route ctx,.route resume,.route pin,.read 4 tag false,.write 3 [],.read 3 [] true]
+private def done : List Step := [.write 2 [],.write 4 tag,.read 2 [] true]
+private def graph : Graph Step
+  | 0 => some (start,[3,1,2])
+  | 1 => some ([],[1])
+  | 2 => some ([],[])
+  | 3 => some (done,[])
+  | _ => none
+
+private theorem matched : Matches src fn graph := by
+  refine ⟨fun b => b = 0 ∨ b = 1 ∨ b = 2 ∨ b = 3,.inl rfl,?_⟩
+  rintro _ (rfl|rfl|rfl|rfl)
+  all_goals
+    refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp [start,done],by decide +kernel,?_⟩
+    · intro i u mem
+      simp [start,done,Step.events,Route.events,Input.event,ctx,pin,resume,transfer] at mem
+      repeat' (apply Or.elim mem <;> clear mem <;> intro mem)
+      all_goals obtain ⟨rfl,_⟩ := mem; decide +kernel
+    · intro _ h; exact Bool.noConfusion ((show src.contains fn.parameters.length [] = false by decide +kernel).symm.trans h)
+
+private def original (a : Slot) : Origin := ⟨some (.input a),[],true⟩
+private theorem ready (env : Environment) (a) : Ready env (original a) :=
+  ⟨rfl,by simp [original]⟩
+
+private theorem can (env : Environment) (a root : Slot) (i : Nat) (p : Path)
+    (found : env.lookup a = some (original root))
+    (input : src.components a = [(a,true)])
+    (output : src.components (i,[]) = [((i,p),true)])
+    (present : src.contains a.1 a.2 = true)
+    (base : through src env a.1 false [] a.2)
+    (live : env.absent a = false)
+    (ka : src.kind a = some true) (kd : src.kind (i,p) = some true)
+    : CanRoute src env (transfer a i p) := by
+  refine ⟨?_,.inl (by simp [transfer]),.inl (by simp [transfer]),?_,?_,by simp [transfer]⟩
+  · intro op h
+    obtain rfl := List.mem_singleton.mp h
+    simp only [OperandOk,present,↓reduceIte,input,List.mem_singleton,forall_eq,live,Bool.false_eq_true]
+    exact ⟨base,⟨original root,true,found,ready _ _,ka,fun _ => rfl⟩,fun h => by contradiction⟩
+  · intro item h
+    rw [show (transfer a i p).dest = (i,[]) from rfl,output] at h
+    obtain rfl := List.mem_singleton.mp h
+    exact ⟨_,.head _⟩
+  · intro s d h
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+    refine ⟨⟨_,.head _,⟨rfl,List.prefix_refl _⟩⟩,⟨rfl,by simp [transfer]⟩,?_⟩
+    rw [live]
+    exact ⟨original root,true,found,ready _ _,ka,kd,trivial,
+      fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
+
+deriving instance DecidableEq for Origin
+
+private theorem follows : Follows src fn (Flow.initial src fn) (start ++ done) := by
+  refine ⟨can _ (1,[]) (1,[]) 6 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,
+          can _ (6,[]) (1,[]) 5 (field 0) ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,
+          can _ (0,field 0) (0,field 0) 4 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,?_⟩
+  all_goals try first | rfl | decide +kernel
+  have result : src.contains 2 [] = false := by decide +kernel
+  refine ⟨⟨rfl,⟨original (0,field 0),true,by decide +kernel,ready _ _,rfl,fun _ => rfl⟩,trivial⟩,
+          ⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨result,trivial⟩,
+          ⟨rfl,⟨original (0,field 0),true,by decide +kernel,ready _ _,rfl,id⟩,trivial⟩,?_,trivial⟩
+  change OperandOk src _ ⟨(2,[]),true⟩
+  rw [OperandOk,ite_eq_right (by exact fun h => Bool.noConfusion (result.symm.trans h))]
+  exact ⟨result,trivial⟩
+
+-- The failed assertion after completion can only loop without more events.
+private theorem silent {b xs} (h : PrefixOf graph b xs) (eq : b = 1) : xs = [] := by
+  induction h with
+  | stop row sub => rw [eq] at row; cases row; simpa using sub
+  | edge row mem _ ih =>
+      rw [eq] at row; cases row; exact ih (List.mem_singleton.mp mem)
+
+private theorem paths (xs) (walk : PrefixOf graph 0 xs) : xs <+: start ++ done := by
+  cases walk with
+  | stop row sub => cases row; exact sub.trans (List.prefix_append _ _)
+  | edge row mem rest =>
+      cases row
+      apply (List.prefix_append_right_inj _).mpr
+      simp at mem
+      rcases mem with rfl|rfl|rfl
+      · cases rest with
+        | stop row sub => cases row; exact sub
+        | edge row mem => cases row; contradiction
+      · rw [silent rest rfl]; simp
+      · cases rest with
+        | stop row sub => cases row; exact sub.trans (by simp)
+        | edge row mem => cases row; contradiction
+
+theorem covered : CrateCoverage crate facts := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  refine ⟨fn,by decide +kernel,graph,linear_checks matched follows ?_ paths⟩
+  intro j _
+  match j with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | _ + 7 =>
+    repeat' first
+    | exact True.intro
+    | apply initial_allowed
+    | exact (by decide)
+    | constructor
+end PollBorrow

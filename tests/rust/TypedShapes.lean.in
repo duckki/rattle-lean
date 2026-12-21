@@ -1,0 +1,36 @@
+-- Local: Observe each projected glue call while its aggregate is live.
+def runShape (name : String) (ty : Concrete) (tag : Nat) (fields : List Bool)
+    (program := supplied) :=
+  let v := Value.aggregate ty tag (to_values (fields.map Value.bool))
+  (program.interpret name 700 [v] [.scalar .bool, .witness_of 101 .no_args]).toOption
+
+def tupleTy := Concrete.instance_of (mir.functions.length + 1) (to_args [.scalar .bool, .scalar .bool])
+def arrayTy := Concrete.array_of (.scalar .bool) 3
+def optionTy := Concrete.instance_of (mir.functions.length + 2) (to_args [.scalar .bool])
+def resultTy := Concrete.instance_of (mir.functions.length + 3) (to_args [.scalar .bool, .scalar .bool])
+
+#guard supplied.checkIds.isOk
+#guard runShape "discard_pair" tupleTy 0 [false,false] == some (.returned .unit, [])
+#guard runShape "discard_pair" tupleTy 0 [true,false] == some (.aborted .user_abort, [])
+#guard runShape "discard_pair" tupleTy 0 [false,true] == some (.aborted .user_abort, [])
+#guard runShape "discard_array" arrayTy 0 [false,false,false] == some (.returned .unit, [])
+#guard runShape "discard_array" arrayTy 0 [false,false,true] == some (.aborted .user_abort, [])
+#guard runShape "discard_option" optionTy 0 [] == some (.returned .unit, [])
+#guard runShape "discard_option" optionTy 1 [true] == some (.aborted .user_abort, [])
+#guard runShape "discard_result" resultTy 0 [true] == some (.aborted .user_abort, [])
+#guard runShape "discard_result" resultTy 1 [true] == some (.aborted .user_abort, [])
+
+-- The forwarded witness has to reach the last function unchanged.
+#guard runShape "relay_again" tupleTy 0 [false,false] == some (.returned .unit, [])
+#guard runShape "relay_again" tupleTy 0 [false,true] == some (.aborted .user_abort, [])
+
+-- Distinguish the two call orders. A true field reports panic. A false
+-- field deliberately faults, including during cleanup.
+def orderTest := supplyDrop glue {reports with
+  body :=
+    .assign 1 (.load (.deref (.copy 0) .bool))
+    ⨾ .cond (.copy 1) (.return (.copy 1) ⨾ .skip) (.unreachable ⨾ .skip)
+    ⨾ .skip}
+#guard runShape "discard_pair" tupleTy 0 [true,false] orderTest == some (.faulted, [])
+#guard runShape "discard_pair" tupleTy 0 [true,true] orderTest == some (.aborted .user_abort, [])
+#guard runShape "discard_array" arrayTy 0 [true,true,false] orderTest == some (.aborted .user_abort, [])

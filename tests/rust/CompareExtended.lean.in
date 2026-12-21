@@ -1,0 +1,8 @@
+-- Local: Compare the same calls against the native Rust driver.
+#eval show IO Unit from do
+  let values ← observations.mapM fun (name, args) => do
+    match mir.interpret name 8000 args with
+    | .ok (.returned (.int .u8 (.pos n)), []) => pure (toString n)
+    | .ok (.aborted .user_abort, []) => pure "null"
+    | other => throw (IO.userError s!"unexpected result for {name} {repr args}: {repr other}")
+  IO.println ("[" ++ String.intercalate "," values ++ "]")

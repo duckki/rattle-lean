@@ -1,0 +1,11 @@
+-- Local: Exercise generic field layouts and each variant of a nominal enum.
+open RustMir Rattle.Language
+def byte (x : Nat) := Value.int .u8 (.pos x)
+def returns (name : String) (xs : List Value) (v : Value) :=
+  (mir.interpret name 800 xs).toOption == some (.returned v,[])
+#guard returns "through" [.bool false,.bool true] (.bool true)
+#guard returns "through" [.bool true,.bool false] (.bool false)
+#guard returns "component" [byte 5,byte 9] (byte 5)
+#guard returns "round_trip" [byte 0,byte 9] (byte 0)
+#guard returns "round_trip" [byte 3,byte 0] (byte 3)
+#guard returns "round_trip" [byte 3,byte 9] (byte 9)

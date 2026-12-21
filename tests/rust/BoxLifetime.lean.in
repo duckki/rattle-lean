@@ -1,0 +1,104 @@
+-- Local: The boxed mutable reference in owned.rs keeps its input lifetime.
+namespace BoxLifetime
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+set_option maxHeartbeats 3000000
+
+def crate := #[RustMir.input_6]
+def facts (escapes : Prop) (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives i := i = 0 ∧ escapes
+  -- rustc prints its last use of the mutable reference as Copy.
+  info := {moved := fun b n => b == 0 && n == 0, regions := {region := fun _ => some 0}}
+
+private def src := (facts True 0).source crate 0
+private def fn :=
+  {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.non_null]}
+private def payload : Slot := (1,field 1)
+private def input : Slot := (0,[])
+private def pack : Route := ⟨[⟨input,true⟩],(1,[]),[(input,payload)],[],[],[]⟩
+private def graph : Graph Step
+  | 0 => some ([.route pack],[1])
+  | 1 => some ([.giveBack 1],[])
+  | _ => none
+
+private theorem matched : Matches src fn graph := by
+  refine ⟨fun b => b = 0 ∨ b = 1,.inl rfl,?_⟩
+  rintro _ (rfl|rfl)
+  · refine ⟨[.route pack],[1],rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,by simp⟩
+    intro i u mem
+    simp [Step.events,pack,Route.events,Input.event,input] at mem
+    rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
+  · refine ⟨[.giveBack 1],[],rfl,by decide +kernel,by simp,?_,by simp,rfl,fun _ _ => rfl⟩
+    intro i u mem
+    simp [Step.events] at mem
+    obtain ⟨rfl,_⟩ := mem
+    decide +kernel
+
+private def original : Origin := ⟨some (.input input),[],true⟩
+private theorem ready (env : Environment) : Ready env original := ⟨rfl,by simp [original]⟩
+private theorem canPack : CanRoute src (Flow.initial src fn) pack := by
+  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack]⟩
+  · intro a h
+    obtain rfl := List.mem_singleton.mp h
+    refine ⟨trivial,?_⟩
+    intro item mem
+    change item ∈ [(input,true)] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨⟨original,true,rfl,ready _,rfl,fun _ => rfl⟩,fun h => by contradiction⟩
+  · intro item h
+    change item ∈ [(payload,true)] at h
+    obtain rfl := List.mem_singleton.mp h
+    exact ⟨_,.head _⟩
+  · intro a d h
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+    exact ⟨⟨_,.head _,by decide⟩,by decide,original,true,rfl,ready _,rfl,rfl,
+      ⟨0,rfl,.refl _⟩,fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
+
+theorem covered : CrateCoverage crate (facts True) := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  refine ⟨fn,by decide +kernel,graph,
+    linear_checks (xs := [.route pack,.giveBack 1]) matched ?_ ?_ ?_⟩
+  · refine ⟨canPack,⟨rfl,?_⟩,trivial⟩
+    intro p m h
+    cases p with
+    | nil => contradiction
+    | cons a l =>
+        change ([(field 1,true)] : List (Path × Bool)).lookup (a :: l) = some m at h
+        simp [List.lookup] at h
+        split at h <;> try contradiction
+        rename_i eq
+        have eq := eq_of_beq eq
+        rw [eq]
+        exact ⟨original,.input input,rfl,ready _,rfl,by decide,⟨rfl,trivial⟩,0,rfl,.refl _⟩
+  · intro j _
+    match j with
+    | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+  · intro xs path
+    cases path with
+    | stop row sub => cases row; exact sub.trans ⟨_,rfl⟩
+    | edge row step rest =>
+        cases row
+        obtain rfl := List.mem_singleton.mp step
+        apply (List.prefix_append_right_inj _).mpr
+        cases rest with
+        | stop row sub => cases row; exact sub
+        | edge row step => cases row; contradiction
+
+theorem missing_bound : ¬ CrateCoverage crate (facts False) := by
+  intro h
+  obtain ⟨f,linked,safe⟩ := h.2 0 (by decide)
+  have same : f = fn := Option.some.inj (linked.symm.trans (by decide +kernel))
+  subst f
+  let s := (facts False 0).source crate 0
+  have path : Returns (s.accesses fn) s.returnsAt 0 :=
+    .next (xs := pack.events) (edges := [1]) (by decide +kernel) (.head _)
+      (.here (xs := [(1,⟨[],.move⟩)]) (by decide +kernel) rfl)
+  rcases component_lifetime s fn safe path (field 1) true rfl rfl with
+    ⟨_,_,⟨_,bad⟩,_⟩|⟨bad,_⟩
+  · exact bad
+  · contradiction
+
+end BoxLifetime

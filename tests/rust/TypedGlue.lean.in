@@ -1,0 +1,30 @@
+-- Local: Rust MIR comparison fixture for tools/check_rust_mir.py.
+-- Appended to the output from typed-body lowering of the generic drop fixtures.
+-- Test glue reads the object while its stack allocation is alive. A
+-- conditional abort makes omitting the call observable.
+open Rattle.Language RustMir
+
+def glue : Rattle.Language.Function :=
+  ⟨⟨0, []⟩, [.non_null], .unit, [.bool],
+    .assign 1 (.load (.deref (.copy 0) .bool))
+    ⨾ .cond (.copy 1) (.abort .user_abort ⨾ .skip) .skip
+    ⨾ .return (.constant .unit 0)
+    ⨾ .skip⟩
+
+-- Slot one reports recoverable panics to the Rust caller. It reads
+-- the same address as the aborting implementation at slot zero.
+def reports : Rattle.Language.Function :=
+  {glue with
+  result := .bool
+  body :=
+    .assign 1 (.load (.deref (.copy 0) .bool)) ⨾ .return (.copy 1) ⨾ .skip}
+
+-- Fixtures have one reserved range helper, then one declaration per layout.
+def supplyDrop (implementation : Rattle.Language.Function) (fallible := reports) : Rattle.MIR :=
+  let dropId := mir.functions.length + 1 + (mir.declarations.filter (fun d => d.name.startsWith "type_")).length + 4
+  let impl : Impl := ⟨dropId, ⟨0, [.type_term .bool]⟩, [0], [], [(100, []), (102, [])]⟩
+  {mir with
+    functions := ⟨100, "test_glue", implementation⟩ :: ⟨102, "reports", fallible⟩ :: mir.functions
+    declarations := ⟨101, "Drop_bool", .impl impl⟩ :: mir.declarations}
+
+def supplied := supplyDrop glue

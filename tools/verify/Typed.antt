@@ -1,0 +1,81 @@
+-- Local: AnTT driver for the Rattle typed-body lowering comparison.
+-- Constructor helpers for Rust.Translation.TypedBody. The dependency supplies
+-- the typed syntax, type erasure, intrinsic expansion and lowering.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.body.specs.Erasure use LangItems
+use Rattle.body.specs.Intrinsics as I
+from Rattle.body.specs.Lowering use lower_function
+use Rattle.body.specs.Syntax as B
+use Rattle.body.specs.Types as T
+use RattleLanguage.Syntax as M
+use RattleIeee.Float as F
+use RattleIeee.Arithmetic as A
+from native.Bool use eqb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev lang : ℕ → LangItems
+lang first = record {
+  drop = first + 4;
+  future = first + 7;
+  ref_slice = first + 5;
+  mut_slice = first + 6;
+  ref_dyn = first + 8;
+  mut_dyn = first + 9;
+  box_dyn = first + 10;
+  bare_pointers = [];
+  vectors = [];
+  own_method = λ _ _. none;
+  intrinsics = λ id. cond (eqb id first) (some (I.wide M.overflowing_add)) (
+      cond (eqb id (first + 1)) (some (I.wide M.overflowing_sub)) (
+        cond (eqb id (first + 2)) (some (I.wide M.overflowing_mul))
+          (cond (eqb id (first + 3)) (some I.truncating_cast) (
+            cond (eqb id (first + 12)) (some (I.of_mir M.addr)) (
+              cond (eqb id (first + 13)) (some (I.of_mir M.map_pages)) (
+                cond (eqb id (first + 14)) (some (I.of_mir M.unmap_pages)) (
+                  cond (eqb id (first + 15)) (some I.size_of) (
+                    cond (eqb id (first + 16)) (some I.align_of) (
+                      cond (eqb id (first + 17)) (some I.saturating_cast) (
+                        cond (eqb id (first + 18)) (some I.rounding_cast) (
+                          cond (eqb id (first + 19)) (some I.choose_bits) (
+                            cond (eqb id (first + 20)) (some I.bit_cast) (
+                              cond (eqb id (first + 21)) (some (I.of_mir M.offset)) (
+                                cond (eqb id (first + 22)) (some (I.of_mir M.with_addr)) (
+                                  cond (eqb id (first + 23)) (some (I.bulk M.copy_bytes)) (
+                                    cond (eqb id (first + 24)) (some (I.bulk M.copy_nonoverlapping)) (
+                                      cond (eqb id (first + 25)) (some (I.bulk M.fill_bytes)) (
+                                        cond (eqb id (first + 26)) (some I.reread) none))))))))))))))))));
+  free_dyn = first + 11;
+}
+
+abbrev site : B.Site
+site = record { start = 0; length = 0; name = "" }
+
+abbrev decl : T.Ty → B.Home → B.Declaration
+decl ty home = record { site = site; ty = ty; is_mutable = true; is_pinned = false; home = home }
+
+abbrev arguments : List T.Ty → T.Arguments
+arguments ts = record { lifetimes = []; terms = ts }
+
+abbrev witness : ℕ → T.Ty → T.Parameter
+witness id ty =
+    T.witness_parameter
+      (record { binds = 0; trait = id; lifetimes = []; arguments = [ ty ]; bindings = [] })
+
+abbrev fn : List T.Parameter → List T.Term → ℕ → ℕ → T.Ty → List B.Declaration → B.Body → B.Function
+fn params terms count arity result variables body = record {
+  table = record {
+    lifetimes = [];
+    parameters = params;
+    outlives = [];
+    terms = terms;
+    in_mir = count;
+  };
+  parameter_count = arity;
+  result = result;
+  variables = variables;
+  flagged = [];
+  must_move = [];
+  body = body;
+}

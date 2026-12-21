@@ -1,0 +1,6 @@
+-- Local: Compare user destruction, unwinding and recursive boxed data.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  [("observe",7),("observe",255),("boxed_guard",9),("boxed_guard",254),("test",10),
+   ("generic",4),("generic",253),("read_back",61),("once",2),("once",255)].map
+    fun (name,x) => (name,[.int .u8 (.pos x)])

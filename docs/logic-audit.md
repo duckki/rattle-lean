@@ -92,14 +92,17 @@ The other 17 libraries have no dedicated Lean directory.
 
 ## Typing rules
 
-The [typing rules](../Rattle/Logic/Typing/Rules.lean)
-are reusable ways to prove [`Safe`](rattle-safe.md). We port them as individual
+The Rust comparison needs [`Safe`](rattle-safe.md) and the ownership
+interpretation for the programs under study. The [typing rules](../Rattle/Logic/Typing/Rules.lean)
+are reusable ways to prove that judgment. We port them as individual
 proofs need them. The declaration counts below measure library coverage.
 
 [`Derivation`](../Rattle/Logic/Typing/Context.lean) requires a proof of
 [statement execution](../Rattle/Logic/Sep/Statements/Control.lean) for
 every list of ended atoms. A proof can establish the corresponding triple
-directly via [`safe_iff`](../Rattle/Logic/Checker/Proofs.lean). Adding a derived rule leaves
+directly via [`safe_iff`](../Rattle/Logic/Checker/Proofs.lean). For example,
+[`transfer_safety`](../Rust/Proofs/Transfers.lean) uses this route to prove
+`Safe` for straight-line local transfers. Adding a derived rule leaves
 both the judgment and MIR execution unchanged.
 
 The first example from [`ByRules.antt`][byrules] is a function that returns
@@ -156,6 +159,7 @@ the actual locals at the cut. Keeping a stale value can prevent a derivation.
 | [Control](../Rattle/Logic/Typing/Rules/Control.lean) and [Switches](../Rattle/Logic/Typing/Rules/Switches.lean) | Boolean branches, flag tests and switches on a local `u32` tag, including default arms | Variant field counts replace type names. The tag and validity fact are inputs. Reading a discriminant from memory remains open. |
 | [Calls](../Rattle/Logic/Typing/Rules/Calls.lean) and [Goals](../Rattle/Logic/Typing/Rules/Goals.lean) | Argument packing, ordinary by-value returns, postconditions and user aborts | Proofs take interpreted contract premises directly. Callee selection, recursion and general contracts remain open. |
 
+The [Rust examples](rust.md) still build selected derivations directly.
 The remaining files include other operators, trait objects, casts, lanes
 and pinning. A rule with an interpreted type can lose distinctions between
 names that have the same interpretation. For instance, `Scalar` records a

@@ -1,0 +1,5 @@
+{
+  "adts": {
+    "Once": {"drop": true, "fields": {"ready": "bool", "x": "u8"}}
+  }
+}

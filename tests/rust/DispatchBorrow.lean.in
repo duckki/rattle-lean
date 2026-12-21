@@ -1,0 +1,13 @@
+-- Local: Method summaries are keyed by block, trait and method slot.
+namespace DispatchBorrow
+open Rust.Translation
+private def info : BorrowInfo where
+  method b trait slot :=
+    if trait == 1002 && ((b == 0 && slot == 1) || (b == 1 && slot == 0)) then
+      some {returns := []}
+    else none
+example : (routesAt RustMir.input_4 {} 0).isNone := by decide +kernel
+example : [0,1].all (fun i =>
+    (sourceEvents RustMir.input_4 info i).isSome &&
+    (routesAt RustMir.input_4 info i).isSome) := by decide +kernel
+end DispatchBorrow

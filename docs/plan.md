@@ -128,7 +128,8 @@ expands brace lists. Every Lean file under `Rattle/Logic` must cite a
 source file in the pinned checkout. A citation identifies the comparison
 target. It can also refer to a proof adapted for Lean.
 
-For formats
+The two vendored MIR syntax files carry their lean-miri revision and
+repository paths. The audit checks the headers against the pin. For formats
 that cannot carry a comment, including JSON and binary MIR fixtures, the
 audit keeps the origin in a separate table in the script. It compares
 Rattle's license and notice byte for byte. The inventory checks every

@@ -505,9 +505,35 @@ single successful placement.
 * [Resources](../tests/Checks/Resources.lean) binds a non-null pointer to
   block 0 in a machine with no blocks. Lean proves `Safe` for `return true`
   and refutes it for `unreachable` and a load through that pointer.
+  The [Rust comparison](rust.md#when-borrowsafe-implies-checkersafe)
+  uses the same world to pass a pointer through generic identity and
+  distinguish an uninitialized read from a second move.
+  For [a translated Boolean dereference](rust.md#reading-through-a-reference),
+  Lean proves `Safe` when the type interpretation supplies a readable
+  reference. A half share of a static from Rattle's loader witnesses
+  that the stronger entry contract is satisfiable. The same share
+  allows a world where a [store](rust.md#stores-and-subsequent-reads)
+  faults. A full share proves `Safe` for the store and subsequent load.
+  The [live loan](rust.md#last-use-across-locals) and
+  [nested field](rust.md#nested-field-reborrows) examples give possible
+  entries where `Safe` holds and the borrow judgment fails.
+* [RustEntry](../tests/Checks/RustEntry.lean) uses both paths through
+  a generic conditional to derive `Safe` for the lowered dispatch loop.
+  [RustStorage](../tests/Checks/RustStorage.lean) derives `Safe` for a
+  borrowed local through the entire [storage scope](rust.md#fresh-stack-storage).
+  The [request proofs](../Rust/Proofs/Stack.lean) issue and recover its
+  permissions. `Tests.Resources.safe_stack` exhibits a possible entry on
+  the empty heap. The two-slot proof keeps both allocations live through
+  their loads and releases the inner slot first.
+* [RustEdges](../tests/Checks/RustEdges.lean) proves `Safe` for a load
+  and a store on different branches after a reborrow. [RustControl](../tests/Checks/RustControl.lean)
+  uses a partial claim with an empty ledger for a cyclic Rust body.
+  It also checks a callee's Boolean contract and a measured caller's
+  return to the next dispatch block. [The two invariants](rust.md#loops-and-calls)
+  separate borrow coverage from Rattle's execution proof.
 * [Adequacy](../tests/Checks/Adequacy.lean) derives a concrete function
   contract from `Checker.Safe` with the stored holder rules, initializes the machine
-  and proves absence of faults, that every normal return is `true`, and fair
+  and proves `Rust.NoFault`, that every normal return is `true`, and fair
   termination. The same contract proves both join conclusions without
   a separate progress certificate. The example has one thread. Additional
   checks reject equal-measure recursion, a partial call from total code,
@@ -525,7 +551,15 @@ The [equation audit](plan.md) covers execution semantics. The
 [Logic audit](logic-audit.md) records which typing interfaces were checked,
 the loan comparisons with AnTT and the remaining gaps. The correspondence
 of these Lean proofs with AnTT has not been mechanically verified. The
-proof-producing checker is outside this port.
+proof-producing checker is outside this port. The [Rust comparison](rust.md#comparing-loan-judgments)
+derives `Safe` for typed local transfers with [finite branches](rust.md#the-dispatch-loop)
+and for straight-line [reborrows](rust.md#reborrowing-and-repeated-reads)
+and [field accesses](rust.md#memory-access-through-product-fields)
+under entry contracts. The examples also derive it for a
+[branching loan and returned field](rust.md#branches-and-returned-references),
+a potentially infinite loop and a direct call. A general source-to-machine
+theorem still needs translation correctness, resource proofs for effects,
+body contracts and program initialization.
 
 [safe]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/logic/checker/src/Invariant.antt#L58-L184
 [scene]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/logic/checker/src/Meaning.antt

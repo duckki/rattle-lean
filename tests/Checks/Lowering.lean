@@ -2,15 +2,14 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
-import Rattle.Compiler.Body.Lowering
+import Rust
 
 namespace Tests.Lowering
 
 open Rattle.Typed
 open scoped Rattle.Language
 
-private def lang : LangItems :=
-  ⟨104,107,105,106,108,109,110,[],[],fun _ _ => none,fun _ => none,111⟩
+private def lang := Rust.TypedBody.languageItems 100
 
 -- A table can have entries past the MIR prefix, including a forward pointee.
 private def table : Table :=

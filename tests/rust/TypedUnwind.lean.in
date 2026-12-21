@@ -1,0 +1,29 @@
+-- Local: Observe Rust cleanup order and propagation through ordinary Rattle calls.
+def invoke (name : String) (xs : List Value) (program := supplied) :=
+  (program.interpret name 1500 xs [.scalar .bool, .witness_of 101 .no_args]).toOption
+
+def six := Value.int .u8 (.pos 6)
+def zero := Value.int .u8 (.pos 0)
+def seven := Value.int .u8 (.pos 7)
+
+#guard supplied.checkIds.isOk
+#guard invoke "cleanup" [.bool false,six] == some (.returned seven,[])
+#guard invoke "cleanup" [.bool false,zero] == some (.aborted .user_abort,[])
+#guard invoke "checked" [.bool false,six] == some (.returned seven,[])
+#guard invoke "checked" [.bool false,zero] == some (.aborted .user_abort,[])
+#guard invoke "drop_two" [.bool false,.bool false] == some (.returned .unit,[])
+#guard invoke "drop_two" [.bool false,.bool true] == some (.aborted .user_abort,[])
+
+-- Poison only the terminating drop. If the implementation converts a
+-- recoverable panic into an immediate abort, these checks fail.
+def poison := supplyDrop {glue with body := .unreachable ⨾ .skip}
+#guard invoke "cleanup" [.bool false,zero] poison == some (.faulted,[])
+#guard invoke "checked" [.bool false,zero] poison == some (.faulted,[])
+#guard invoke "drop_two" [.bool false,.bool true] poison == some (.faulted,[])
+
+-- Calls with no return edge can still unwind into cleanup.
+#guard invoke "conditional" [.bool false,.bool false] == some (.returned (.bool false),[])
+#guard invoke "conditional" [.bool false,.bool true] == some (.aborted .user_abort,[])
+#guard invoke "conditional" [.bool false,.bool true] poison == some (.faulted,[])
+#guard (mir.interpret "positive" 300 [six]).toOption == some (.returned six,[])
+#guard (mir.interpret "positive" 300 [zero]).toOption == some (.aborted .user_abort,[])

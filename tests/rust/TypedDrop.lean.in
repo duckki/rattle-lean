@@ -1,0 +1,8 @@
+-- Local: Rust MIR comparison fixture for tools/check_rust_mir.py.
+def runDrop (b : Bool) :=
+  (supplied.interpret "discard" 200 [.bool b] [.scalar .bool, .witness_of 101 .no_args]).toOption
+
+#guard supplied.checkIds.isOk
+#guard runDrop false == some (.returned .unit, [])
+#guard runDrop true == some (.aborted .user_abort, [])
+#guard (supplied.interpret "discard" 200 [.bool true] [.scalar .bool]).toOption.isNone

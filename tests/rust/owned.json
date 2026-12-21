@@ -1,0 +1,7 @@
+{
+  "consume": {"types": ["T"]},
+  "adts": {
+    "Guard": {"drop": true, "fields": {"counter": "&mut u8", "x": "u8"}},
+    "Chain": {"variants": {"End": [], "Link": ["u8", "Box<Chain>"]}}
+  }
+}

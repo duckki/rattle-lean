@@ -1,0 +1,14 @@
+{
+  "swap_values": {"types": ["T"]},
+  "replace_value": {"types": ["T"]},
+  "unwrap_value": {"types": ["T"]},
+  "drop_value": {"types": ["T"]},
+  "imports": {
+    "std::mem::swap::<u8>": "swap_values::<u8>",
+    "std::mem::replace::<u8>": "replace_value::<u8>",
+    "Option::<u8>::unwrap_or": "unwrap_value::<u8>",
+    "<u8 as Ord>::min": "minimum",
+    "core::num::<impl u8>::checked_add": "checked",
+    "std::mem::drop::<(Box<u8>, u8)>": "drop_value::<(Box<u8>, u8)>"
+  }
+}

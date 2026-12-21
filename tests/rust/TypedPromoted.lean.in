@@ -1,0 +1,2 @@
+-- Local: Observe the initialized read-only scalar after its creator returns.
+#guard (RustMir.mir.interpret "read" 300 []).toOption == some (.returned (.bool true), [])

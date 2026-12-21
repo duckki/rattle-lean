@@ -1,0 +1,24 @@
+{
+  "adts": {
+    "Watch": {"types": ["T"], "drop": true, "fields": {"counter": "&mut u8", "value": "T"}},
+    "Wrapper": {"types": ["T"], "fields": {"item": "T", "fee": "u8"}},
+    "Sale": {"fields": {"x": "u8"}},
+    "Double": {"fields": {"n": "u8"}}
+  },
+  "traits": {
+    "Price": {
+      "id": 1002,
+      "methods": ["price", "change"],
+      "impls": ["Sale", "Double", {"type": "Wrapper", "bounds": {"T": ["Price"]}}]
+    },
+    "Charge": {"id": 1003, "methods": ["fee", "finish"], "impls": ["Wrapper"]}
+  },
+  "Inherent::Wrapper::new": {},
+  "Inherent::Wrapper::with_fee": {"types": ["U"]},
+  "spend": {"types": ["T"], "bounds": {"T": ["Charge"]}},
+  "wrapper_bill": {"types": ["T"], "bounds": {"T": ["Price"]}},
+  "bump": {"types": ["T"], "bounds": {"T": ["Price"]}},
+  "forward": {"types": ["U"], "bounds": {"U": ["Price"]}},
+  "Drop::Watch": {"bounds": {"T": ["Price"]}},
+  "consume": {"types": ["T"], "bounds": {"T": ["Price"]}}
+}

@@ -1,0 +1,94 @@
+-- Local: Borrow safety for the boxed function in fresh Rust 1.100.1 MIR.
+namespace BoxBorrow
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+set_option maxHeartbeats 4000000
+-- The temporary _3 points into _2. Even a competing definition in a
+-- different block rules out this simple syntactic ownership argument.
+private def duplicate (bb : Fin 2) : Rust.MIR.Function :=
+  let f := RustMir.input_4
+  let blocks := f.body.basicBlocks
+  have h : bb.val < blocks.size :=
+    Nat.lt_trans bb.isLt (show 2 < RustMir.input_4.body.basicBlocks.size by decide)
+  {f with body := {f.body with basicBlocks := blocks.push blocks[bb.val]}}
+
+example : boxOwner RustMir.input_4 3 0 = some 2 := by decide +kernel
+example : boxOwner (duplicate 0) 3 0 = none := by decide +kernel
+example : boxOwner (duplicate 1) 3 0 = none := by decide +kernel
+
+def crate := #[RustMir.input_4]
+def facts (_ : Nat) : BorrowEvidence where
+  permissions i p := ⟨i ≠ 2 ∨ p ≠ [],False⟩
+  outlives _ := False
+
+private def src := (facts 0).source crate 0
+private def fn := {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.int .u8]}
+private def start : List Step := [.read 0 [] false, .write 2 []]
+private def checks : List Step :=
+  [.read 2 (field 0) false, .write 3 [], .read 3 [] false, .write 4 [],
+   .read 4 [] false, .write 5 [], .write 6 [], .read 5 [] false, .write 7 [],
+   .read 7 [] false, .read 6 [] false, .write 8 [], .read 8 [] false,
+   .write 9 [], .read 9 [] false]
+private def load : List Step :=
+  [.read 3 [] false, .read 2 (field 1) false, .write 1 [], .read 2 [] true]
+private def ret : List Step := [.read 1 [] true]
+private def path : Graph Step
+  | 0 => some (start,[1])
+  | 1 => some (checks,[3])
+  | 3 => some (load,[2])
+  | 2 => some (ret,[])
+  | _ => none
+
+private theorem exactPath : Matches src fn path := by
+  refine ⟨fun b => b = 0 ∨ b = 1 ∨ b = 2 ∨ b = 3, .inl rfl,?_⟩
+  rintro _ (rfl|rfl|rfl|rfl)
+  all_goals
+    refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp [start,checks,load,ret],rfl,?_⟩
+    · intro i u mem
+      simp [start,checks,load,ret,Step.events] at mem
+      have len : 10 ≤ (Rattle.Language.local_types fn).length := by decide +kernel
+      repeat' (apply Or.elim mem <;> clear mem <;> intro mem)
+      all_goals obtain ⟨rfl,_⟩ := mem; exact Nat.lt_of_lt_of_le (by decide) len
+    · intro _ h; contradiction
+
+private theorem isPrefix (ys) (h : PrefixOf path 0 ys) : ys <+: start ++ (checks ++ (load ++ ret)) := by
+  cases h with
+  | stop row pref => cases row; exact pref.trans ⟨_,rfl⟩
+  | edge row mem rest =>
+    cases row
+    obtain rfl := List.mem_singleton.mp mem
+    apply (List.prefix_append_right_inj _).mpr
+    cases rest with
+    | stop row pref => cases row; exact pref.trans ⟨_,rfl⟩
+    | edge row mem rest =>
+      cases row
+      obtain rfl := List.mem_singleton.mp mem
+      apply (List.prefix_append_right_inj _).mpr
+      cases rest with
+      | stop row pref => cases row; exact pref.trans ⟨_,rfl⟩
+      | edge row mem rest =>
+        cases row
+        obtain rfl := List.mem_singleton.mp mem
+        apply (List.prefix_append_right_inj _).mpr
+        cases rest with
+        | stop row pref => cases row; exact pref
+        | edge row mem => cases row; contradiction
+
+theorem covered : CrateCoverage crate facts := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  refine ⟨fn,by decide +kernel,path,linear_checks exactPath ?_ ?_ isPrefix⟩
+  · repeat' first | exact True.intro | rfl | constructor
+  · intro i _
+    match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | _ + 10 =>
+      repeat' first
+      | exact True.intro
+      | apply initial_allowed
+      | exact fun _ => List.not_mem_nil
+      | exact (by decide)
+      | exact Or.inl (by decide)
+      | exact Or.inr (by decide)
+      | constructor
+
+end BoxBorrow

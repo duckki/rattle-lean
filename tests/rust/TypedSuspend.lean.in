@@ -1,0 +1,5 @@
+-- Local: Poll, resume and observe the destructor of a cancelled child.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  [(17,false),(17,true),(254,true),(255,false),(255,true)].map fun (x,twice) =>
+    ("drive",[.int .u8 (.pos x),.ptr ⟨8,.to_block 0⟩,.bool twice])

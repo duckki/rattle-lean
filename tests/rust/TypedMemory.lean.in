@@ -1,0 +1,22 @@
+-- Local: Check primitive operations and translated Rust heap lifetimes.
+open Rattle.Language RustMir
+def runCase (name : String) (args : List Value) :=
+  (mir.interpret name 3500 args).toOption
+def u8 (x : Nat) := Value.int .u8 (.pos x)
+def u32 (x : Nat) := Value.int .u32 (.pos x)
+#guard runCase "through" [.bool true] == some (.returned (.bool false),[])
+#guard runCase "through" [.bool false] == some (.returned (.bool true),[])
+#guard runCase "round_trip" [.bool true] == some (.returned (.bool true),[])
+#guard runCase "boxed" [u8 77] == some (.returned (u8 77),[])
+#guard runCase "allocated" [u32 99] == some (.returned (u32 100),[])
+#guard runCase "allocated" [u32 4294967295] == some (.aborted .user_abort,[])
+#guard runCase "dispose" [.int .u16 (.pos 5)] == some (.returned .unit,[])
+#guard runCase "choice" [.bool false,u8 0] == some (.returned (u8 255),[])
+#guard runCase "choice" [.bool true,u8 255] == some (.returned (u8 0),[])
+#guard runCase "saturate" [u8 100] == some (.returned (u8 255),[])
+#guard runCase "ones" [.int .u64 (.pos 13)] == some (.returned (u32 3),[])
+#guard runCase "reverse" [u8 3] == some (.returned (u8 192),[])
+
+def observations : List (String × List Value) :=
+  ["float","limits","character","ranges","addresses","text","constants","bulk","exchange","question"].flatMap fun name =>
+    [0,1,2,3,44,127,255].map fun x => (name,[u8 x])
