@@ -9,3 +9,7 @@ def returns (name : String) (xs : List Value) (v : Value) :=
 #guard returns "round_trip" [byte 0,byte 9] (byte 0)
 #guard returns "round_trip" [byte 3,byte 0] (byte 3)
 #guard returns "round_trip" [byte 3,byte 9] (byte 9)
+
+def observations : List (String × List Value) :=
+  ["code","message","table","aliases"].flatMap fun name =>
+    [0,1,2,255].map fun n => (name,[byte n])

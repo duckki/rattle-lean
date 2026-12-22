@@ -1,0 +1,54 @@
+{
+  "adts": {
+    "Cell": {"types": ["T"], "fields": {"item": "T"}},
+    "Bag": {"types": ["A"], "fields": {"value": "A"}},
+    "Single": {"types": ["A"], "fields": {"item": "Option<A>"}},
+    "Countdown": {"fields": {"n": "u8"}},
+    "Cost": {"drop": true, "fields": {"counter": "&mut u8", "price": "u8"}},
+    "Pair": {"types": ["A", "B"], "fields": {"a": "A", "b": "B"}}
+  },
+  "traits": {
+    "BorrowValue": {
+      "id": 1013,
+      "associated": ["Value"],
+      "methods": ["value"],
+      "signatures": {"value": ["Self::Value", "&mut Self"]},
+      "impls": [{"type": "Cell", "associated": {"Value": "&mut T"}}]
+    },
+    "Iterator": {
+      "id": 1010,
+      "associated": ["Item"],
+      "methods": ["next"],
+      "signatures": {"next": ["Option<Self::Item>", "&mut Self"]},
+      "impls": [
+        {"type": "Single", "associated": {"Item": "A"}},
+        {"type": "Countdown", "associated": {"Item": "u8"}}
+      ]
+    },
+    "IntoIterator": {
+      "id": 1012,
+      "associated": ["Item", "IntoIter"],
+      "associated_bounds": {"IntoIter": {"Iterator": {"Item": "Item"}}},
+      "methods": ["into_iter"],
+      "signatures": {"into_iter": ["Self::IntoIter", "Self"]},
+      "impls": [{"type": "Bag", "associated": {"Item": "A", "IntoIter": "Single<A>"}}]
+    },
+    "Split": {
+      "id": 1011,
+      "associated": ["Left", "Right"],
+      "methods": ["split"],
+      "signatures": {"split": ["(Self::Left, Self::Right)", "Self"]},
+      "impls": [{"type": "Pair", "associated": {"Left": "B", "Right": "A"}}]
+    }
+  },
+  "forward": {"types": ["B"], "bounds": {"B": ["BorrowValue"]}},
+  "collect_count": {"types": ["C"], "bounds": {"C": ["IntoIterator"]}},
+  "collect_head": {"types": ["C"], "bounds": {"C": ["IntoIterator"]}},
+  "erase": {"types": ["I"], "bounds": {"I": ["Iterator"]}, "bindings": {"I": {"Iterator": {"Item": "u8"}}}},
+  "take_ends": {"types": ["T", "const N: usize"]},
+  "head": {"types": ["I"], "bounds": {"I": ["Iterator"]}},
+  "relay": {"types": ["I"], "bounds": {"I": ["Iterator"]}},
+  "counted": {"types": ["I"], "bounds": {"I": ["Iterator"]}},
+  "drain": {"types": ["I"], "bounds": {"I": ["Iterator"]}},
+  "left": {"types": ["P"], "bounds": {"P": ["Split"]}}
+}

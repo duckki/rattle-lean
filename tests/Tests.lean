@@ -25,6 +25,7 @@ import Checks.RustStoreLoop
 import Checks.RustIndex
 import Checks.RustExecution
 import Checks.RustTranslation
+import Checks.RustStructural
 import Logic.Semantics.Denotation.Clauses
 import Logic.Semantics.Denotation.Digest
 import Logic.Semantics.Denotation.Labels

@@ -1,4 +1,5 @@
 {
+  "carry": {"cancel_order": [[2, 1, 0], [3, 1, 0]]},
   "adts": {
     "Once": {"drop": true, "fields": {"ready": "bool", "x": "u8"}}
   }

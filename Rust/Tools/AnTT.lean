@@ -1,7 +1,7 @@
 -- Local: AnTT comparison tooling for the Rust translation.
 module
 
-public import Rust.Translation.TypedBody
+public import Rust.Translation.Emit.TypedBody
 
 @[expose] public section
 namespace Rust.Tools.AnTT
@@ -30,6 +30,11 @@ def parameter : Parameter × Nat → Output
         .ok s!"T.type_parameter \"T{i}\""
       else
         .error "unexpected type name"
+  | (.const_parameter name,i) =>
+      if name == s!"N{i}" then
+        .ok s!"T.const_parameter \"N{i}\""
+      else
+        .error "unexpected const name"
   | (.witness_parameter ⟨0,trait,[],[self],[]⟩,_) => .ok s!"witness {trait} {self}"
   | _ => .error "unsupported AnTT parameter"
 
@@ -40,6 +45,8 @@ def access : Access → Output
 
 def term (t : Term) : Output :=
   match t with
+  | .scalar .non_null => .ok "T.scalar M.non_null"
+  | .dyn [⟨0,trait,[],[],[]⟩] .inferred => .ok s!"dynamic {trait}"
   | .scalar .unit => .ok "T.scalar M.unit"
   | .scalar .bool => .ok "T.scalar M.bool"
   | .scalar .usize => .ok "T.scalar M.usize"
@@ -50,12 +57,14 @@ def term (t : Term) : Output :=
       .ok s!"T.scalar (M.{kind} {name})"
   | .scalar (.int k) =>
       .ok ("T.scalar (M.int " ++ (reprStr k).replace "Rattle.Language.IntTy." "M." ++ ")")
+  | .maybe_uninit t => .ok s!"T.maybe_uninit {t}"
   | .pointer m t => .ok s!"T.pointer {m} {t}"
   | .function_type n ps ret => .ok s!"T.function_type {n} {numbers ps} {ret}"
   | .number n => .ok s!"T.number {n}"
   | .array e n => .ok s!"T.array {e} {n}"
   | .reference .inferred mode t => do
       return s!"T.reference T.inferred {← access mode} {t}"
+  | .part w i => .ok s!"T.part {w} {i}"
   | .impl id a => do return s!"T.impl {id} {← args a}"
   | .named id a => do return s!"T.named {id} {← args a}"
   | _ => .error "unsupported AnTT term"
@@ -80,11 +89,13 @@ def operand : Operand → String
 def callee : Callee → Output
   | .indirect i => .ok s!"B.indirect {i}"
   | .function id a => do return s!"B.function {id} {← args a}"
+  | .dyn_method none trait i a => do return s!"B.dyn_method none {trait} {i} {← args a}"
   | .method w trait i a => do return s!"B.method {w} {trait} {i} {← args a}"
   | _ => .error "unsupported AnTT callee"
 
 def rvalue : Rvalue → Output
   | .address p => .ok s!"B.address {place p}"
+  | .to_table w [] => .ok s!"B.to_table {w} []"
   | .to_pointer c => do return s!"B.to_pointer ({← callee c})"
   | .operand a => .ok s!"B.operand {operand a}"
   | .read p => .ok s!"B.read {place p}"
@@ -104,8 +115,10 @@ def rvalue : Rvalue → Output
       .ok s!"B.binary ({name}) {operand a} {operand b}"
   | .cast a => .ok s!"B.cast {operand a}"
   | .to_slice a n => .ok s!"B.to_slice {operand a} {n}"
+  | .const_value i => .ok s!"B.const_value {i}"
   | .variant_of p => .ok s!"B.variant_of {place p}"
   | .borrow_static id => .ok s!"B.borrow_static {id}"
+  | .thread_local id => .ok s!"B.thread_local {id}"
   | .repeat a n => .ok s!"B.repeat {operand a} {n}"
   | .construct tag fields => .ok s!"B.construct {tag} {list (fields.map operand)}"
   | _ => .error "unsupported AnTT rvalue"

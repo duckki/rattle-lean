@@ -1,33 +1,28 @@
 -- Local: Translation from lean-miri syntax to Rattle typed bodies.
 module
 
-public import Rust.Translation.Unwind
-public import Rust.Translation.Range
+public import Rust.Translation.Emit.Unwind
+public import Rust.Translation.Emit.Range
+public import Rattle.Logic.Semantics.Language.Value
 
 @[expose] public section
-namespace Rust
-
-open Rattle.Language
-
--- Ordinary Rattle type declarations. Each tuple field is a type parameter.
-def tuple (arity : Nat) : TypeDefinition :=
-  ⟨⟨arity, []⟩, [(List.range arity).map Ty.generic], default_repr, false⟩
-
-def sliceRef : TypeDefinition :=
-  ⟨⟨0, []⟩, [[.non_null, .usize]], default_repr, false⟩
-
-def option : TypeDefinition :=
-  ⟨⟨1, []⟩, [[], [.generic 0]], default_repr, false⟩
-
-def result : TypeDefinition :=
-  ⟨⟨2, []⟩, [[.generic 0], [.generic 1]], default_repr, false⟩
-
-end Rust
-
-namespace Rust.Translate
+namespace Rust.Translation
 
 open Miri.MIR
-open Rattle.Language (Ty)
+open Rattle.Language (Ty TypeDefinition default_repr)
+
+-- Ordinary Rattle type declarations. Each tuple field is a type parameter.
+def tupleDef (arity : Nat) : TypeDefinition :=
+  ⟨⟨arity, []⟩, [(List.range arity).map Ty.generic], default_repr, false⟩
+
+def sliceRefDef : TypeDefinition :=
+  ⟨⟨0, []⟩, [[.non_null, .usize]], default_repr, false⟩
+
+def optionDef : TypeDefinition :=
+  ⟨⟨1, []⟩, [[], [.generic 0]], default_repr, false⟩
+
+def resultDef : TypeDefinition :=
+  ⟨⟨2, []⟩, [[.generic 0], [.generic 1]], default_repr, false⟩
 
 def integer : IntegerKind → Ty
   | .u8 => .int .u8
@@ -43,21 +38,58 @@ def integer : IntegerKind → Ty
   | .i128 => .int .i128
   | .isize => .isize
 
+def tagType (k : IntegerKind) : Rattle.Language.IntTy :=
+  match integer k with
+  | .int t => t
+  | .isize => .i64
+  | _ => .u64
+
+-- Whole promoted values include aggregates. An interior byte offset
+-- must designate one complete element of a scalar array.
+def promotedAt (src : MIR.Function) (id offset t : Nat) : Bool :=
+  Id.run do
+    let some data := src.promotions[id]? | return false
+    if t == data.pointee then return offset == 0
+    let some (.array e n) := src.types[data.pointee]? | return false
+    if t != e then return false
+    let size ←
+      match src.types[e]? with
+      | some .bool => pure 1
+      | some (.int k) => pure (Rattle.Language.width (tagType k) / 8)
+      | some (.float .binary32) => pure 4
+      | some (.float .binary64) => pure 8
+      | _ => pure 0
+    return offset < n * size && offset % size == 0 && offset < 2 ^ 63
+
+def nominalLayout (arities : List Nat) (repr := Rattle.Language.default_repr)
+    : Rattle.Language.TypeDefinition :=
+  Id.run do
+    let mut start := 0
+    let mut variants := #[]
+    for n in arities do
+      variants := variants.push ((List.range n).map fun i => Ty.generic (start + i))
+      start := start + n
+    return ⟨⟨start,[]⟩,variants.toList,repr,false⟩
+
 def layout : MIR.Aggregate → Rattle.Language.TypeDefinition
-  | .adt _ arities =>
-      Id.run do
-        let mut start := 0
-        let mut variants := #[]
-        for n in arities do
-          variants := variants.push ((List.range n).map fun i => Ty.generic (start + i))
-          start := start + n
-        return ⟨⟨start,[]⟩,variants.toList,Rattle.Language.default_repr,false⟩
+  | .adt _ arities => nominalLayout arities
+  | .tagged _ arities tag values =>
+      let discriminants :=
+        values.map
+          fun (n : Int) =>
+            match n with
+            | .ofNat i => Rattle.Integers.ℤ.pos i
+            | .negSucc i => Rattle.Integers.ℤ.negsuc i
+      nominalLayout arities
+        {Rattle.Language.default_repr with tag := some (tagType tag), discriminants}
   | .never => ⟨⟨0,[]⟩,[],Rattle.Language.default_repr,false⟩
-  | .frame _ n slots => Rust.tuple (n + 1 + slots)
-  | .tuple n | .closure _ n => Rust.tuple n
-  | .option => Rust.option
-  | .result => Rust.result
-  | .sliceRef => Rust.sliceRef
+  | .frame _ n states => tupleDef (n + 1 + MIR.savedCount states)
+  | .tuple n | .closure _ n => tupleDef n
+  | .option => optionDef
+  | .result => resultDef
+  | .sliceRef => sliceRefDef
+  | .arrayIter =>
+      ⟨⟨1, []⟩, [[.generic 0, .usize, .usize]], Rattle.Language.default_repr, false⟩
   | .range => ⟨⟨1, []⟩, [[.generic 0, .generic 0]], Rattle.Language.default_repr, false⟩
 
 structure Context where
@@ -105,21 +137,42 @@ def binary (op : BinOp) : WithContext σ Rattle.Language.BinaryOp :=
   | .Gt => pure .gt
   | .Le => pure .le
   | .Ge => pure .ge
-  | _ => throw s!"unsupported operator {repr op}"
+  | .AddWithOverflow | .SubWithOverflow | .MulWithOverflow | .Cmp | .Offset =>
+      throw s!"operator {repr op} needs its dedicated lowering"
+
+-- A fixed-size array pattern has a sized result and can itself be a
+-- place. The type table also contains intermediate range types.
+def arrayRange (e n lo hi : Nat) (fromEnd : Bool) : WithContext σ TyId := do
+  unless !fromEnd && lo ≤ hi && hi ≤ n do
+    throw "invalid array range"
+  let some index :=
+    (← read).source.types.findIdx?
+      (fun t =>
+        match t with
+        | .array a len => a == e && len == hi - lo
+        | _ => false)
+  | throw "missing array range type"
+  return index
 
 def placeTy (p : Place) : WithContext σ TyId := do
   let mut t ← slotTy p.localId
   for step in p.projection do
     match step, ← srcTy t with
-    | .Deref, .ref _ i | .Deref, .raw _ i | .Index _, .array i _ | .Index _, .slice i =>
+    | .Deref, .ref _ i
+    | .Deref, .raw _ i
+    | .Index _, .array i _
+    | .Index _, .arrayParam i _
+    | .Index _, .slice i =>
         t := i
     | .ConstantIndex .., .array i _ | .ConstantIndex .., .slice i => t := i
     | .Field _ i, _ => t := i
-    | .OpaqueCast i, _ | .UnwrapUnsafeBinder i, _ =>
-        unless i == t do
-          throw "non-identity place adjustment"
+    | .Subslice lo hi fromEnd, .array e n => t ← arrayRange e n lo hi fromEnd
+    | .Subslice _ _ true, .slice _ => pure ()
+    | .OpaqueCast i, _ | .UnwrapUnsafeBinder i, _ => t := i
     | .Downcast .., _ => pure ()
-    | _, _ => throw "invalid assignment projection"
+    | .PhantomDeref, _ => throw "PhantomDeref only exists during borrow checking"
+    | .Deref, _ | .Index _, _ | .ConstantIndex .., _ | .Subslice .., _ =>
+        throw "invalid assignment projection"
   return t
 
 def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
@@ -135,29 +188,19 @@ def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
         throw "bad aggregate arity"
       pure 0
   | .Coroutine id #[], .aggregate (.frame body n _) _
+  | .CoroutineClosure id _, .aggregate (.closure body n) _
   | .Closure id _, .aggregate (.closure body n) _ => do
       unless id == body && n == count do
         throw "inconsistent closure or coroutine"
       let _ ← getAt (← read).functions id
       pure 0
-  | _, _ => throw "unsupported aggregate"
-
-def unsizeLength (t dest : TyId) : WithContext σ Nat := do
-  let .ref _ inner ← srcTy t | throw "expected array reference"
-  let .array e n ← srcTy inner | throw "expected array"
-  let .ref _ slice ← srcTy dest | throw "expected slice reference"
-  let .slice elem ← srcTy slice | throw "expected slice"
-  unless elem == e do
-    throw "incompatible slice element"
-  return n
-
-def checkSlice (t : TyId) : WithContext σ Unit := do
-  let inner ←
-    match ← srcTy t with
-    | .ref _ inner | .metadataPtr inner => pure inner
-    | _ => throw "expected a slice pointer"
-  let .slice _ ← srcTy inner | throw "expected a slice"
-  pure ()
+  | .RawPtr .., _ => throw "raw pointer construction requires data and metadata"
+  | .Adt .., _
+  | .Tuple, _
+  | .Array .., _
+  | .Closure .., _
+  | .Coroutine .., _
+  | .CoroutineClosure .., _ => throw "unsupported aggregate or incompatible destination"
 
 -- Dereferencing a reference needs only the pointee's address.
 def planStorage (body : Miri.MIR.Body) (reserve : LocalId → WithContext σ Unit)
@@ -168,14 +211,17 @@ def planStorage (body : Miri.MIR.Body) (reserve : LocalId → WithContext σ Uni
       if !borrow && p.projection.isEmpty then return
       reserve p.localId
   for i in [:body.locals.size] do
-    if let .array .. ← srcTy (← slotTy i) then reserve i
+    if (← srcTy (← slotTy i)) matches .array .. | .arrayParam .. then reserve i
   for b in body.basicBlocks do
     for stmt in b.statements do
       if let .PlaceMention p := stmt.kind then address p true
-      if let .StorageLive i := stmt.kind then
-        unless i > body.argumentCount do
-          throw "storage marker for result or argument"
-        reserve i
+      if let .SetDiscriminant p _ := stmt.kind then address p true
+      match stmt.kind with
+      | .StorageLive i | .StorageDead i =>
+          unless i > body.argumentCount do
+            throw "storage marker for result or argument"
+          reserve i
+      | _ => pure ()
       if let .Assign p rhs := stmt.kind then
         address p false
         if let .Ref _ _ q := rhs then address q true
@@ -185,4 +231,4 @@ def planStorage (body : Miri.MIR.Body) (reserve : LocalId → WithContext σ Uni
     | .Drop p .. => address p true
     | _ => pure ()
 
-end Rust.Translate
+end Rust.Translation

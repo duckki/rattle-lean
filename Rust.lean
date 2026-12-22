@@ -1,5 +1,6 @@
--- Local: Public imports for the Rust adaptation of Rattle.
+-- Local: Execute translated Rust MIR with Rattle, independently of borrow evidence.
 module
 
 public import Rattle
-public import Rust.Translation.Translate
+public import Rust.Translation.Link
+public import Rust.Translation.Structural

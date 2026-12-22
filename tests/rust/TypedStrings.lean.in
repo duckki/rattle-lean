@@ -1,0 +1,5 @@
+-- Local: Compare byte lengths, character boundaries, storage and panic behavior.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  ["build","unicode","boundaries","truncate","clone_add","bytes","empty"].flatMap fun f =>
+    [0,1,2,3,4,5,6,127,128,255].map fun n => (f,[.int .u8 (.pos n)])

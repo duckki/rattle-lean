@@ -1,0 +1,5 @@
+-- Local: Compare associated type forwarding, calls and destruction with rustc.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  ["direct","forwarded","drained","split_cost","collection","dynamic","array_ends","array_empty","array_break","builtin","array_generic","blanket","lazy","select_map","filtered_cost","mapped_bound","bump","zipped","chained","flat","flat_ranges","zip_cost","flat_cost"].flatMap fun name =>
+    [0,1,3,7,129,254,255].map fun x => (name,[.int .u8 (.pos x)])

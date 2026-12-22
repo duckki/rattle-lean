@@ -86,7 +86,9 @@ def main : IO Unit := do
   let m ← IO.ofExcept (Rust.TypedBody.ofCrate RustMir.source)
   let actual := m.lower
   let (_,instances) ← IO.ofExcept (Rust.TypedBody.Emit.signatures RustMir.source)
-  let expected := RustMir.source.size + (Rust.Translate.workers RustMir.source).length + 2 * instances.length
+  let expected := RustMir.source.size + (Rust.Translation.workers RustMir.source).length
+    + 2 * instances.length + (Rust.Translation.closureAdapters RustMir.source).length
+    + (!(Rust.Translation.ownedTraits RustMir.source).isEmpty).toNat
   unless actual.length == lowered.length && actual.length == expected do
     throw (IO.userError "different function counts")
   for a in actual, b in lowered, i in [:expected] do
@@ -109,7 +111,8 @@ if __name__ == "__main__":
     parser.add_argument("--body", action="store_true", help="only emit the AnTT module")
     args = parser.parse_args()
     if args.check:
-        from check_rust_mir import check_execution
+        from check_rust_mir import check_execution, scope_fixture
+        convert(*scope_fixture())
         check_execution(convert)
         sys.exit()
     if args.mir is None:

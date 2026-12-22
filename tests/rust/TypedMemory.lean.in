@@ -18,5 +18,7 @@ def u32 (x : Nat) := Value.int .u32 (.pos x)
 #guard runCase "reverse" [u8 3] == some (.returned (u8 192),[])
 
 def observations : List (String × List Value) :=
-  ["float","limits","character","ranges","addresses","text","constants","bulk","exchange","question"].flatMap fun name =>
+  ["float","limits","character","ranges","addresses","text","constants","bulk","exchange","question",
+    "wide","raw_parts","callable","ordering","callback","lookup","iterator","empty_items","byte_order","float_bytes","layout_bytes","mapped_bytes",
+    "unaligned","distance","wide_shift","zero_distance","raw_view","init_stack","init_heap","manual","read_cell"].flatMap fun name =>
     [0,1,2,3,44,127,255].map fun x => (name,[u8 x])

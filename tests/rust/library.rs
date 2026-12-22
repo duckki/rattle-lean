@@ -1,5 +1,5 @@
 // Local: Auditable bodies for the library calls used by client.rs.
-// The replacements for swap, replace and unwrap_or require Copy.
+// The replacements for swap and replace require Copy.
 #![forbid(unsafe_code)]
 pub fn replace_value<T: Copy>(p: &mut T, value: T) -> T {
     let old = *p;
@@ -11,12 +11,7 @@ pub fn swap_values<T: Copy>(x: &mut T, y: &mut T) {
     *x = *y;
     *y = tmp;
 }
-pub fn unwrap_value<T: Copy>(x: Option<T>, fallback: T) -> T {
-    match x {
-        Some(y) => y,
-        None => fallback,
-    }
-}
+include!("../../tools/rust/option.rs");
 pub fn minimum(a: u8, b: u8) -> u8 {
     if a <= b {
         a

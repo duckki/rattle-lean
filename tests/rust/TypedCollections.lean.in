@@ -1,0 +1,6 @@
+-- Local: Compare modeled Vec calls with Rust's native standard library.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  ["mutate","edit","append","checked","units","overflow","charges","nested","literal","literal_drop",
+   "through_bounds","both_ends","collected","recollect","empty_arrays"].flatMap fun f =>
+    [0,1,2,3,128,254,255].map fun n => (f,[.int .u8 (.pos n)])

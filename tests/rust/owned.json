@@ -1,4 +1,5 @@
 {
+  "erase_len": {"types": ["T", "const N: usize"]},
   "consume": {"types": ["T"]},
   "adts": {
     "Guard": {"drop": true, "fields": {"counter": "&mut u8", "x": "u8"}},

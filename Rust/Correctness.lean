@@ -1,6 +1,7 @@
 -- Local: Correctness statements for the Rust adaptation of Rattle (public imports).
 module
 
+public import Rust.Correctness.Embedding
 public import Rust.Correctness.WholeLocal
 public import Rust.Correctness.Places
 public import Rust.Correctness.Coverage

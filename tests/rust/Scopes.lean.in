@@ -1,0 +1,77 @@
+-- Local: Exercise runtime MIR syntax, storage, assembly and thread-local execution.
+
+private def checkEntry (name : String) (args : List Rattle.Language.Value) := do
+  let mir ← (Rust.translate RustMir.source).toOption
+  (mir.interpret name 2000 args).toOption
+
+#guard checkEntry "read_flag" [] == some (.returned (.bool false),[])
+#guard checkEntry "read_cell" [] == some (.returned (.int .u32 (.pos 37)),[])
+#guard checkEntry "roundtrip" [.int .u32 (.pos 0)] == some (.returned (.int .u32 (.pos 0)),[])
+#guard checkEntry "roundtrip" [.int .u32 (.pos 73)] == some (.returned (.int .u32 (.pos 73)),[])
+#guard checkEntry "relay" [.bool true] == some (.returned (.bool true),[])
+
+#guard checkEntry "read_wrapped" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 73)),[])
+#guard checkEntry "build_payload" [.int .u8 (.pos 42),.bool true] == some (.returned (.int .u8 (.pos 42)),[])
+
+private def i8 (n : Rattle.Integers.ℤ) := Rattle.Language.Value.int .i8 n
+#guard checkEntry "compare_signed" [i8 (.negsuc 0),i8 (.pos 1)] == some (.returned (i8 (.negsuc 0)),[])
+#guard checkEntry "compare_signed" [i8 (.pos 0),i8 (.pos 0)] == some (.returned (i8 (.pos 0)),[])
+#guard checkEntry "compare_signed" [i8 (.pos 1),i8 (.negsuc 0)] == some (.returned (i8 (.pos 1)),[])
+#guard checkEntry "offset_back" [.int .u16 (.pos 513)] == some (.returned (.int .u16 (.pos 513)),[])
+
+-- A multi-field bitwise coercion can execute without a loan expansion.
+#guard checkEntry "paired" [.int .u8 (.pos 42),.int .u8 (.pos 7)] == some (.returned (.int .u8 (.pos 35)),[])
+#guard checkEntry "check_settings" [] == some (.returned (.bool true),[])
+#guard checkEntry "tag_first" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 73)),[])
+#guard RustMir.input_14.body.spreadArgument == some 2
+#guard checkEntry "pass_pair" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 72)),[])
+
+-- The FnOnce call path normally unpacks its argument tuple. A spread
+-- callee already declares one tuple local, including for a pair.
+private def viaSpreadClosure := do
+  let caller := RustMir.input_15
+  let caller := {caller with types := caller.types.set! 2 (.fnDef (.closure 14))}
+  let mir ← (Rust.translate (RustMir.source.set! 15 caller)).toOption
+  (mir.interpret "pass_pair" 2000 [.int .u8 (.pos 73)]).toOption
+#guard viaSpreadClosure == some (.returned (.int .u8 (.pos 72)),[])
+#guard !(Rust.translate #[{RustMir.input_14 with body := {RustMir.input_14.body with spreadArgument := some 1}}]).isOk
+#guard checkEntry "crossing" [.bool true] == some (.returned (.bool true),[])
+#guard checkEntry "crossing" [.bool false] == some (.returned (.bool false),[])
+#guard checkEntry "restart" [.bool true] == some (.faulted,[])
+#guard checkEntry "default_tag" [.int .u32 (.pos 65537)] == some (.returned (.int .u32 (.pos 65537)),[])
+#guard checkEntry "niche_tag" [.int .u8 (.pos 81)] == some (.returned (.int .u8 (.pos 81)),[])
+#guard ["revisit","joined_order"].all fun name =>
+  [true,false].all fun bit => checkEntry name [.bool bit] == some (.returned (.bool bit),[])
+#guard checkEntry "tls_list" [] == some (.returned (.int .u8 (.pos 17)),[])
+#guard checkEntry "tls_write" [.int .u8 (.pos 0)] == some (.returned (.int .u8 (.pos 0)),[])
+#guard checkEntry "tls_write" [.int .u8 (.pos 44)] == some (.returned (.int .u8 (.pos 44)),[])
+#guard checkEntry "tls_repeat" [] == some (.returned (.int .u16 (.pos 513)),[])
+#guard checkEntry "slice_path" [.int .u16 (.pos 528)] == some (.returned (.int .u16 (.pos 528)),[])
+#guard checkEntry "short_range" [.int .u8 (.pos 8)] == some (.faulted,[])
+#guard checkEntry "binder_read" [.int .u8 (.pos 79)] == some (.returned (.int .u8 (.pos 79)),[])
+#guard checkEntry "generic_tag" [.int .u8 (.pos 80)] == some (.returned (.int .u8 (.pos 91)),[])
+
+#guard checkEntry "overlap" [.int .u8 (.pos 0)] == some (.returned (.int .u8 (.pos 0)),[])
+#guard checkEntry "overlap" [.int .u8 (.pos 1)] == some (.faulted,[])
+#guard checkEntry "overlap" [.int .u8 (.pos 2)] == some (.faulted,[])
+#guard checkEntry "overlap" [.int .u8 (.pos 3)] == some (.returned (.int .u8 (.pos 3)),[])
+#guard checkEntry "tail_overlap" [.bool true] == some (.faulted,[])
+#guard checkEntry "tail_overlap" [.bool false] == some (.returned (.int .u8 (.pos 17)),[])
+#guard checkEntry "after_unwind" [.bool true] == some (.faulted,[])
+#guard checkEntry "after_unwind" [.bool false] == some (.returned (.int .u8 (.pos 3)),[])
+
+#guard !(Rust.Translation.linkAssembly RustMir.unlinked_36 []).isOk
+#guard !(Rust.Translation.linkAssembly RustMir.unlinked_36
+  [⟨0, RustMir.asm_37_bb0, .Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩, 0⟩]).isOk
+#guard checkEntry "asm_add_one" [.int .u64 (.pos 8)] == some (.returned (.int .u64 (.pos 9)),[])
+#guard checkEntry "asm_label" [] == some (.returned (.int .u8 (.pos 5)),[])
+#guard checkEntry "asm_id" [] == some (.returned .unit,[])
+#guard checkEntry "asm_never" [] == some (.faulted,[])
+#guard checkEntry "pair_check" [.int .u64 (.pos 17)] == some (.returned (.int .u64 (.pos 34)),[])
+
+#guard checkEntry "unpack" [.int .u8 (.pos 42)] == some (.returned (.int .u8 (.pos 42)),[])
+
+#guard checkEntry "tls_record" [.int .u8 (.pos 0)] == some (.returned (.int .u8 (.pos 37)),[])
+#guard checkEntry "tls_record" [.int .u8 (.pos 3)] == some (.returned (.int .u8 (.pos 38)),[])
+
+#guard checkEntry "templated" [.int .u64 (.pos 35)] == some (.returned (.int .u64 (.pos 42)),[])

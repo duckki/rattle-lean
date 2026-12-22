@@ -1,6 +1,7 @@
 -- Local: Lean proofs for the Rust adaptation of Rattle (public imports).
 module
 
+public import Rust.Proofs.Embedding.Structural
 public import Rust.Proofs.WholeLocal
 public import Rust.Proofs.Places
 public import Rust.Proofs.Coverage

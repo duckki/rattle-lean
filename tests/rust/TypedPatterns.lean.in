@@ -12,3 +12,29 @@ def runPair (a b : Bool) :=
 #guard runPair false false == some (.returned .unit,[])
 #guard runPair false true == some (.aborted .user_abort,[])
 #guard runPair true false == some (.aborted .user_abort,[])
+
+#guard (mir.interpret "rearrange" 800 [byte 42]).toOption == some (.returned (byte 42),[])
+def flags (xs : List Bool) :=
+  Value.aggregate (.array_of (.scalar .bool) xs.length) 0 (to_values (xs.map Value.bool))
+def moveMiddle (a b : Bool) :=
+  (supplied.interpret "middle" 2500 [flags [a,true,false,true,b]]
+    [.scalar .bool, .witness_of 101 .no_args]).toOption
+-- Only the two unselected elements are dropped.
+#guard moveMiddle false false == some (.returned (flags [true,false,true]),[])
+#guard moveMiddle false true == some (.aborted .user_abort,[])
+#guard moveMiddle true false == some (.aborted .user_abort,[])
+
+-- The same linked body accepts different lengths, including an empty array.
+#guard (mir.interpret "take_last" 2000 [byte 42] [.a_const 0]).toOption == some (.returned (byte 0),[])
+#guard (mir.interpret "take_last" 2000 [byte 42] [.a_const 7]).toOption == some (.returned (byte 42),[])
+#guard (mir.interpret "specialize" 4000 [byte 42]).toOption == some (.returned (byte 42),[])
+def dropFlags (xs : List Bool) :=
+  (supplied.interpret "drop_array" 3000 [flags xs]
+    [.scalar .bool,.a_const xs.length,.witness_of 101 .no_args]).toOption
+#guard dropFlags [] == some (.returned .unit,[])
+#guard dropFlags [false,false] == some (.returned .unit,[])
+#guard dropFlags [false,true] == some (.aborted .user_abort,[])
+
+def observations : List (String × List Value) :=
+  ["specialize","measured"].flatMap fun name =>
+    [0,1,7,128,255].map fun x => (name,[byte x])

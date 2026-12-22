@@ -1,5 +1,9 @@
 -- Local: Compare concrete and generic receivers, including method-specific drops.
 open RustMir Rattle.Language
 def observations : List (String × List Value) :=
-  ["bill","discounted","observe","cleanup","wrapped","charged"].flatMap fun name =>
-    [0,7,125,126,128,255].map fun x => (name,[.int .u8 (.pos x)])
+  (["bill","discounted","observe","cleanup","wrapped","charged","dyn_wrapped","owned_drop","redeem_once","quoted","quoted_direct","blanket","specialized"].flatMap fun name =>
+    [0,7,125,126,128,255].map fun x => (name,[.int .u8 (.pos x)])) ++
+  ["dyn_bill","owned_bill","dyn_layout"].flatMap fun name =>
+  [false,true].flatMap fun double =>
+    [0,7,125,126,128,255].map fun x =>
+      (name,[.int .u8 (.pos x),.bool double])

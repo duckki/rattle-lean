@@ -2,7 +2,7 @@
 module
 
 public import Rust.Translation.Access
-public import Rust.Translation.Context
+public import Rust.Translation.Emit.Context
 
 @[expose] public section
 namespace Rust.Borrow.Places
@@ -29,8 +29,8 @@ def sourceBlock (src : Rust.MIR.Function) (bb : Nat) : Option (Nat × Option Boo
 
 def outcomes (src : Rust.MIR.Function) (b : BasicBlock) (next : Nat) (u : UnwindAction)
     : Option (List Nat) := do
-  let _ ← (Translate.edge src.body next b.cleanup).toOption
-  let _ ← (Translate.checkUnwind src.body b.cleanup u).toOption
+  let _ ← (Translation.edge src.body next b.cleanup).toOption
+  let _ ← (Translation.checkUnwind src.body b.cleanup u).toOption
   match u with
   | .Cleanup handler => return [next,handler]
   | _ => return [next]
@@ -38,7 +38,7 @@ def outcomes (src : Rust.MIR.Function) (b : BasicBlock) (next : Nat) (u : Unwind
 -- The loan tree uses source capture numbers, followed by the state
 -- word. Saved children are reached through their variant projections.
 def statePlace (src : Rust.MIR.Function) (p : Place) : Option Place := do
-  let (t,_) ← (((Translate.placeTy p).run ⟨src,#[]⟩).run ()).toOption
+  let (t,_) ← (((Translation.placeTy p).run ⟨src,#[]⟩).run ()).toOption
   let .aggregate (.frame _ n _) (state :: _) ← src.types[t]? | none
   return ⟨p.localId,p.projection.push (.Field n state)⟩
 
@@ -50,8 +50,8 @@ def savedChild (src : Rust.MIR.Function) (p : Place) : Bool :=
     let some (.ref .Mut f) := src.body.locals[p.localId]?.bind (src.types[·]?)
     | return false
     let some (.aggregate (.frame _ n saved) ts) := src.types[f]? | return false
-    if tag < 3 || tag ≥ 3 + saved then return false
-    let some (.aggregate .option [e]) := ts[n + 1 + (tag - 3)]?.bind (src.types[·]?)
+    let some slot := Rust.MIR.savedSlot saved tag 0 | return false
+    let some (.aggregate .option [e]) := ts[n + 1 + slot]?.bind (src.types[·]?)
     | return false
     return e == t
 
@@ -91,13 +91,13 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
         pure ([],[])
     | .Unreachable => pure ([],[])
     | .FalseEdge next imaginary => do
-        let _ ← (Translate.edge src.body next b.cleanup).toOption
-        let _ ← (Translate.edge src.body imaginary b.cleanup).toOption
+        let _ ← (Translation.edge src.body next b.cleanup).toOption
+        let _ ← (Translation.edge src.body imaginary b.cleanup).toOption
         pure ([],[next,imaginary])
     | .FalseUnwind next unwind => do
         pure ([],← outcomes src b next unwind)
     | .Goto next _ => do
-        let _ ← (Translate.edge src.body next b.cleanup).toOption
+        let _ ← (Translation.edge src.body next b.cleanup).toOption
         pure ([], [next])
     | .Assert test _ _ next unwind => do
         pure (← readOperand visit test,← outcomes src b next unwind)
@@ -108,7 +108,7 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
         let reads ← readOperand visit test
         let cases := arms.cases.toList.map fun (.Case _ next) => next
         for target in cases ++ [arms.otherwise] do
-          let _ ← (Translate.edge src.body target b.cleanup).toOption
+          let _ ← (Translation.edge src.body target b.cleanup).toOption
         pure (reads, cases ++ [arms.otherwise])
     | .Call (.Constant ⟨_,_,.Val .ZeroSized ty⟩) args dest target unwind _ _ => do
         match ← src.types[ty]? with
@@ -131,11 +131,10 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
         | .fnDef .strBytes
         | .fnDef (.numeric ..)
         | .fnDef (.boxNew _)
-        | .fnDef (.boxDrop _)
         | .fnDef (.intFrom ..) => guard withContracts
         | .fnDef (.panic _) => guard (args.isEmpty && target.isNone)
         | _ => none
-        let _ ← (Translate.checkUnwind src.body b.cleanup unwind).toOption
+        let _ ← (Translation.checkUnwind src.body b.cleanup unwind).toOption
         guard (target.isNone || withContracts || scalarPlace src dest)
         let reads ←
           args.toList.mapM
@@ -226,7 +225,7 @@ def walk {α : Type} (block : BasicBlockId → Option (List α × List BasicBloc
 def pathsFrom (src : Rust.MIR.Function) (slot : LocalId) (dispatch : Bool) :=
   walk (blockUses src slot dispatch)
 
-/-- Invert Translate.reg for source slots. The caller supplies the
+/-- Invert Translation.reg for source slots. The caller supplies the
     dispatch register. Other temporaries need separate evidence. -/
 def localBlock (src : Rust.MIR.Function) (pc : Option Rattle.Language.Local)
     (i : Rattle.Language.Local) (bb : BasicBlockId)

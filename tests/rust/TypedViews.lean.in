@@ -1,0 +1,5 @@
+-- Local: Execute the shared and mutable slice cases against native Rust.
+open RustMir Rattle.Language
+def observations : List (String × List Value) :=
+  ["split","lookup","sections","optional","checked_ranges","copy_length","borrowed","drop_fallback","empty"].flatMap fun name =>
+    [0,1,2,3,4,5,6,7,127,254,255].map fun x => (name,[.int .u8 (.pos x)])

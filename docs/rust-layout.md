@@ -10,7 +10,7 @@ about those definitions, and the proofs of those claims.
 | Directory | Responsibility | Example |
 |---|---|---|
 | [Logic](../Rust/Logic) | General specifications and the Rattle side of the comparison. | [Access descriptions](../Rust/Logic/Access.lean), [`LoanSafe` and `NoFault`](../Rust/Logic/Safety.lean) |
-| [Translation](../Rust/Translation) | Trusted interface to external Rust MIR. Resolve compiler metadata, lower bodies, and extract source access information for proofs. | [Typed bodies](../Rust/Translation/TypedBody.lean), [linking](../Rust/Translation/Translate.lean), [access extraction](../Rust/Translation/Access.lean), [reference transfers](../Rust/Translation/Routes.lean) and [control-flow paths](../Rust/Translation/Paths.lean) |
+| [Translation](../Rust/Translation) | Trusted interface to external Rust MIR. Resolve compiler metadata, lower bodies, and extract source access information for proofs. | [Typed bodies](../Rust/Translation/Emit/TypedBody.lean), [linking](../Rust/Translation/Link.lean), [access extraction](../Rust/Translation/Access.lean), [reference transfers](../Rust/Translation/Routes.lean) and [control-flow paths](../Rust/Translation/Paths.lean) |
 | [BorrowSafety](../Rust/BorrowSafety) | Specify Rust-style borrow safety for Rattle MIR using the source information that lowering erases. | [Whole locals](../Rust/BorrowSafety/WholeLocal.lean), [projected places](../Rust/BorrowSafety/Places.lean), [region bounds](../Rust/BorrowSafety/Regions.lean), [function-wide borrow safety](../Rust/BorrowSafety/Function.lean) and [block invariants](../Rust/BorrowSafety/Blocks.lean) |
 | [Correctness](../Rust/Correctness) | State relationships between specifications as named propositions. This directory contains no proofs. | [Place equivalence](../Rust/Correctness/Places.lean), [crate coverage](../Rust/Correctness/RustCoverage.lean) and [local transfers](../Rust/Correctness/Transfers.lean) |
 | [Proofs](../Rust/Proofs) | Prove those propositions and keep supporting lemmas with the proofs that use them. | [Projections and reborrows](../Rust/Proofs/Places.lean), [value traces](../Rust/Proofs/Values.lean) and [deriving Checker.Safe](../Rust/Proofs/Transfers.lean) |
@@ -29,7 +29,7 @@ point provides the translator and Rattle execution independently of this work.
   comparison uses the loan predicates without changing the machine.
 - **Translation** consumes typed Rust MIR. The [Python reader](../tools/rust_mir.py)
   remains in `tools/`. It supplies Lean data from rustc's printed output.
-  The [typed-body adapter](../Rust/Translation/TypedBody.lean) builds
+  The [typed-body adapter](../Rust/Translation/Emit/TypedBody.lean) builds
   Rattle typed functions. The reusable [lowering port](../Rattle/Compiler/Body)
   lives with Rattle and has no Rust dependency. Both stages run in Lean
   and require [manual audit](rust.md#manual-audit). Execution never calls
@@ -45,6 +45,33 @@ point provides the translator and Rattle execution independently of this work.
 - **Tools** consumes translation results. The [reference comparison](rust.md#running-the-checks)
   uses `Rust.Tools.AnTT` to print Rattle typed bodies for upstream AnTT.
   Translation, execution and safety proofs have no dependency on Tools.
+
+The [structural embedding](rust-embedding.md) treats library calls as
+parameters. Its [statements](../Rust/Correctness/Embedding.lean) and
+[proofs](../Rust/Proofs/Embedding) cover the shape of the generated code
+and successful typed-body lowering.
+
+### Typed body emission
+
+Start at [`Rust.TypedBody.ofCrate`](../Rust/Translation/Emit/TypedBody.lean).
+It assembles typed functions and generated helpers. To audit one MIR operation,
+follow the corresponding module in [Emit](../Rust/Translation/Emit). The Lean
+emitter and the [AnTT printer](../Rust/Tools/AnTT.lean) share the same typed
+bodies.
+
+| What to inspect | Where to look |
+|---|---|
+| Type representations, language item IDs and generic drop witnesses | [Types](../Rust/Translation/Emit/Types.lean) and [Signatures](../Rust/Translation/Emit/Signatures.lean) |
+| Local addresses, projections, operands and promoted constants | [Places](../Rust/Translation/Emit/Places.lean) |
+| Assignment rvalues, casts and pointer arithmetic | [Assignments](../Rust/Translation/Emit/Assignments.lean) and [Pointers](../Rust/Translation/Emit/Pointers.lean) |
+| Argument evaluation, call targets and supported library methods | [Calls](../Rust/Translation/Emit/Calls.lean) and [Methods](../Rust/Translation/Emit/Methods.lean) |
+| Page storage, boxes, memory intrinsics and destruction | [Memory](../Rust/Translation/Emit/Memory.lean) and [Drops](../Rust/Translation/Emit/Drops.lean) |
+| Statements, scoped dispatch, branch targets and unwinding | [Blocks](../Rust/Translation/Emit/Blocks.lean) and [Terminators](../Rust/Translation/Emit/Terminators.lean) |
+
+For a call that reports a panic and has a normal successor, follow
+`terminator` through `call`, `prepare` and `preparedCall`. Check the
+success and panic paths in `dispatchCall`.
+[Lowering and linking](../Rust/Translation/Link.lean) consume the result.
 
 ## What the comparison means
 

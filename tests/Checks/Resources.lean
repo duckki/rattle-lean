@@ -15,7 +15,7 @@ private def D : Declarations :=
   ⟨
     x86_64,
     ⟨8⟩,
-    fun i => if i = 2 then some (Rust.tuple 2) else none,
+    fun i => if i = 2 then some (Rust.Translation.tupleDef 2) else none,
     fun _ => none,
     0,
     fun _ => none

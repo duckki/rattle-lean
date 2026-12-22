@@ -356,7 +356,7 @@ open Rattle.Language Rust.Transfers
 -- Recover both input types from the ordinary tuple layout. The pointer
 -- field is moved before the boolean, as in the swap trace above.
 private def D : Declarations :=
-  ⟨x86_64, ⟨8⟩, fun _ => some (Rust.tuple 2), fun _ => none, 0, fun _ => none⟩
+  ⟨x86_64, ⟨8⟩, fun _ => some (Rust.Translation.tupleDef 2), fun _ => none, 0, fun _ => none⟩
 
 private def pair : Concrete := .instance_of 0 (to_args [.scalar .bool, .scalar .non_null])
 private def shape := (shape_of D pair).getD (array_shape unit_layout 0)

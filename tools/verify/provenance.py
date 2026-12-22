@@ -17,13 +17,18 @@ EXTERNAL = {
     "lake-manifest.json": "Lake dependency resolution for lakefile.toml",
     "lean-toolchain": "Lean version pin for this project",
     "tests/rust/rust-toolchain": "rustc pin for tools/check_rust_mir.py",
+    "tests/rust/patterns.json": "Type and usize parameter order for tests/rust/patterns.rs",
     "tests/rust/core.json": "Generic signature metadata for tests/rust/core.rs",
+    "tests/rust/scopes.json": "Runtime settings, assembly bindings and type declarations for tests/rust/scopes.mir",
+    "tests/rust/collections.json": "Generic drop and charge counter declarations for tests/rust/collections.rs",
+    "tests/rust/vector.json": "Borrowed Vec<u8> fields used by optimized tests/rust/vector.rs",
     "tests/rust/tree.json": "Recursive enum declaration for tests/rust/tree.rs",
+    "tests/rust/iterators.json": "Associated types, methods and bounds for tests/rust/iterators.rs",
     "tests/rust/dispatch.json": "Method order, bounds and nominal types for tests/rust/dispatch.rs",
     "tests/rust/client.json": "Generic signatures and library bindings for tests/rust/client.rs",
     "tests/rust/owned.json": "Recursive types and destructor metadata for tests/rust/owned.rs",
     "tests/rust/suspend.json": "Future and destructor metadata for tests/rust/suspend.rs",
-    "tests/rust/records.json": "Field and variant declarations for tests/rust/records.rs",
+    "tests/rust/records.json": "Fields, variants and tag types for tests/rust/records.rs",
     "tools/verify/reviewed.tsv": "Lean review digests for tools/verify/audit.py",
     "tools/verify/translations.tsv": "Reviewed equation pairs for tools/verify/bodies.py",
     **{f"tests/fixtures/{name}": "Synthetic MIR fixture described in docs/rattle.md"
@@ -65,6 +70,7 @@ def headers(path):
 def audit():
     paths = [*ROOT.glob("*.lean"), ROOT / "Makefile", ROOT / "lakefile.toml",
              ROOT / ".gitignore", ROOT / "README.md", ROOT / "vendor/lean-miri/README.md"]
+    paths.extend((ROOT / "tests/rust").glob("*.mir"))
     for directory in ("Rattle", "Rust", "tests", "tools", "docs"):
         paths.extend(p for p in (ROOT / directory).rglob("*")
                      if p.name.endswith((".lean", ".lean.in", ".rs", ".rt", ".py", ".antt", ".md")))

@@ -1,0 +1,935 @@
+// Local: Rust 1.100.1 runtime MIR for storage, tail calls and thread-local accesses.
+// Hand-authored cases for storage markers and scalar initializers.
+fn use_slot(_1: bool) -> bool {
+    let mut _0: bool;
+    let mut _2: bool;
+    bb0: {
+        StorageLive(_2);
+        PlaceMention(_2);
+        _2 = copy _1;
+        goto -> bb1;
+    }
+    bb1: {
+        FakeRead(ForLet(None), _2);
+        _0 = move _2;
+        StorageDead(_2);
+        return;
+    }
+}
+fn relay(_1: bool) -> bool {
+    let mut _0: bool;
+    bb0: {
+        tailcall use_slot(move _1);
+    }
+}
+static FLAG: bool = {
+    let mut _0: bool;
+    bb0: {
+        _0 = const false;
+        return;
+    }
+}
+fn read_flag() -> bool {
+    let mut _0: bool;
+    let mut _1: &bool;
+    bb0: {
+        _1 = &/*tls*/ FLAG;
+        _0 = copy (*_1);
+        return;
+    }
+}
+static mut CELL: u32 = {
+    let mut _0: u32;
+    bb0: {
+        _0 = const 37_u32;
+        return;
+    }
+}
+fn read_cell() -> u32 {
+    let mut _0: u32;
+    let mut _1: *mut u32;
+    bb0: {
+        _1 = &/*tls*/ mut CELL;
+        _0 = copy (*_1);
+        return;
+    }
+}
+fn roundtrip(_1: u32) -> u32 {
+    let mut _0: u32;
+    let mut _2: *mut u32;
+    bb0: {
+        _2 = &/*tls*/ mut CELL;
+        (*_2) = copy _1;
+        _0 = read_cell() -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+
+// Local: rustc 1.100.1 output for the experimental reborrow feature.
+fn as_shared(_1: Exclusive<'_>) -> Shared<'_> {
+    debug x => _1;
+    let mut _0: Shared<'_>;
+
+    bb0: {
+        _0 = Shared<'{erased}>(coerce shared _1);
+        return;
+    }
+}
+
+fn as_exclusive(_1: Exclusive<'_>) -> Exclusive<'_> {
+    debug x => _1;
+    let mut _0: Exclusive<'_>;
+    let mut _2: Exclusive<'_>;
+
+    bb0: {
+        _2 = Exclusive<'{erased}>(reborrow _1);
+        _0 = Exclusive<'{erased}>(reborrow _2);
+        return;
+    }
+}
+
+fn read_wrapped(_1: u8) -> u8 {
+    debug v => _1;
+    let mut _0: u8;
+    let mut _2: u8;
+    let mut _4: &mut u8;
+    let mut _6: Exclusive<'_>;
+    let mut _7: Shared<'_>;
+    let mut _8: Exclusive<'_>;
+    let mut _9: &u8;
+    scope 1 {
+        debug val => _2;
+        let _3: Exclusive<'_>;
+        scope 2 {
+            debug x => _3;
+            let _5: Exclusive<'_>;
+            scope 3 {
+                debug y => _5;
+            }
+        }
+    }
+
+    bb0: {
+        _2 = copy _1;
+        _4 = &mut _2;
+        _3 = Exclusive::<'_> { inner: copy _4 };
+        _6 = Exclusive<'{erased}>(reborrow _3);
+        _5 = as_exclusive(move _6) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = Exclusive<'{erased}>(reborrow _5);
+        _7 = as_shared(move _8) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _9 = no_retag copy (_7.0: &u8);
+        _0 = copy (*_9);
+        return;
+    }
+}
+
+fn build_payload(_1: u8, _2: bool) -> u8 {
+    let mut _0: u8;
+    let mut _3: Choice;
+    bb0: {
+        ((_3 as Pair).1: bool) = copy _2;
+        ((_3 as Pair).0: u8) = copy _1;
+        discriminant(_3) = 1;
+        _0 = copy ((_3 as Pair).0: u8);
+        return;
+    }
+}
+
+fn compare_signed(_1: i8, _2: i8) -> i8 {
+    let mut _0: i8;
+    let mut _3: std::cmp::Ordering;
+    bb0: {
+        _3 = Cmp(copy _1, copy _2);
+        _0 = discriminant(_3);
+        return;
+    }
+}
+fn offset_back(_1: u16) -> u16 {
+    let mut _0: u16;
+    let mut _2: [u16; 3];
+    let mut _3: *const u16;
+    let mut _4: *const u16;
+    let mut _5: *const [u16];
+    let mut _6: usize;
+    bb0: {
+        _2 = [const 0_u16, copy _1, const 31_u16];
+        _3 = &raw const _2[2 of 3];
+        _4 = Offset(copy _3, const -1_isize);
+        _5 = *const [u16] from (copy _4, const 2_usize);
+        _6 = const 0_usize;
+        _0 = copy (*_5)[_6];
+        return;
+    }
+}
+
+fn paired(_1: u8, _2: u8) -> u8 {
+    let mut _0: u8;
+    let mut _3: &mut u8;
+    let mut _4: &mut u8;
+    let mut _5: PairMut;
+    let mut _6: PairMut;
+    let mut _7: PairRef;
+    let mut _8: &u8;
+    let mut _9: &u8;
+    bb0: {
+        _3 = &mut _1;
+        _4 = &mut _2;
+        _5 = PairMut { x: copy _3, y: copy _4 };
+        _6 = PairMut(reborrow _5);
+        _7 = PairRef(coerce shared _6);
+        _8 = copy (_7.0: &u8);
+        _9 = copy (_7.1: &u8);
+        _0 = Sub(copy (*_8), copy (*_9));
+        return;
+    }
+}
+
+fn check_settings() -> bool {
+    let mut _0: bool;
+    let mut _1: bool;
+    let mut _2: bool;
+    bb0: {
+        _1 = Not(ContractChecks);
+        _2 = BitAnd(copy _1, UbChecks);
+        _0 = BitAnd(copy _2, OverflowChecks);
+        return;
+    }
+}
+
+const Tagged::Pair::{constant#0}: i16 = const -513_i16;
+
+fn tag_first(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: Tagged;
+    let mut _3: i16;
+    bb0: {
+        discriminant(_2) = 1;
+        _3 = discriminant(_2);
+        switchInt(copy _3) -> [65023: bb1, otherwise: bb2];
+    }
+    bb1: {
+        ((_2 as Pair).0: u8) = copy _1;
+        ((_2 as Pair).1: bool) = const true;
+        discriminant(_2) = 1;
+        _0 = copy ((_2 as Pair).0: u8);
+        return;
+    }
+    bb2: {
+        unreachable;
+    }
+}
+
+fn take_last(_1: u8, _2: (u8, u8)) -> u8 {
+    let mut _0: u8;
+    bb0: {
+        _0 = BitXor(copy _1, copy (_2.1: u8));
+        return;
+    }
+}
+
+fn pass_pair(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: (u8, u8);
+    bb0: {
+        _2 = (const 7_u8, copy _1);
+        _0 = take_last(const 1_u8, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+
+fn crossing(_1: bool) -> bool {
+    let mut _0: bool;
+    let mut _2: bool;
+    let mut _3: bool;
+    let mut _4: *const bool;
+    bb0: {
+        StorageLive(_2);
+        _2 = copy _1;
+        _4 = &raw const _2;
+        StorageLive(_3);
+        _3 = copy (*_4);
+        goto -> bb1;
+    }
+    bb1: {
+        StorageDead(_2);
+        _0 = copy _3;
+        StorageDead(_3);
+        return;
+    }
+}
+
+fn restart(_1: bool) -> bool {
+    let mut _0: bool;
+    let mut _2: bool;
+    let mut _3: *const bool;
+    bb0: {
+        StorageDead(_2);
+        StorageLive(_2);
+        _2 = copy _1;
+        _3 = &raw const _2;
+        StorageLive(_2);
+        _2 = copy _1;
+        _0 = copy (*_3);
+        StorageDead(_2);
+        StorageDead(_2);
+        return;
+    }
+}
+
+fn default_tag(_1: u32) -> u32 {
+    let mut _0: u32;
+    let mut _2: Wide;
+    let mut _3: isize;
+    bb0: {
+        discriminant(_2) = 1;
+        _3 = discriminant(_2);
+        switchInt(copy _3) -> [1: bb1, otherwise: bb2];
+    }
+    bb1: {
+        ((_2 as Full).0: u32) = copy _1;
+        _0 = copy ((_2 as Full).0: u32);
+        return;
+    }
+    bb2: {
+        unreachable;
+    }
+}
+
+fn niche_tag(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: Choice;
+    let mut _3: isize;
+    bb0: {
+        ((_2 as Pair).0: u8) = copy _1;
+        discriminant(_2) = 0;
+        _3 = discriminant(_2);
+        switchInt(copy _3) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        discriminant(_2) = 1;
+        ((_2 as Pair).1: bool) = const true;
+        _3 = discriminant(_2);
+        switchInt(copy _3) -> [1: bb3, otherwise: bb2];
+    }
+    bb2: {
+        unreachable;
+    }
+    bb3: {
+        _0 = copy ((_2 as Pair).0: u8);
+        return;
+    }
+}
+
+fn revisit(_1: bool) -> bool {
+    let mut _0: bool;
+    let mut _2: bool;
+    let mut _3: *const bool;
+    let mut _4: bool;
+    bb0: {
+        _4 = copy _1;
+        goto -> bb1;
+    }
+    bb1: {
+        switchInt(copy _4) -> [0: bb3, otherwise: bb2];
+    }
+    bb2: {
+        StorageLive(_2);
+        _2 = copy _1;
+        _3 = &raw const _2;
+        _4 = const false;
+        goto -> bb1;
+    }
+    bb3: {
+        StorageDead(_2);
+        _0 = copy _1;
+        return;
+    }
+}
+
+fn joined_order(_1: bool) -> bool {
+    let mut _0: bool;
+    let mut _2: bool;
+    let mut _3: bool;
+    let mut _4: *const bool;
+    let mut _5: *const bool;
+    bb0: {
+        switchInt(copy _1) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        StorageLive(_2);
+        StorageLive(_3);
+        goto -> bb3;
+    }
+    bb2: {
+        StorageLive(_3);
+        StorageLive(_2);
+        goto -> bb3;
+    }
+    bb3: {
+        _2 = copy _1;
+        _3 = const true;
+        _4 = &raw const _2;
+        _5 = &raw const _3;
+        _0 = BitAnd(copy (*_4), copy (*_5));
+        return;
+    }
+}
+
+static mut BYTES: [u8; 2] = {
+    let mut _0: [u8; 2];
+    bb0: {
+        _0 = [const 9_u8, const 17_u8];
+        return;
+    }
+}
+static REPEAT: [u16; 3] = {
+    let mut _0: [u16; 3];
+    bb0: {
+        _0 = [const 513_u16; 3];
+        return;
+    }
+}
+
+fn tls_list() -> u8 {
+    let mut _0: u8;
+    let mut _1: *mut [u8; 2];
+    bb0: {
+        _1 = &/*tls*/ mut BYTES;
+        _0 = copy (*_1)[1 of 2];
+        return;
+    }
+}
+fn tls_write(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: *mut [u8; 2];
+    bb0: {
+        _2 = &/*tls*/ mut BYTES;
+        (*_2)[1 of 2] = copy _1;
+        _0 = tls_list() -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn tls_repeat() -> u16 {
+    let mut _0: u16;
+    let mut _1: &[u16; 3];
+    bb0: {
+        _1 = &/*tls*/ REPEAT;
+        _0 = copy (*_1)[2 of 3];
+        return;
+    }
+}
+
+fn slice_path(_1: u16) -> u16 {
+    let mut _0: u16;
+    let mut _2: [u16; 4];
+    let mut _3: *const u16;
+    let mut _4: *const [u16];
+    let mut _5: *const [u16];
+    let mut _6: usize;
+    bb0: {
+        _2 = [const 0_u16, const 1_u16, copy _1, const 3_u16];
+        _3 = &raw const _2[0 of 4];
+        _4 = *const [u16] from (copy _3, const 4_usize);
+        PlaceMention((*_4)[4:]);
+        _5 = &raw const (*_4)[1:-1];
+        _6 = PtrMetadata(copy _5);
+        switchInt(copy _6) -> [2: bb1, otherwise: bb2];
+    }
+    bb1: {
+        _0 = copy (*_5)[1:][0 of 1];
+        return;
+    }
+    bb2: {
+        unreachable;
+    }
+}
+
+fn short_range(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: *const u8;
+    let mut _3: *const [u8];
+    let mut _4: *const [u8];
+    bb0: {
+        _2 = &raw const _1;
+        _3 = *const [u8] from (copy _2, const 1_usize);
+        _4 = &raw const (*_3)[1:-1];
+        _0 = copy _1;
+        return;
+    }
+}
+
+// Local: rustc 1.100.1 MIR from an experimental unsafe_binders probe.
+fn bind(_1: &u8) -> u8 {
+    debug x => _1;
+    let mut _0: u8;
+    let _2: unsafe<'a> &'a u8;
+    let mut _3: &u8;
+    scope 1 {
+        debug b => _2;
+        scope 2 {
+            debug z => _3;
+        }
+    }
+
+    bb0: {
+        _2 = wrap_binder!(copy _1; unsafe<'a> &'a u8);
+        _3 = no_retag copy unwrap_binder!(_2; &u8);
+        _0 = copy (*_3);
+        return;
+    }
+}
+
+fn binder_read(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: &u8;
+    bb0: {
+        _2 = &_1;
+        _0 = bind(move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+
+// Local: set a tag before the generic field is readable. The caller
+// must agree on the representation even when T offers a pointer niche.
+fn tag_before_fields(_1: T) -> Envelope<T> {
+    let mut _0: Envelope<T>;
+    let mut _2: isize;
+    bb0: {
+        ((_0 as Item).0: u8) = const 11_u8;
+        discriminant(_0) = 1;
+        _2 = discriminant(_0);
+        switchInt(copy _2) -> [1: bb1, otherwise: bb2];
+    }
+    bb1: {
+        ((_0 as Item).1: T) = move _1;
+        return;
+    }
+    bb2: {
+        unreachable;
+    }
+}
+
+fn generic_tag(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: &u8;
+    let mut _3: Envelope<&u8>;
+    let mut _4: isize;
+    let mut _5: &u8;
+    bb0: {
+        _2 = &_1;
+        _3 = tag_before_fields::<&u8>(move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        _4 = discriminant(_3);
+        switchInt(copy _4) -> [1: bb2, otherwise: bb3];
+    }
+    bb2: {
+        _5 = copy ((_3 as Item).1: &u8);
+        _0 = BitXor(copy (*_5), copy ((_3 as Item).0: u8));
+        return;
+    }
+    bb3: {
+        unreachable;
+    }
+}
+
+// Local: two addressable locals, with the older one released first.
+// Include a restart, an uninitialized read, and a normal frame exit.
+fn overlap(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: u8;
+    let mut _3: u8;
+    let mut _4: *const u8;
+    let mut _5: *const u8;
+    bb0: {
+        StorageLive(_2);
+        _2 = copy _1;
+        _4 = &raw const _2;
+        StorageLive(_3);
+        _5 = &raw const _3;
+        _3 = copy (*_4);
+        switchInt(copy _1) -> [0: bb1, 1: bb2, 2: bb3, otherwise: bb4];
+    }
+    bb1: {
+        StorageDead(_2);
+        StorageDead(_2);
+        _0 = copy (*_5);
+        StorageDead(_3);
+        return;
+    }
+    bb2: {
+        StorageLive(_2);
+        _2 = const 12_u8;
+        _0 = copy (*_4);
+        return;
+    }
+    bb3: {
+        StorageLive(_2);
+        _0 = copy _2;
+        return;
+    }
+    bb4: {
+        _0 = copy (*_4);
+        return;
+    }
+}
+
+fn read_raw(_1: *const u8) -> u8 {
+    let mut _0: u8;
+    bb0: {
+        _0 = copy (*_1);
+        return;
+    }
+}
+
+fn tail_overlap(_1: bool) -> u8 {
+    let mut _0: u8;
+    let mut _2: u8;
+    let mut _3: u8;
+    let mut _4: *const u8;
+    let mut _5: *const u8;
+    bb0: {
+        StorageLive(_2);
+        _2 = const 41_u8;
+        _4 = &raw const _2;
+        StorageLive(_3);
+        _5 = &raw const _3;
+        switchInt(copy _1) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        StorageDead(_2);
+        _0 = const 17_u8;
+        return;
+    }
+    bb2: {
+        tailcall read_raw(copy _4);
+    }
+}
+
+// A propagated panic must invalidate a pointer saved by the caller.
+// The cleanup itself still has access to the live slot.
+fn unwind_overlap(_1: &mut *const u8, _2: bool) -> () {
+    let mut _0: ();
+    let mut _3: u8;
+    let mut _4: u8;
+    let mut _5: *const u8;
+    let mut _6: !;
+    bb0: {
+        StorageLive(_3);
+        _3 = const 91_u8;
+        (*_1) = &raw const _3;
+        StorageLive(_4);
+        _5 = &raw const _4;
+        switchInt(copy _2) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        StorageDead(_3);
+        return;
+    }
+    bb2: {
+        _6 = core::panicking::panic(const "unwind") -> bb3;
+    }
+    bb3 (cleanup): {
+        _4 = copy _3;
+        resume;
+    }
+}
+
+fn after_unwind(_1: bool) -> u8 {
+    let mut _0: u8;
+    let mut _2: *const u8;
+    let mut _3: &mut *const u8;
+    let mut _4: ();
+    bb0: {
+        _3 = &mut _2;
+        _4 = unwind_overlap(move _3, copy _1) -> [return: bb1, unwind: bb2];
+    }
+    bb1: {
+        _0 = const 3_u8;
+        return;
+    }
+    bb2 (cleanup): {
+        _0 = copy (*_2);
+        resume;
+    }
+}
+
+// AArch64 assembly sites printed by rustc 1.100.1, renamed here.
+// Local models state the register results for the selected instructions.
+fn asm_add_one(_1: u64) -> u64 {
+    debug n => _1;
+    let mut _0: u64;
+    let _2: u64;
+    scope 1 {
+        debug r => _2;
+    }
+
+    bb0: {
+        asm!("add {0}, {1}, #1", out(reg) _2, in(reg) copy _1, options(PURE | NOMEM | NOSTACK)) -> [return: bb1, unwind unreachable];
+    }
+
+    bb1: {
+        _0 = copy _2;
+        return;
+    }
+}
+
+fn asm_pair(_1: u64) -> (u64, u64) {
+    debug x => _1;
+    let mut _0: (u64, u64);
+    let _2: u64;
+    let mut _3: u64;
+    let mut _4: u64;
+    scope 1 {
+        debug y => _2;
+    }
+
+    bb0: {
+        asm!("mov {1}, {0}", inlateout(reg) copy _1 => _1, out(reg) _2, options()) -> [return: bb1, unwind unreachable];
+    }
+
+    bb1: {
+        _3 = copy _1;
+        _4 = copy _2;
+        _0 = (move _3, move _4);
+        return;
+    }
+}
+
+fn asm_label() -> u8 {
+    let mut _0: u8;
+
+    bb0: {
+        asm!("b {0}", label 1, options()) -> [return: bb1, label: bb2, unwind unreachable];
+    }
+
+    bb1: {
+        _0 = const 4_u8;
+        goto -> bb3;
+    }
+
+    bb2: {
+        _0 = const 5_u8;
+        goto -> bb3;
+    }
+
+    bb3: {
+        return;
+    }
+}
+
+fn asm_id() -> () {
+    let mut _0: ();
+
+    bb0: {
+        asm!("nop", out("x0") _, options()) -> [return: bb1, unwind unreachable];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn asm_never() -> ! {
+    let mut _0: !;
+
+    bb0: {
+        asm!("brk #1", options(NORETURN)) -> unwind unreachable;
+    }
+}
+
+fn model_add(_1: u64) -> u64 {
+    let mut _0: u64;
+    bb0: {
+        _0 = Add(copy _1, const 1_u64);
+        return;
+    }
+}
+
+fn model_pair(_1: u64) -> (u64, u64) {
+    let mut _0: (u64, u64);
+    bb0: {
+        _0 = (copy _1, copy _1);
+        return;
+    }
+}
+
+fn model_branch() -> usize {
+    let mut _0: usize;
+    bb0: {
+        _0 = const 1_usize;
+        return;
+    }
+}
+
+fn model_nop() -> () {
+    let mut _0: ();
+    bb0: {
+        return;
+    }
+}
+
+fn model_stop() -> ! {
+    let mut _0: !;
+    bb0: {
+        unreachable;
+    }
+}
+
+fn pair_check(_1: u64) -> u64 {
+    let mut _0: u64;
+    let mut _2: (u64, u64);
+    bb0: {
+        _2 = asm_pair(copy _1) -> [return: bb1, unwind unreachable];
+    }
+    bb1: {
+        _0 = Add(copy (_2.0: u64), copy (_2.1: u64));
+        return;
+    }
+}
+
+// Local rustc 1.100.1 ptr_metadata probe, with the impl path shortened.
+fn <impl at dyn_probe.rs:4:1: 4:20>::read(_1: &Score) -> u8 {
+    debug self => _1;
+    let mut _0: u8;
+
+    bb0: {
+        _0 = copy ((*_1).0: u8);
+        return;
+    }
+}
+
+fn unpack(_1: u8) -> u8 {
+    debug x => _1;
+    let mut _0: u8;
+    let _2: Score;
+    let mut _3: *const dyn Read;
+    let mut _4: *const Score;
+    let mut _7: *const ();
+    let mut _8: &dyn Read;
+    scope 1 {
+        debug a => _2;
+        scope 2 {
+            debug p => _3;
+            let _5: std::ptr::DynMetadata<dyn Read>;
+            scope 3 {
+                debug meta => _5;
+                let _6: *const dyn Read;
+                scope 4 {
+                    debug q => _6;
+                }
+                scope 6 (inlined std::ptr::const_ptr::<impl *const dyn Read>::cast::<()>) {
+                }
+                scope 7 (inlined std::ptr::from_raw_parts::<dyn Read, ()>) {
+                }
+            }
+            scope 5 (inlined std::ptr::metadata::<dyn Read>) {
+            }
+        }
+    }
+
+    bb0: {
+        _2 = Score { x: copy _1 };
+        _4 = &raw const _2;
+        _3 = copy _4 as *const dyn Read (PointerCoercion(Unsize, AsCast));
+        _5 = PtrMetadata(copy _3);
+        _7 = copy _3 as *const () (PtrToPtr);
+        _6 = *const dyn Read from (copy _7, copy _5);
+        _8 = &(*_6);
+        _0 = <dyn Read as Read>::read(move _8) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+// Local: first access constructs a tagged thread-local record. Later
+// accesses must retain mutations even if a field has been set to zero.
+static mut ENTRY: (u8, Choice) = {
+    let mut _0: (u8, Choice);
+    let mut _1: Choice;
+    bb0: {
+        _1 = Choice::Pair(const 37_u8, const true);
+        _0 = (const 19_u8, move _1);
+        return;
+    }
+}
+fn tls_record(_1: u8) -> u8 {
+    let mut _0: u8;
+    let mut _2: *mut (u8, Choice);
+    let mut _3: *mut (u8, Choice);
+    let mut _4: u8;
+    bb0: {
+        _2 = &/*tls*/ mut ENTRY;
+        ((*_2).0: u8) = copy _1;
+        _3 = &/*tls*/ mut ENTRY;
+        _4 = copy ((((*_3).1: Choice) as Pair).0: u8);
+        _0 = BitXor(copy _4, copy ((*_3).0: u8));
+        return;
+    }
+}
+
+// Local: rustc 1.100.1 AArch64 multi-line template and scalar constant.
+static ITEM: u8 = {
+    let mut _0: u8;
+
+    bb0: {
+        _0 = const 8_u8;
+        return;
+    }
+}
+
+fn identity() -> () {
+    let mut _0: ();
+
+    bb0: {
+        return;
+    }
+}
+
+fn templated(_1: u64) -> u64 {
+    debug x => _1;
+    let mut _0: u64;
+
+    bb0: {
+        asm!("add {0}, {0}, #{1}
+/* {2} {3} */", inout(reg) copy _1 => _1, const const templated::{constant#0}, sym_static DefId(0:4 ~ asm_more[5ef0]::ITEM), sym_fn identity, options(NOMEM | NOSTACK)) -> [return: bb1, unwind unreachable];
+    }
+
+    bb1: {
+        _0 = copy _1;
+        return;
+    }
+}
+
+templated::{constant#0}: i32 = {
+    let mut _0: i32;
+
+    bb0: {
+        _0 = const 7_i32;
+        return;
+    }
+}
+
+fn model_templated(_1: u64) -> u64 {
+    let mut _0: u64;
+    bb0: {
+        _0 = Add(copy _1, const 7_u64);
+        return;
+    }
+}

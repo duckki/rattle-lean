@@ -44,3 +44,49 @@ pub fn discard_pair<T>(a: T, b: T) {
 pub fn relay_forever() -> ! {
     loop_forever()
 }
+
+pub fn middle<T>(a: [T; 5]) -> [T; 3] {
+    let [_, middle @ .., _] = a;
+    middle
+}
+pub fn middle_copy(a: [u8; 5]) -> [u8; 3] {
+    let [_, middle @ .., _] = a;
+    middle
+}
+pub fn rearrange(x: u8) -> u8 {
+    let a = middle_copy([1, 2, x, 4, 5]);
+    a[1]
+}
+
+pub fn splat<T: Copy, const N: usize>(x: T) -> [T; N] {
+    [x; N]
+}
+pub fn width<const N: usize>() -> usize {
+    N
+}
+pub fn take_last<const N: usize>(x: u8) -> u8 {
+    let a = splat::<u8, N>(x);
+    if N == 0 {
+        return last(&a);
+    }
+    a[width::<N>() - 1]
+}
+pub fn specialize(x: u8) -> u8 {
+    take_last::<0>(x) + take_last::<4>(x)
+}
+pub fn drop_array<T, const N: usize>(_xs: [T; N]) {}
+
+fn dimensions<T, const N: usize>(a: &[T; N]) -> usize {
+    let s: &[T] = a;
+    std::mem::size_of::<T>()
+        + std::mem::align_of::<T>()
+        + std::mem::size_of_val(s)
+        + std::mem::align_of_val(s)
+        + std::mem::size_of_val(a)
+}
+
+pub fn measured(n: u8) -> u8 {
+    let xs = [u16::from(n); 3];
+    let units = [(); 4];
+    (dimensions(&xs) + dimensions(&units)) as u8 ^ n
+}

@@ -4,7 +4,7 @@ module
 public import Rust.Translation.MIR
 
 @[expose] public section
-namespace Rust.Translate
+namespace Rust.Translation
 open Miri.MIR
 
 /-- An unwind crosses into a cleanup block. Ordinary jumps, including
@@ -39,10 +39,14 @@ def fallibleCalls (f : MIR.Function) (propagate : Bool) : List Nat :=
           | _ => pure ()
     return targets
 
--- The reader reserves Drop::Name for a declared local Drop implementation.
+-- The reader reserves Drop::Name for a declared local destructor or
+-- the compiler-generated cancellation body paired with a poll function.
 -- Its body can panic before structural destruction of the fields begins.
 def destructor (crate : MIR.Crate) (kind : MIR.Aggregate) : Option Nat := do
-  let .adt name _ := kind | none
+  let name ←
+    match kind with
+    | .frame poll .. => crate[poll]?.map (·.name)
+    | _ => kind.nominal.map Prod.fst
   crate.findIdx? (fun f => f.name == "Drop::" ++ name)
 
 def implementations (crate : MIR.Crate) : List MIR.Implementation :=
@@ -51,8 +55,43 @@ def implementations (crate : MIR.Crate) : List MIR.Implementation :=
       f.types.toList.filterMap
         fun t =>
           match t with
-          | .implementation _ evidence _ => some evidence
+          | .implementation _ evidence _ _ _ => some evidence
           | _ => none).eraseDups
+
+-- Only these trait tables need an entry for destroying the erased owner.
+def ownedTraits (crate : MIR.Crate) : List Nat :=
+  (crate.toList.flatMap
+    fun f =>
+      f.types.toList.filterMap
+        fun t => do
+          let .boxed e := t | none
+          let .dynamic trait _ ← f.types[e]? | none
+          return trait).eraseDups
+
+-- A function pointer can reach an unwind edge after crossing arbitrarily
+-- many calls. Reify the reporting entry uniformly. A captureless closure
+-- additionally needs an adapter that supplies its empty receiver.
+def reified (f : MIR.Function) : List (Nat × Option (List TyId)) :=
+  Id.run do
+    unless f.types.toList.any (· matches .fnPtr ..) do
+      return []
+    let mut targets := []
+    for b in f.body.basicBlocks do
+      for st in b.statements do
+        let .Assign _
+              (.Cast (.PointerCoercion kind _) (.Constant ⟨_,_,.Val .ZeroSized t⟩) _) :=
+          st.kind | continue
+        match kind, f.types[t]? with
+        | .ReifyFnPointer _, some (.fnDef (.direct id ts)) =>
+            targets := (id,some ts) :: targets
+        | .ClosureFnPointer _, some (.aggregate (.closure id 0) []) =>
+            targets := (id,none) :: targets
+        | _,_ => pure ()
+    return targets.eraseDups
+
+def closureAdapters (crate : MIR.Crate) :=
+  ((crate.toList.flatMap reified).filterMap
+    fun (i,args) => if args.isNone then some i else none).eraseDups
 
 def workers (crate : MIR.Crate) : List Nat :=
   Id.run do
@@ -63,7 +102,10 @@ def workers (crate : MIR.Crate) : List Nat :=
     -- A local method can be called through a witness in an unwind worker.
     let methods := (implementations crate).flatMap (·.methods)
     let mut pending :=
-      (destructors ++ methods ++ crate.toList.flatMap (fallibleCalls · false)).eraseDups
+      (destructors
+        ++ methods
+        ++ (crate.toList.flatMap reified).map Prod.fst
+        ++ crate.toList.flatMap (fallibleCalls · false)).eraseDups
     let mut done := []
     -- Each iteration removes one new function, even in a recursive cycle.
     for _ in [:crate.size] do
@@ -78,4 +120,4 @@ def workers (crate : MIR.Crate) : List Nat :=
 -- followed by the internal functions and then the type declarations.
 def workerBase (crate : MIR.Crate) := crate.size + 1
 
-end Rust.Translate
+end Rust.Translation

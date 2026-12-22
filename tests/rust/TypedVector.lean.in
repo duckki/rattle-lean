@@ -1,0 +1,6 @@
+-- Local: Compare the optimized vector reader on empty, full and out-of-bounds inputs.
+open RustMir Rattle.Language
+
+def observations : List (String × List Value) :=
+  [0,1,2].flatMap fun len =>
+    [0,1,2].map fun i => ("probe",[.int .u64 (.pos len),.int .u64 (.pos i)])

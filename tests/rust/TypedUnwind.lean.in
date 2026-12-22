@@ -27,3 +27,11 @@ def poison := supplyDrop {glue with body := .unreachable ⨾ .skip}
 #guard invoke "conditional" [.bool false,.bool true] poison == some (.faulted,[])
 #guard (mir.interpret "positive" 300 [six]).toOption == some (.returned six,[])
 #guard (mir.interpret "positive" 300 [zero]).toOption == some (.aborted .user_abort,[])
+
+-- Both pointer forms must reach the caller's terminating cleanup.
+#guard invoke "indirect" [.bool false,six] == some (.returned seven,[])
+#guard invoke "indirect" [.bool false,zero] poison == some (.faulted,[])
+#guard invoke "via_closure" [.bool false,six] == some (.returned seven,[])
+#guard invoke "via_closure" [.bool false,zero] poison == some (.faulted,[])
+#guard invoke "via_generic" [.bool false] == some (.returned .unit,[])
+#guard invoke "via_generic" [.bool true] == some (.aborted .user_abort,[])

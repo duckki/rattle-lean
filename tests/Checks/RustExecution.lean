@@ -78,7 +78,7 @@ def options : Rattle.MIR :=
     ⟨128⟩,
     some 0,
     [⟨0, "some", someValue⟩],
-    [⟨2, "Option", .type_definition Rust.option⟩],
+    [⟨2, "Option", .type_definition Rust.Translation.optionDef⟩],
     []
   ⟩
 

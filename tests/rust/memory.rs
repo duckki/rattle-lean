@@ -193,3 +193,270 @@ pub fn question(x: u8) -> u8 {
         Err(e) => e as u8,
     }
 }
+
+pub fn wide(x: u8) -> u8 {
+    let mut buf = [3, x, 5];
+    let narrow = &raw mut buf;
+    let raw: *mut [u8] = narrow;
+    let data = raw as *mut u8;
+    let pair = std::ptr::slice_from_raw_parts_mut(data, raw.len());
+    // SAFETY: both pointers describe buf, and its second element is live.
+    unsafe {
+        (&mut *pair)[1] = x.wrapping_add(pair.len() as u8);
+        *data.add(1)
+    }
+}
+
+fn first_byte(buf: &[u8]) -> u8 {
+    let raw = buf as *const [u8];
+    if raw.len() == 0 {
+        return 0;
+    }
+    // SAFETY: the nonempty slice provides a readable first byte.
+    unsafe { *(raw as *const u8) }
+}
+
+pub fn raw_parts(x: u8) -> u8 {
+    let data = 0usize as *const u8;
+    let empty = std::ptr::slice_from_raw_parts(data, 0);
+    if empty.is_null() && empty.len() == 0 {
+        first_byte(&[x])
+    } else {
+        13
+    }
+}
+
+unsafe fn increment(x: u8) -> u8 {
+    x.wrapping_add(1)
+}
+
+pub fn callable(x: u8) -> u8 {
+    let f: unsafe fn(u8) -> u8 = increment;
+    let ptr = f as *const ();
+    if ptr.is_null() {
+        return 9;
+    }
+    // SAFETY: increment accepts every u8.
+    unsafe { f(x) }
+}
+
+pub fn ordering(x: u8) -> u8 {
+    match x.cmp(&44) {
+        std::cmp::Ordering::Less => 13,
+        std::cmp::Ordering::Equal => 14,
+        std::cmp::Ordering::Greater => 15,
+    }
+}
+
+pub fn callback(x: u8) -> u8 {
+    let f: fn(u8) -> u8 = if x < 3 { |v| 42 / v } else { |v| v + 1 };
+    f(x)
+}
+
+static OFFSET: u8 = 19;
+static TABLE: [u8; 3] = [1, 3, 7];
+fn table() -> &'static [u8; 3] {
+    &TABLE
+}
+pub fn lookup(x: u8) -> u8 {
+    let a = table();
+    if &raw const *a == &raw const TABLE {
+        a[x as usize] + OFFSET
+    } else {
+        0
+    }
+}
+
+static mut CELL: u8 = 23;
+// SAFETY: the comparison driver is the sole caller and runs on one thread.
+unsafe fn replace_cell(x: u8) {
+    unsafe {
+        CELL = x;
+    }
+}
+pub unsafe fn read_cell(x: u8) -> u8 {
+    unsafe {
+        replace_cell(x);
+        let y = CELL;
+        replace_cell(23);
+        y
+    }
+}
+
+// IterMut visits all three slots. Consuming both ends of Iter must not
+// duplicate the last item or advance the front on an empty iterator.
+pub fn iterator(x: u8) -> u8 {
+    let mut a = [x, 2, 3];
+    for n in &mut a {
+        *n += 1;
+    }
+    let mut i = a.iter();
+    let mut r = match i.next_back() {
+        Some(n) => *n,
+        None => 0,
+    };
+    for k in i {
+        r += *k;
+    }
+    r
+}
+
+pub fn empty_items(x: u8) -> u8 {
+    let mut n = x;
+    for _ in &[(), (), ()] {
+        n += 1;
+    }
+    for _ in &[0_u8; 0] {
+        n += 1;
+    }
+    n
+}
+
+pub fn byte_order(x: u8) -> u8 {
+    let a = u32::from_le_bytes([x, 2, 3, 4]);
+    let b = a.to_be_bytes();
+    let c = i16::from_be_bytes([x, 23]);
+    let d = c.to_le_bytes();
+    let e = u32::from_be(a).to_ne_bytes();
+    b[3].wrapping_add(d[0]) ^ e[0] ^ (u32::from_ne_bytes(b) as u8) ^ d[1].reverse_bits()
+}
+pub fn float_bytes(x: u8) -> u8 {
+    let a = f32::from_be_bytes([0x3f, 0x80, 0, x]);
+    let b = a.to_le_bytes();
+    let c = f64::from_le_bytes([x, 1, 2, 3, 4, 5, 6, 7]);
+    let d = c.to_be_bytes();
+    b[0].wrapping_add(d[7]) ^ b[3] ^ d[0]
+}
+pub fn layout_bytes(x: u8) -> u8 {
+    let a = [u16::from(x); 3];
+    let s: &[u16] = &a;
+    (std::mem::size_of_val(s)
+        + std::mem::align_of_val(s)
+        + std::mem::size_of::<[u32; 3]>()
+        + std::mem::align_of::<u64>()
+        + std::mem::size_of_val("hello")) as u8
+}
+
+pub fn mapped_bytes(x: u8) -> u8 {
+    let bytes = [x, 3, 7];
+    let mut sum = 0;
+    for b in bytes.iter().map(|b| b.reverse_bits()) {
+        sum ^= b;
+    }
+    sum
+}
+
+pub fn unaligned(n: u8) -> u8 {
+    let mut buf = [0u32; 3];
+    let data = buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: both unaligned ranges are inside buf. All bytes start
+    // initialized, and every resulting bit pattern is valid for u32.
+    unsafe {
+        let p = data.add(1).cast::<u32>();
+        p.write_unaligned(u32::from_le_bytes([n, 42, 3, 4]));
+        let r = std::ptr::read_unaligned(p as *const u32);
+        let q = data.add(3).cast::<u16>();
+        std::ptr::write_unaligned(q, u16::from_be_bytes([n, 17]));
+        let v = q.read_unaligned();
+        (r as u8).wrapping_add((v >> 8) as u8) ^ buf[1] as u8
+    }
+}
+
+pub fn distance(n: u8) -> u8 {
+    let data = [0u32; 6];
+    let keep = Box::new(n);
+    let p = data.as_ptr();
+    // SAFETY: both pointers stay in data and q is at or after p.
+    // All differences fit in isize and count whole elements or bytes.
+    unsafe {
+        let q = p.add((*keep % 6) as usize);
+        let d = q.offset_from_unsigned(p);
+        let e = p.offset_from(q);
+        let f = q.byte_offset_from_unsigned(p.cast::<u8>());
+        let g = p.byte_offset_from(q);
+        (d as u8) ^ (e as u8).wrapping_mul(2) ^ (f as u8).wrapping_add(g as u8 / 2)
+    }
+}
+
+pub fn wide_shift(n: u8) -> u8 {
+    let data = [n, 2, 3, 4];
+    let p = std::ptr::slice_from_raw_parts(data.as_ptr(), 3);
+    let q = p.wrapping_byte_add(1);
+    let r = p.with_addr(q.addr());
+    // SAFETY: the shifted pointers still address three live bytes.
+    unsafe { *(r as *const u8) + q.len() as u8 + r.len() as u8 }
+}
+
+pub fn zero_distance(n: u8) -> u8 {
+    let a = [(); 1];
+    let p = a.as_ptr();
+    // Keep an allocation live across the panic so rustc emits a cleanup edge.
+    let keep = Box::new(n);
+    // SAFETY: the addresses are equal. Element distance panics for a
+    // zero-sized type. Byte distance is defined and returns zero.
+    unsafe {
+        if n == 0 {
+            p.offset_from(p) as u8
+        } else {
+            *keep ^ (p.byte_offset_from(p) as u8)
+        }
+    }
+}
+
+pub fn raw_view(n: u8) -> u8 {
+    let mut data = [n, 7, 9];
+    let p = data.as_mut_ptr();
+    // SAFETY: both views stay in the live array and the mutable view
+    // ends before the shared one. The contents are no longer used after drop.
+    unsafe {
+        let middle = std::slice::from_raw_parts_mut(p.add(1), 2);
+        middle[1] ^= n;
+        let result = std::slice::from_raw_parts(p, 3)[2];
+        let mut owners = [Box::new(n), Box::new(n), Box::new(n)];
+        let replacement = [Box::new(n), Box::new(result), Box::new(n)];
+        // Destroy each box once. Replace the entire array without
+        // reading or dropping the old contents before leaving the scope.
+        let first = owners.as_mut_ptr();
+        std::ptr::drop_in_place(first);
+        std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(first.add(1), 2));
+        std::ptr::write(&raw mut owners, replacement);
+        *owners[1]
+    }
+}
+
+pub fn init_stack(n: u8) -> u8 {
+    let mut x = std::mem::MaybeUninit::<u8>::uninit();
+    x.write(n);
+    // SAFETY: write initialized the byte. The raw access and references
+    // do not overlap, and reading a u8 leaves a valid copy.
+    unsafe {
+        *x.as_mut_ptr() += 1;
+        let a = *x.assume_init_ref();
+        *x.assume_init_mut() ^= n;
+        let b = x.assume_init_read();
+        a ^ b.wrapping_add(x.assume_init())
+    }
+}
+
+pub fn init_heap(n: u8) -> u8 {
+    let mut b = Box::<u8>::new_uninit();
+    b.write(n);
+    // SAFETY: the payload is initialized and exactly one Box is
+    // reconstructed from the pointer returned by into_raw.
+    unsafe {
+        let p = Box::into_raw(b.assume_init());
+        *Box::from_raw(p)
+    }
+}
+
+pub fn manual(n: u8) -> u8 {
+    let mut owner = std::mem::ManuallyDrop::new(Box::new(n));
+    // SAFETY: the old owner is never read after take. The initialized
+    // box is read by reference and destroyed exactly once in its new slot.
+    unsafe {
+        let mut slot = std::mem::MaybeUninit::new(std::mem::ManuallyDrop::take(&mut owner));
+        let byte = **slot.assume_init_ref();
+        slot.assume_init_drop();
+        byte
+    }
+}

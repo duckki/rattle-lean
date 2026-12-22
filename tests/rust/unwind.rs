@@ -35,3 +35,20 @@ pub fn positive(x: u8) -> u8 {
     assert!(x != 0);
     x
 }
+
+pub fn indirect<T>(_guard: T, x: u8) -> u8 {
+    let f: fn(u8) -> u8 = quotient;
+    f(x)
+}
+
+pub fn via_closure<T>(_guard: T, x: u8) -> u8 {
+    let f: fn(u8) -> u8 = |n| 42 / n;
+    f(x)
+}
+
+pub fn consume<T>(_x: T) {}
+
+pub fn via_generic<T>(x: T) {
+    let f: fn(T) = consume::<T>;
+    f(x)
+}

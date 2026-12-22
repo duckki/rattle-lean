@@ -6,50 +6,80 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from rust_mir import link_text, source, translate
+from rust_mir import declarations, link_text, source, translate
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/rust"
 TOOLCHAIN = (FIXTURES / "rust-toolchain").read_text().strip()
 RUSTC = ("rustup", "run", TOOLCHAIN, "rustc")
-PATTERN_GENERICS = ["fill", "select", "discard", "discard_pair"]
-UNWIND_GENERICS = ["cleanup", "checked", "drop_two", "conditional"]
+UNWIND_GENERICS = ["cleanup", "checked", "drop_two", "conditional", "indirect",
+                   "via_closure", "consume", "via_generic"]
 
 
 def run(*command):
     return subprocess.check_output(command, cwd=ROOT, text=True)
 
 
+def scope_fixture():
+    return (FIXTURES / "scopes.mir").read_text(), json.loads((FIXTURES / "scopes.json").read_text())
+
+
 def check_coverage():
     with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as tmp:
         out = Path(tmp)
-        # Hand-authored runtime syntax exercises forms erased from
-        # optimized text, independently of the native observation count.
-        extra = source("""fn use_slot(_1: bool) -> bool {
-    let mut _0: bool;
-    let mut _2: bool;
-    bb0: {
-        StorageLive(_2);
-        PlaceMention(_2);
-        _2 = copy _1;
-        _0 = copy _2;
-        StorageDead(_2);
-        return;
-    }
-}
-fn relay(_1: bool) -> bool {
-    let mut _0: bool;
-    bb0: {
-        tailcall use_slot(move _1);
-    }
-}
-""", {})
+        # Runtime syntax cases are separate from the native observation count.
+        extra, scope_types = scope_fixture()
+        for bad in (extra.replace("const false", "const 0_u8"),
+                    extra.replace("const 37_u32", "const 37_u16"),
+                    extra.replace("const 513_u16; 3", "const 513_u16; 2"),
+                    extra.replace("const 9_u8, const 17_u8", "const 9_u8, const 17_u16"),
+                    extra.replace("Choice::Pair(const 37_u8", "Choice::Pair(const 37_u16"),
+                    extra.replace("&/*tls*/ FLAG", "&/*tls*/ UNKNOWN"),
+                    extra.replace("unwrap_binder!(_2; &u8)", "unwrap_binder!(_2; &u16)")):
+            try:
+                source(bad, scope_types)
+            except ValueError:
+                continue
+            raise AssertionError("accepted mismatched initializer, thread-local or binder")
+        for flags in (None, {}, {"UbChecks": True, "ContractChecks": 0, "OverflowChecks": False}):
+            config = dict(scope_types)
+            if flags is None:
+                del config["runtime_checks"]
+            else:
+                config["runtime_checks"] = flags
+            try:
+                source(extra, config)
+            except ValueError:
+                continue
+            raise AssertionError("accepted missing or malformed runtime check flags")
+        for name, slot in (("take_last", 0), ("take_last", 1), ("relay", 1)):
+            try:
+                source(extra, scope_types | {name: {"spread_argument": slot}})
+            except ValueError:
+                continue
+            raise AssertionError("accepted malformed spread argument")
+        spec = scope_types["asm_add_one"]["assembly"]["bb0"]
+        for text, model in [
+            (extra, {}),
+            (extra.replace("{1}, #1", "{1}, #2"), spec),
+            (extra.replace("label: bb2", "label: bb1"), spec),
+            (extra.replace("PURE | NOMEM", "NOMEM"), spec),
+            (extra.replace("const 7_i32;", "const 8_i32;"), spec),
+            (extra.replace("static ITEM: u8", "static REPLACED: u8"), spec),
+            (extra, spec | {"body": "model_pair"}),
+            (extra, spec | {"body": "missing"}),
+        ]:
+            binding = {"assembly": {"bb0": model}} if model else {}
+            try:
+                source(text, scope_types | {"asm_add_one": binding})
+            except ValueError as error:
+                if "assembly" not in str(error) and "asm_add_one" not in str(error) and "library body" not in str(error):
+                    raise
+                continue
+            raise AssertionError("accepted a missing, stale or incompatible assembly model")
+        extra = source(extra, scope_types)
         probe = out / "Scopes.lean"
-        probe.write_text(extra + """
-#guard (do
-  let mir ← (Rust.translate RustMir.source).toOption
-  (mir.interpret "relay" 2000 [.bool true]).toOption) == some (.returned (.bool true),[])
-""")
+        probe.write_text("import Rust\n" + extra + (FIXTURES / "Scopes.lean.in").read_text())
         subprocess.run(["lake", "env", "lean", probe], cwd=ROOT, check=True)
         for name, expected, claim in [
             ("discard", "discard", """
@@ -177,7 +207,8 @@ example : (sourceEvents RustMir.input_1 {} 1).isNone = true := by decide +kernel
             sidecar = FIXTURES / f"{stem}.json"
             metadata = json.loads(sidecar.read_text()) if sidecar.exists() else {}
             lean = out / f"{stem}_borrow.lean"
-            lean.write_text("import Rust.Proofs.Values\n" + source(mir.read_text(), metadata)
+            text = link_text(mir, [FIXTURES / "suspend.mir"] if stem == "suspend" else [])
+            lean.write_text("import Rust.Proofs.Values\n" + source(text, metadata)
                             + "".join((FIXTURES / f"{name}.lean.in").read_text() for name in proofs))
             subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
             print(f"Checked {', '.join(proofs)} against fresh {stem}.rs MIR")
@@ -210,7 +241,7 @@ example : flow.returnsAt 4 = false := rfl
         mir = out / "patterns.mir"
         run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
             FIXTURES / "patterns.rs", "-o", mir)
-        data = source(mir.read_text(), {n: {"types": ["T"]} for n in PATTERN_GENERICS})
+        data = source(mir.read_text(), json.loads((FIXTURES / "patterns.json").read_text()))
         lean = out / "Patterns.lean"
         lean.write_text("import Checks.RustComponents\n" + data + """
 open Tests.Rust.Components
@@ -357,6 +388,12 @@ def check_rejections(stem, text, metadata):
         reversed_fields = json.loads(json.dumps(metadata))
         reversed_fields["adts"]["Duo"]["fields"] = {"right": "T", "left": "T"}
         cases = [(text, {"pair": metadata["pair"]}), (text, reversed_fields),
+                 (text.replace("const 42_i8", "const -5_i8"), metadata),
+                 (text.replace("x: const 7_u8, y: const 12_u8", "x: const 7_u8, y: const 12_u16"), metadata),
+                 (text.replace("alloc1: &Point", "alloc1: &u16"), metadata),
+                 (text.replace("Some(move _3)", "Some(move _1)"), metadata),
+                 (text.replace("const 42_i8", "const 128_i8"), metadata),
+                 (text.replace("const 513_u16", "const 513_u32"), metadata),
                  (text.replace("// MIR FOR CTFE", "", 1), metadata)]
     elif stem == "owned":
         no_drop = json.loads(json.dumps(metadata))
@@ -364,6 +401,31 @@ def check_rejections(stem, text, metadata):
         cycle = json.loads(json.dumps(metadata))
         cycle["adts"]["Chain"]["variants"]["Link"][1] = "Chain"
         cases = [(text, no_drop), (text, cycle)]
+    elif stem == "iterators":
+        missing = json.loads(json.dumps(metadata))
+        del missing["traits"]["Iterator"]["impls"][0]["associated"]["Item"]
+        wrong = json.loads(json.dumps(metadata))
+        wrong["traits"]["Split"]["impls"][0]["associated"]["Right"] = "B"
+        unknown = json.loads(json.dumps(metadata))
+        unknown["traits"]["Iterator"]["associated"].append("Item")
+        bad_item = json.loads(json.dumps(metadata))
+        bad_item["traits"]["IntoIterator"]["impls"][0]["associated"]["Item"] = "u16"
+        missing_bound = json.loads(json.dumps(metadata))
+        del missing_bound["traits"]["IntoIterator"]["associated_bounds"]
+        wrong_dyn = json.loads(json.dumps(metadata))
+        wrong_dyn["erase"]["bindings"]["I"]["Iterator"]["Item"] = "u16"
+        bad_adapter = json.loads(json.dumps(metadata))
+        bad_adapter["traits"]["IntoIterator"]["associated"].reverse()
+        cases = [(text, missing), (text, wrong), (text, unknown), (text, bad_adapter),
+                 (text, bad_item), (text, missing_bound), (text, wrong_dyn),
+                 (text.replace("Iterator<Item = u8>", "Iterator<Item = u16>"), metadata),
+                 (text.replace("filter_map::<u8,", "filter_map::<u16,"), metadata),
+                 (text.replace("}, _2: &u8) -> Option<u8> {", "}, _2: u8) -> Option<u8> {"), metadata),
+                 (text.replace("zip::<[u8; 3]>", "zip::<[u8; 2]>"), metadata),
+                 (text.replace("flat_map::<[u8; 2],", "flat_map::<[u16; 2],"), metadata),
+                 (text.replace("chain::<[u8; 2]>", "chain::<[u16; 2]>"), metadata),
+                 (text.replace("::Value<'_>", "::Value<u8>"), metadata),
+                 (text.replace("<P as Split>::Right", "<P as Split>::Other"), metadata)]
     elif stem == "dispatch":
         missing = json.loads(json.dumps(metadata))
         missing["traits"]["Price"]["impls"].pop()
@@ -375,17 +437,81 @@ def check_rejections(stem, text, metadata):
         del no_bound["traits"]["Price"]["impls"][-1]["bounds"]
         no_method_args = json.loads(json.dumps(metadata))
         del no_method_args["Inherent::Wrapper::with_fee"]["types"]
-        cases = [(text, missing), (text, no_forward), (text, no_drop), (text, no_bound),
+        no_dynamic_bound = json.loads(json.dumps(metadata))
+        del no_dynamic_bound["dyn_forward"]["bounds"]
+        no_owned_bound = json.loads(json.dumps(metadata))
+        del no_owned_bound["own"]["bounds"]
+        no_owned_impl = json.loads(json.dumps(metadata))
+        no_owned_impl["traits"]["Price"]["impls"].remove("Track")
+        no_generic = json.loads(json.dumps(metadata))
+        del no_generic["traits"]["Quote"]["generics"]["keep"]
+        no_generic_bound = json.loads(json.dumps(metadata))
+        del no_generic_bound["traits"]["Quote"]["generics"]["quote"]["bounds"]
+        ambiguous = json.loads(json.dumps(metadata))
+        ambiguous["traits"]["Code"]["impls"][1] = "Wrapper<Sale>"
+        unconstrained = json.loads(json.dumps(metadata))
+        unconstrained["traits"]["Code"]["impls"][2]["types"].append("Unused")
+        recursive = json.loads(json.dumps(metadata))
+        recursive["traits"]["Summary"]["impls"][0]["bounds"]["A"].append("Summary")
+        cases = [(text, ambiguous), (text, unconstrained), (text, recursive),
+                 (text, no_generic), (text, no_generic_bound),
+                 (text.replace("::quote::<U, N>", "::quote::<U>"), metadata),
+                 (text.replace("::quote::<Double, 4>", "::quote::<Double, u8>"), metadata),
+                 (text, no_dynamic_bound), (text, no_owned_bound), (text, no_owned_impl),
+                 (text.replace("<dyn Price as Price>::change", "<dyn Price as Charge>::change"), metadata),
+                 (text.replace("::redeem(copy _3)", "::redeem(copy _4)"), metadata),
+                 (text, missing), (text, no_forward), (text, no_drop), (text, no_bound),
                  (text, no_method_args),
                  (text.replace("change(_1: &mut Double", "change(_1: &Double"), metadata)]
+    elif stem == "patterns":
+        missing = json.loads(json.dumps(metadata))
+        missing["splat"]["types"] = ["T"]
+        cases = [(text, missing),
+                 (text.replace("splat::<u8, N>", "splat::<u8, M>"), metadata),
+                 (text.replace("width::<N>", "width::<18446744073709551616>"), metadata)]
     elif stem == "memory":
         cases = [(text.replace("const 259_u16", "const 259_u32"), metadata),
+                 (text.replace("[move _2, move _3, move _4];", "[move _2, move _3, move _2];"), metadata),
+                 (text.replace("static: OFFSET", "static: MISSING"), metadata),
+                 (text.replace("static mut CELL:", "static CELL:"), metadata),
+                 (text.replace("const 19_u8", "const 19_u16"), metadata),
                  (text.replace("const 131_u8; 4", "const 131_u8; 3"), metadata),
                  (text.replace("(*_1)[1:-1]", "(*_1)[1..2]"), metadata)]
     elif stem == "suspend":
-        cases = [(text.replace("Suspend0 (3): [_s0]", "Suspend0 (3): [_s0, _s0]"), metadata)]
+        cases = [
+            (text.removesuffix((FIXTURES / "suspend.mir").read_text()), metadata),
+            (text.replace("fn captured::{closure#0}(_1: &mut", "fn changed::{closure#0}(_1: &mut"), metadata),
+            (text.replace("Suspend0 (3): [_s0]", "Suspend0 (3): [_s0, _s0]"), metadata),
+            (text.replace("_s1, _s3]", "_s1, _s4]"), metadata),
+            (text, metadata | {"carry": {"cancel_order": [[2, 1, 0], [2, 1, 0]]}}),
+            (text, metadata | {"carry": {"cancel_order": [[2, 1, 1], [3, 1, 0]]}}),
+        ]
+    elif stem == "views":
+        cases = [(text.replace("get_mut::<usize>", "get_mut::<u8>"), metadata),
+                 (text.replace("Option::<u8>::take", "Option::<u16>::take"), metadata),
+                 (text.replace("as IndexMut<std::ops::Range", "as Index<std::ops::Range"), metadata)]
+    elif stem == "collections":
+        collision = json.loads(json.dumps(metadata))
+        collision["adts"]["RattleVecAllocation"] = {"fields": {}}
+        cases = [(text, collision),
+                 (text.replace("From<[u8; 0]>>::from(const [])", "From<[u8; 1]>>::from(const [])"), metadata),
+                 (text.replace("Vec::<u8>::push", "Vec::<u16>::push", 1), metadata),
+                 (text.replace("Vec::<u8>::push", "Vec::<u8>::unsupported", 1), metadata)]
+    elif stem == "vector":
+        incomplete = json.loads(json.dumps(metadata))
+        del incomplete["adts"]["alloc::raw_vec::RawVecInner"]
+        cases = [(text, incomplete), (text.replace("(inlined ", "(unsupported "), metadata)]
     elif stem == "client":
         cases = [(text + text, metadata)]
+        for key, body in [
+            ("Option::<$Other>::unwrap_or", "unwrap_value::<$Other>"),
+            ("Option::<$T>::unwrap", "require_value::<$U>"),
+            ("Result::<$T, $E>::ok", "result_ok::<$E, $T>"),
+            ("service::choose::<$T>", "unwrap_value::<$T>"),
+        ]:
+            bad = json.loads(json.dumps(metadata))
+            bad["imports"][key] = body
+            cases.append((text, bad))
         for binding in ["absent", "replace_value::<u8>"]:
             bad = json.loads(json.dumps(metadata))
             bad["imports"]["std::mem::swap::<u8>"] = binding
@@ -408,7 +534,7 @@ def check_execution(convert=translate):
         run(*RUSTC, "--edition=2021", "-C", "overflow-checks=yes",
             FIXTURES / "CompareExtended.rs", "-o", out / "extended")
         native = json.loads(run(out / "extended"))
-        extended = {"memory", "client", "dispatch", "tree", "owned", "suspend"}
+        extended = {"views", "strings", "collections", "vector", "memory", "client", "dispatch", "iterators", "tree", "owned", "suspend", "patterns", "records"}
         if set(native) != extended:
             raise ValueError("unexpected native observation groups")
         compared = 0
@@ -419,11 +545,16 @@ def check_execution(convert=translate):
             ("records", [], "TypedRecords"),
             ("async", [], "TypedAsync"),
             ("client", [], "TypedClient"),
+            ("vector", [], "TypedVector"),
+            ("collections", [], "TypedCollections"),
+            ("strings", [], "TypedStrings"),
+            ("views", [], "TypedViews"),
             ("dispatch", [], "TypedDispatch"),
+            ("iterators", [], "TypedIterators"),
             ("tree", [], "TypedTree"),
             ("owned", [], "TypedOwned"),
             ("suspend", [], "TypedSuspend"),
-            ("patterns", PATTERN_GENERICS, "TypedPatterns"),
+            ("patterns", [], "TypedPatterns"),
             ("unwind", UNWIND_GENERICS, "TypedUnwind"),
             ("drop_shapes", ["discard_pair", "discard_array", "discard_option", "discard_result",
                              "relay_pair", "relay_again"],
@@ -431,16 +562,29 @@ def check_execution(convert=translate):
             ("borrow", ["pair", "swap_fields", "choose"], "TypedBorrow"),
         ]:
             mir = out / f"{stem}.mir"
+            # Inline the standard library's Vec reads into this borrowed client.
+            flags = ["-O", "-C", "overflow-checks=yes"] if stem == "vector" else []
             run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
-                FIXTURES / f"{stem}.rs", "-o", mir)
+                *flags, FIXTURES / f"{stem}.rs", "-o", mir)
             sidecar = FIXTURES / f"{stem}.json"
             metadata = (json.loads(sidecar.read_text()) if sidecar.exists()
                         else {name: {"types": ["T"]} for name in generics})
-            libraries = []
+            libraries = [FIXTURES / f"{stem}.mir"] if stem in ("vector", "suspend") else []
             if stem == "client":
                 library = out / "library.mir"
                 run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
                     FIXTURES / "library.rs", "-o", library)
+                # The built-in drop body must stay identical to a fresh
+                # empty generic function modulo its item name.
+                probe = out / "DropValue.lean"
+                module = library.read_text()
+                symbols = declarations(module)
+                library_types = {k: v for k, v in metadata.items() if k in symbols}
+                probe.write_text(source(module, library_types) + """
+example : {RustMir.source.back?.get (by decide) with name := "core::mem::drop"} =
+    Rust.MIR.dropValue := rfl
+""")
+                run("lake", "env", "lean", probe)
                 libraries.append(library)
             text = link_text(mir, libraries)
             check_rejections(stem, text, metadata)

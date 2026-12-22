@@ -2,7 +2,7 @@
 module
 
 public import Rust.Translation.Paths
-public import Rust.Translation.Context
+public import Rust.Translation.Emit.Context
 public import Rust.BorrowSafety.Function
 
 @[expose] public section
@@ -185,7 +185,7 @@ def boxOwner (src : Rust.MIR.Function) (ptr elem : Nat) : Option Nat := do
         if p.localId == i then
           guard (!bound && bb == 0 && p.projection.isEmpty)
           let .Use (.Move q) _ := value | none
-          let (t,_) ← (((Translate.placeTy q).run ⟨src,#[]⟩).run ()).toOption
+          let (t,_) ← (((Translation.placeTy q).run ⟨src,#[]⟩).run ()).toOption
           guard (src.body.locals[i]? == some t)
           bound := true
         match value with
@@ -381,7 +381,7 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     | .CopyForDeref p => do
         pure ([.Copy p],[← linksFrom src (.Copy p) dest],[])
     | .Repeat op count => do
-        let (destTy,_) ← (((Translate.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
+        let (destTy,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
         let .array _ n ← src.types[destTy]? | none
         guard (count == n)
         let pairs ←
@@ -390,7 +390,7 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     | .Cast .Transmute op _ =>
         -- Only rustc's opaque task context preserves a reference through
         -- NonNull. An arbitrary raw address cannot acquire a loan here.
-        let (t,_) ← (((Translate.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
+        let (t,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
         let e ←
           match ← src.types[t]? with
           | .ref .Mut e | .raw .Mut e => some e
@@ -492,7 +492,7 @@ def tryRoute (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
   let paths ← belowSlot src dest
   let inputs ← operands src info bb offset [op]
   if paths.isEmpty then return []
-  let (t,_) ← (((Translate.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
+  let (t,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
   let good := field 0
   let bad := Rattle.Typing.Side.right :: field 0
   let mut links := #[]
@@ -567,7 +567,7 @@ def routesAt (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
       return routes.toList
     if src.types[t]?
         matches some (.fnDef .strLen) | some (.fnDef (.numeric ..))
-                | some (.fnDef (.pointerMethod _)) | some (.fnDef (.boxDrop _))
+                | some (.fnDef (.pointerMethod _))
                 | some (.fnDef (.intFrom ..)) then
       return routes.toList
     let .fnDef target ← src.types[t]? | none

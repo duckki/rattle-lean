@@ -67,3 +67,44 @@ pub fn once(x: u8) -> u8 {
     };
     take(1)
 }
+
+pub fn boxed_slice(n: u8) -> u8 {
+    let mut s: Box<[u8]> = Box::new([1, n]);
+    s[0] += s[1];
+    s[0]
+}
+
+fn erase_len<T, const N: usize>(xs: [T; N]) {
+    let _s: Box<[T]> = Box::new(xs);
+}
+
+pub fn slice_guards(x: u8) -> u8 {
+    let mut a = 1;
+    let mut b = 0;
+    erase_len([
+        Guard { counter: &mut a, x },
+        Guard {
+            counter: &mut b,
+            x: 4,
+        },
+    ]);
+    a + b
+}
+
+pub fn slice_zst(x: u8) -> u8 {
+    erase_len([(), ()]);
+    erase_len::<u8, 0>([]);
+    x
+}
+
+pub fn explicit_drop(x: u8) -> u8 {
+    let mut a = 2;
+    let mut b = 1;
+    let guard = Box::new(Guard { counter: &mut a, x });
+    let other = Guard {
+        counter: &mut b,
+        x: 3,
+    };
+    drop((guard, other));
+    a + b
+}

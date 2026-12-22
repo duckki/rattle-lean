@@ -1,4 +1,12 @@
 {
+  "adts": {"Ticket": {"fields": {"count": "&mut u8", "cost": "u8"}, "drop": true}},
+  "defaults::choose": {"types": ["T"]},
+  "service::choose": {"types": ["T"]},
+  "require_value": {"types": ["T"]},
+  "take_value": {"types": ["T"]},
+  "option_ref": {"types": ["T"]},
+  "result_ok": {"types": ["T", "E"]},
+  "result_default": {"types": ["T", "E"]},
   "swap_values": {"types": ["T"]},
   "replace_value": {"types": ["T"]},
   "unwrap_value": {"types": ["T"]},
@@ -6,7 +14,12 @@
   "imports": {
     "std::mem::swap::<u8>": "swap_values::<u8>",
     "std::mem::replace::<u8>": "replace_value::<u8>",
-    "Option::<u8>::unwrap_or": "unwrap_value::<u8>",
+    "Option::<$T>::unwrap_or": "unwrap_value::<$T>",
+    "Option::<$T>::unwrap": "require_value::<$T>",
+    "Option::<$T>::take": "take_value::<$T>",
+    "Option::<$T>::as_ref": "option_ref::<$T>",
+    "Result::<$T, $E>::ok": "result_ok::<$T, $E>",
+    "Result::<$T, $E>::unwrap_or": "result_default::<$T, $E>",
     "<u8 as Ord>::min": "minimum",
     "core::num::<impl u8>::checked_add": "checked",
     "std::mem::drop::<(Box<u8>, u8)>": "drop_value::<(Box<u8>, u8)>"

@@ -3,7 +3,7 @@ module
 
 public import Rust.Translation.Routes
 public import Rust.BorrowSafety.Alternatives
-public import Rust.Translation.Translate
+public import Rust.Translation.Link
 
 @[expose] public section
 namespace Rust.Translation

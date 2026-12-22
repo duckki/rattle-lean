@@ -2,5 +2,7 @@
 open RustMir Rattle.Language
 def byte (x : Nat) := Value.int .u8 (.pos x)
 def observations : List (String × List Value) :=
-  [(7,3),(7,252),(7,253),(108,255)].map fun (x,y) => ("compute",[byte x,byte y])
+  ([(7,3),(7,252),(7,253),(108,255)].map fun (x,y) => ("compute",[byte x,byte y])) ++
+  ["consume","read","recover","defaulted"].flatMap fun name =>
+    [0,7,125,126,128,255].map fun x => (name,[byte x])
 #guard (mir.interpret "discard" 3000 [byte 5]).toOption == some (.returned .unit,[])

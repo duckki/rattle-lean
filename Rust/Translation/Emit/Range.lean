@@ -4,7 +4,7 @@ module
 public import Rattle.Logic.Semantics.Language.Syntax
 
 @[expose] public section
-namespace Rust
+namespace Rust.Translation
 open Rattle.Language
 
 -- An ordinary Rattle library function for Iterator::next on half-open
@@ -30,4 +30,4 @@ def rangeNext (rangeId optionId : TypeId) : Rattle.Language.Function :=
     ⨾ .return (.copy 5)
     ⨾ .skip
   ⟩
-end Rust
+end Rust.Translation

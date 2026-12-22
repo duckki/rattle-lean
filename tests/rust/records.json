@@ -3,6 +3,8 @@
   "adts": {
     "Duo": {"types": ["T"], "fields": {"left": "T", "right": "T"}},
     "Choice": {"types": ["T"], "variants": {"Empty": [], "One": ["T"], "Two": ["T", "T"]}},
+    "Code": {"repr": "i8", "variants": {"Low": [], "Middle": [], "High": []}},
+    "Message": {"repr": "u16", "variants": {"Idle": [], "Send": ["u8"]}},
     "Point": {"fields": {"x": "u8", "y": "u8"}}
   }
 }
