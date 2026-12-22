@@ -21,11 +21,15 @@ import Checks.RustControl
 import Checks.RustEdges
 import Checks.RustCoverage
 import Checks.RustUniversal
+import Checks.RustFresh
+import Checks.RustFlags
+import Checks.RustExclusiveTree
 import Checks.RustStoreLoop
 import Checks.RustIndex
 import Checks.RustExecution
 import Checks.RustTranslation
 import Checks.RustStructural
+import Checks.RustCompatibility
 import Logic.Semantics.Denotation.Clauses
 import Logic.Semantics.Denotation.Digest
 import Logic.Semantics.Denotation.Labels

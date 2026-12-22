@@ -11,16 +11,21 @@ open Places
 -- A slot identifies a reference, including one nested behind another.
 abbrev Slot := Local × Path
 
--- A frame-local loan has no external root. An immutable promotion
--- outlives every named region and does not occupy an argument slot.
+-- A frame-local loan has no external root. Both an immutable promotion
+-- and a newly supplied exclusive allocation outlive the current frame.
+-- Only the latter can independently supply a mutable result.
 inductive Root where
   | input (slot : Slot)
   | static
+  | fresh
+  | thread
 deriving DecidableEq
 
-def Root.parameter : Root → Option Local
-  | .input s => some s.1
-  | .static => none
+-- Distinct components of one input can be uniform. A thread-local
+-- reference must never share a representative with an immutable static.
+def Root.group : Root → Root
+  | .input s => .input (s.1,[])
+  | other => other
 
 structure Regions where
   region : Slot → Option Nat := fun _ => none
@@ -35,13 +40,13 @@ inductive Outlives (r : Regions) : Nat → Nat → Prop where
 -- by its loan keys. A named region needs an input bound or static storage.
 def Regions.Satisfies (r : Regions) (root : Option Root) (target : Option Nat) :=
   match target,root with
-  | none,_ | _,some .static => True
+  | none,_ | _,some .static | _,some .fresh => True
   | some b,some (.input s) => ∃ a, r.region s = some a ∧ Outlives r a b
-  | some _,none => False
+  | some _,none | some _,some .thread => False
 
 def Regions.ofRoot (r : Regions) : Root → Option Nat
   | .input s => r.region s
-  | .static => none
+  | .static | .fresh | .thread => none
 
 structure Input where
   slot : Slot
@@ -52,27 +57,57 @@ def readMode (move : Bool) : Access := if move then .move else .copy
 
 def Input.event (a : Input) : Event := (a.slot.1,⟨a.slot.2,readMode a.move⟩)
 
-def under (parent child : Slot) := parent.1 = child.1 ∧ parent.2 <+: child.2
+def Under (parent child : Slot) := parent.1 = child.1 ∧ parent.2 <+: child.2
 
-instance (a b : Slot) : Decidable (under a b) := by unfold under; infer_instance
+instance (a b : Slot) : Decidable (Under a b) := by unfold Under; infer_instance
+
+-- A named region comes from a call contract. A tail call additionally
+-- requires all references passed to it to survive release of this frame.
+inductive Requirement where
+  | region (id : Nat)
+  | outsideFrame
+deriving DecidableEq
+
+inductive Duration where
+  | program
+  | fresh
+  | thread
+deriving DecidableEq
 
 -- A simultaneous assignment, including a call with a typed summary.
 -- Links are (source component, destination component). Multiple sources
 -- for one result enumerate possible shared references. Constraints
--- name the input slots required to outlive instantiated formal regions.
+-- name the input slots and their required lifetimes.
 structure Route where
   inputs : List Input
   dest : Slot
   links : List (Slot × Slot)
-  requires : List (Slot × Nat) := []
+  requires : List (Slot × Requirement) := []
   inactive : List Slot := []
-  statics : List Slot := []
+  constants : List (Slot × Duration) := []
 deriving DecidableEq
+
+def Route.statics (r : Route) :=
+  r.constants.filterMap fun (s,d) => if d = .program then some s else none
+
+def Route.fresh (r : Route) :=
+  r.constants.filterMap fun (s,d) => if d = .fresh then some s else none
+
+-- Either source can justify a shared escape. A mutable escape requires
+-- a fresh allocation when no incoming reference can supply it.
+def Route.lasting (r : Route) (mutable : Bool) :=
+  r.fresh ++ if mutable then [] else r.statics
+
+def Route.threads (r : Route) :=
+  r.constants.filterMap fun (s,d) => if d = .thread then some s else none
 
 def Route.events (r : Route) :=
   r.inputs.map Input.event ++ [(r.dest.1,⟨r.dest.2,.write⟩)]
 
-def Route.promote (i : Local) : Route := ⟨[],(i,[]),[],[],[],[(i,[])]⟩
+def Route.promote (i : Local) : Route := ⟨[],(i,[]),[],[],[],[((i,[]),.program)]⟩
+
+def Route.threadLocal (i : Local) : Route :=
+  ⟨[],(i,[]),[],[],[],[((i,[]),.thread)]⟩
 
 def direct (i j : Local) (move : Bool) : Route :=
   ⟨[⟨(i,[]),move⟩],(j,[]),[((i,[]),(j,[]))],[],[],[]⟩

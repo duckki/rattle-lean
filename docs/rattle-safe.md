@@ -521,7 +521,7 @@ single successful placement.
   a generic conditional to derive `Safe` for the lowered dispatch loop.
   [RustStorage](../tests/Checks/RustStorage.lean) derives `Safe` for a
   borrowed local through the entire [storage scope](rust.md#fresh-stack-storage).
-  The [request proofs](../Rust/Proofs/Stack.lean) issue and recover its
+  The [request proofs](../Rust/Proofs/Compatibility/Storage/Stack.lean) issue and recover its
   permissions. `Tests.Resources.safe_stack` exhibits a possible entry on
   the empty heap. The two-slot proof keeps both allocations live through
   their loads and releases the inner slot first.

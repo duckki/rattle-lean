@@ -2,6 +2,9 @@
 import Checks.RustPlaces
 import Checks.Rust
 
+open Rust.Coverage (Traces)
+open Rust.Translation.Projection (paths)
+
 namespace Tests.Rust.Entry
 open Rust.Borrow (Permissions Describes available CanRead CanWrite Authorized)
 open Rust.Borrow.Places
@@ -108,7 +111,7 @@ private theorem covered (src : Rust.MIR.Function) {args count pc : Nat}
           i < count
           → (∃ xs, xs ∈ table i)
             ∧ ∀ xs ∈ table i, AcceptsFrom (p i) (decide (i < args)) (restore i xs))
-    : Rust.Correctness.Covered ((lowered src).map Prod.fst) (evidence src restore) p := by
+    : Rust.Coverage.Covered ((lowered src).map Prod.fst) (evidence src restore) p := by
   obtain ⟨⟨f, pc'⟩, code, h⟩ := Option.map_eq_some_iff.mp size
   simp at h
   obtain ⟨params, n, rfl⟩ := h
@@ -157,7 +160,7 @@ theorem choose_covered (src : Rust.MIR.Function)
     (events
       : (List.range 6).map (paths src (some 5))
         = (List.range 6).map (fun i => some (chooseUses i)))
-    : Rust.Correctness.Covered ((lowered src).map Prod.fst) (evidence src (fun _ => id))
+    : Rust.Coverage.Covered ((lowered src).map Prod.fst) (evidence src (fun _ => id))
         choosePermissions :=
   covered src chooseUses _ _ size events choose_ok
 
@@ -222,7 +225,7 @@ theorem select_covered (src : Rust.MIR.Function)
     (events
       : (List.range 9).map (paths src (some 8))
         = (List.range 9).map (fun i => some (selectUses i)))
-    : Rust.Correctness.Covered ((lowered src).map Prod.fst) (evidence src restoreSelect)
+    : Rust.Coverage.Covered ((lowered src).map Prod.fst) (evidence src restoreSelect)
         selectPermissions := by
   apply covered src selectUses _ _ size events
   intro i small

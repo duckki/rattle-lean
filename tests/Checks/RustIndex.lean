@@ -1,9 +1,9 @@
 -- Local: Whole-function borrow safety for Rust 1.100.1 dynamic indexing of shared references.
-import Rust.Proofs.RustCoverage
-import Rust.Proofs.Alternatives
+import Rust.Proofs.Coverage.Rebinding
+import Rust.Proofs.BorrowSafety.Alternatives
 
 namespace Tests.Rust.Index
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open Rust.Translation Miri.MIR
 set_option maxHeartbeats 2500000
 
@@ -120,8 +120,8 @@ example
         env.lookup (elem 1) = some o
         ∧ Ready env o
         ∧ o.root = some root
-        ∧ Root.inScope fn root
-        ∧ Root.mayReturn src result root
+        ∧ Root.InScope fn root
+        ∧ Root.MayReturn src result root
         ∧ src.regions.Satisfies (some root) (src.regions.region result) :=
   alternative_escape src fn env get canTake _ _ (.tail _ (.head _)) escapes
 
@@ -141,7 +141,7 @@ example : ¬ CanRoute {src with regions := distinct} env get := by
   cases Option.some.inj (e1.symm.trans hb)
   contradiction
 
-theorem covered : CrateCoverage #[mir] facts := by
+theorem covered : LinkedCrateCoverage #[mir] facts := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -185,7 +185,7 @@ theorem covered : CrateCoverage #[mir] facts := by
 end Tests.Rust.Index
 
 namespace Tests.Rust.Index
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open Rust.Translation Miri.MIR
 set_option maxHeartbeats 4000000
 
@@ -257,7 +257,7 @@ private theorem exitOk (i : Nat) (hi : i = 0 ∨ i = 1)
       exact ⟨_,.head _⟩
     · intro s d h
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
-      refine ⟨⟨_,.tail _ (.head _),?_⟩,by change under result result; decide,original i,false,look,ready _ _,?_,rfl,fits,by simp⟩
+      refine ⟨⟨_,.tail _ (.head _),?_⟩,by change Under result result; decide,original i,false,look,ready _ _,?_,rfl,fits,by simp⟩
       · rcases hi with rfl|rfl <;> decide
       · rcases hi with rfl|rfl <;> rfl
   refine ⟨⟨transfer,⟨by decide +kernel,?_⟩,trivial⟩,?_⟩
@@ -277,7 +277,7 @@ private theorem exitOk (i : Nat) (hi : i = 0 ∨ i = 1)
     | 2 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
     | 3 | _ + 4 => trivial
 
-theorem different_origins : CrateCoverage #[mir] (distinctFacts True) := by
+theorem different_origins : LinkedCrateCoverage #[mir] (distinctFacts True) := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -292,7 +292,7 @@ theorem different_origins : CrateCoverage #[mir] (distinctFacts True) := by
   rintro b s (⟨rfl|rfl,rfl⟩|⟨rfl|rfl|rfl,rfl⟩)
   · refine ⟨[],[6],rfl,⟨trivial,?_⟩,by simp [inv];rfl⟩
     intro j _
-    change checkAt _ (atEntry _) []
+    change CheckAt _ (atEntry _) []
     cases decide (j < fn.parameters.length) <;> trivial
   · refine ⟨
       before,[1],
@@ -309,7 +309,7 @@ theorem different_origins : CrateCoverage #[mir] (distinctFacts True) := by
     | 3 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
   · refine ⟨[],[7,13],rfl,⟨trivial,?_⟩,?_⟩
     · intro j _
-      change checkAt _ _ []
+      change CheckAt _ _ []
       cases (start.after before).locals j <;> trivial
     · intro j hj
       simp at hj
@@ -320,12 +320,12 @@ theorem different_origins : CrateCoverage #[mir] (distinctFacts True) := by
 end Tests.Rust.Index
 
 namespace Tests.Rust.Index
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 4000000
 
 -- Even though the first candidate can escape, a missing bound for the
 -- second one rules out every possible placement of loan ends.
-theorem short_alternative : ¬ CrateCoverage #[mir] (distinctFacts False) := by
+theorem short_alternative : ¬ LinkedCrateCoverage #[mir] (distinctFacts False) := by
   intro coverage
   obtain ⟨f,linked,safe⟩ := coverage.2 0 (by decide)
   have same : f = fn := Option.some.inj (linked.symm.trans (by decide +kernel))
@@ -333,12 +333,22 @@ theorem short_alternative : ¬ CrateCoverage #[mir] (distinctFacts False) := by
   let raw := _root_.Rust.Translation.borrowSource #[mir] 0
     (distinctFacts False 0).permissions (distinctFacts False 0).outlives (distinctFacts False 0).info
   let graph := raw.distinguish 6
+  have attached : Rust.BorrowSafe graph fn := by
+    obtain ⟨g,h⟩ := safe
+    refine ⟨g,rebind graph.accesses rfl ?_ h h.1.1.fits⟩
+    have linked : Rust.Translation.linkedFunction #[mir] 0 = some fn := by decide +kernel
+    funext b
+    simp only [graph,raw,Source.distinguish,Rust.Translation.BorrowEvidence.source,
+      Rust.Translation.BorrowEvidence.project,Rust.Translation.Projection.bind,
+      Rust.Translation.borrowSource,linked,Option.bind_eq_bind,Option.bind_some]
+    simp [guard,Source.alternatives,distinctFacts]
+    <;> rfl
   have reach : Reaches (graph.accesses fn) 1 (before.flatMap Step.source) := by
     have first : Reaches (graph.accesses fn) 6 [] :=
       .edge .entry (xs := []) (next := [6]) (by decide +kernel) (.head _)
     exact .edge first (xs := before.flatMap Step.source) (next := [1]) (by decide +kernel) (.head _)
   obtain ⟨xs,_,past,_,history,flow,ok⟩ :=
-    all_selections raw 6 fn safe 1 _ (by decide) reach [(0,get)] (by decide +kernel)
+    all_selections raw 6 fn attached 1 _ (by decide) reach [(0,get)] (by decide +kernel)
       0 get (.head _) (selected 1) (by decide +kernel)
   have untouched := untouched_input graph fn past (elem 1) flow (by
     rw [history,List.take_zero,List.append_nil]

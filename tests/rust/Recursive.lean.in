@@ -1,0 +1,93 @@
+-- Local: Check the complete fresh MIR for mutually recursive and multi-region owners.
+namespace Recursive
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage RustMir
+set_option maxHeartbeats 8000000
+
+private def second : Path := .right :: field 2
+private def child : Path := .right :: field 0 ++ field 1
+private def memberPath (i : Nat) := child ++ field 3 ++ (.right :: field i)
+
+-- For A and B, name the outer End region 0, the other node's End
+-- region 1. PairList uses regions 0 and 1 for its two fields. The
+-- outer reference in borrow has its own, shorter lifetime.
+private def region (i : Nat) (s : Slot) : Option Nat :=
+  if i == 3 && s.2.isEmpty then some 2
+  else if i == 2 || i == 3 || i == 8 then
+    if second.isSuffixOf s.2 || (i == 8 && s == (2,[])) then some 1 else some 0
+  else if (field 5 ++ field 0).isSuffixOf s.2 then some 1 else some 0
+
+def facts (i : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives j := j < ((source[i]?).map (·.body.argumentCount)).getD 0
+  info := {
+    -- At the return of &mut *x the unique reference has no further uses.
+    moved := fun b k => i == 3 && b == 0 && k == 0
+    regions := {region := region i}
+  }
+
+example : source.toList.map (·.name) =
+    ["pass_a","pass_b","pass_pair","borrow","A::End","A::Step","B::End","B::Step",
+      "PairList::Cons"] := by decide +kernel
+
+private def graph : Family.Layout :=
+  ⟨[(3,field 0,true),(5,field 0,true)],[(3,child,5),(5,child,3)]⟩
+
+example : exclusiveFamily input_0 3 = some graph := by decide +kernel
+example (n : Nat) : ∃ p, Family.Leaf graph 3 (5,field 0,true) p ∧ n ≤ p.length :=
+  family_unbounded graph 3 (child ++ child) (5,field 0,true) (child ++ field 0)
+    (.step (edge := child) (p := child) (.head _)
+      (.step (edge := child) (p := []) (.tail _ (.head _)) (.stop 3)))
+    (by decide)
+    (.branch (edge := child) (p := field 0) (.head _) (.here (.tail _ (.head _)))) n
+
+theorem checked : SourceChecked source facts := by
+  apply owned_coverage _ _ (by decide +kernel)
+  intro i mir get j lt
+  change j < ((source[i]?).map (·.body.argumentCount)).getD 0
+  rw [get]
+  exact lt
+
+theorem covered : LinkedCrateCoverage source facts :=
+  linked_coverage_of_source_checked _ _ ((frame_check _).mp (by decide +kernel)) checked
+
+theorem open_covered (env) : OpenCrateCoverage source env facts := open_coverage_of_source_checked _ _ checked env
+
+-- Both fields erase to &mut u8. Swapping even one family link
+-- across declarations is invalid, irrespective of the region map.
+private def fs := ((routeInput input_2).map Prod.snd).getD []
+
+example : familyRoute fs
+    ⟨[⟨(0,[]),true⟩],(1,[]),[((0,memberPath 1),(1,memberPath 2))],[],[],[]⟩ = false :=
+  by decide +kernel
+
+-- Keep the route unchanged but require the second recursive field to
+-- meet the first region on return. No placement of loan ends can help.
+private def wrong : Regions where
+  region s := if s == (1,memberPath 2) then some 0 else region 2 s
+
+private def bad (i : Nat) :=
+  let e := facts i
+  if i = 2 then {e with info := {e.info with regions := wrong}} else e
+
+private def relay : Route :=
+  let paths := [memberPath 1, memberPath 2, .right :: field 1, second]
+  ⟨[⟨(0,[]),true⟩],(1,[]),paths.map (fun p => ((0,p),(1,p))),[],[],[]⟩
+
+theorem independent : ¬ LinkedCrateCoverage source bad := by
+  intro all
+  obtain ⟨f,_,ok⟩ := all.2 2 (by decide)
+  have h := entry_region _ f [(0,relay)] relay (0,memberPath 2) (1,memberPath 2) ok
+    (by decide +kernel) (.head _) (.tail _ (.head _))
+  change wrong.Satisfies (some (.input (0,memberPath 2))) (some 0) at h
+  obtain ⟨a,eq,bound⟩ := h
+  have only (i j : Nat) (h : Outlives wrong i j) : i = j := by
+    induction h with
+    | refl => rfl
+    | declared h => contradiction
+    | trans _ _ ia ib => exact ia.trans ib
+  have same := only _ _ bound
+  subst a
+  change some (1 : Nat) = some 0 at eq
+  contradiction
+
+end Recursive

@@ -1,8 +1,10 @@
 -- Local: A checked Rust 1.100.1 loop updating and returning a reference through &mut.
-import Rust.Proofs.RustCoverage
+import Rust.Proofs.BorrowSafety.Origins
+import Rust.Proofs.BorrowSafety.Routes
+import Rust.Proofs.Coverage.LinkedCrate
 
 namespace Tests.Rust.StoreLoop
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open Rust.Translation Miri.MIR
 open Rattle.Typing (Side)
 set_option maxHeartbeats 2500000
@@ -228,7 +230,7 @@ private theorem blocks : InductiveBlocks src fn graph (fun b s => b < 4 ∧ Inv 
     | 3 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
     | 1 | 2 | _ + 4 => trivial
 
-theorem covered : CrateCoverage #[mir] (facts (some 0)) := by
+theorem covered : LinkedCrateCoverage #[mir] (facts (some 0)) := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -236,7 +238,8 @@ theorem covered : CrateCoverage #[mir] (facts (some 0)) := by
 
 -- The loop can exit immediately. Checking only that path would miss
 -- the first store, which is reached after a single copy of the test.
-private theorem required {region : Option Nat} (h : CrateCoverage #[mir] (facts region))
+private theorem required {region : Option Nat}
+    (h : LinkedCrateCoverage #[mir] (facts region))
     : region = some 0 := by
   obtain ⟨f,eq,safe⟩ := h.2 0 (by decide)
   have lowered : linkedFunction #[mir] 0 = some fn := by decide +kernel
@@ -257,7 +260,8 @@ private theorem required {region : Option Nat} (h : CrateCoverage #[mir] (facts 
     store_lifetime source _ store ok (by decide) rfl value cell (.head _) rfl
   have supplied : (Flow.initial source fn).lookup value = some (input value) := rfl
   cases Option.some.inj (supplied.symm.trans get)
-  rcases origin with bad|⟨root,a,fromRoot,name,bound⟩
+  rcases origin with bad|bad|⟨root,a,fromRoot,name,bound⟩
+  · contradiction
   · contradiction
   obtain rfl : value = root := Root.input.inj (Option.some.inj fromRoot)
   have noBounds : ∀ {x y}, Outlives source.regions x y → x = y := by
@@ -269,12 +273,12 @@ private theorem required {region : Option Nat} (h : CrateCoverage #[mir] (facts 
   exact dest.trans
     (congrArg some ((noBounds bound).symm.trans (Option.some.inj name).symm))
 
-theorem missing_region : ¬ CrateCoverage #[mir] (facts none) :=
+theorem missing_region : ¬ LinkedCrateCoverage #[mir] (facts none) :=
   fun h => nomatch required h
 
 -- The destination has a named lifetime. The replacement has a distinct
 -- lifetime with no outlives edge, as in the short variant of ref_store.rs.
-theorem too_short : ¬ CrateCoverage #[mir] (facts (some 1)) := by
+theorem too_short : ¬ LinkedCrateCoverage #[mir] (facts (some 1)) := by
   intro h
   have bad := required h
   contradiction
@@ -282,7 +286,7 @@ theorem too_short : ¬ CrateCoverage #[mir] (facts (some 1)) := by
 end Tests.Rust.StoreLoop
 
 namespace Tests.Rust.StoreLoop
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open Rust.Translation Miri.MIR
 set_option maxHeartbeats 3000000
 
@@ -387,7 +391,7 @@ private theorem canReturn
 end Tests.Rust.StoreLoop
 
 namespace Tests.Rust.StoreLoop
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 3000000
 
 private theorem canReadBack : CanRoute description released load := by

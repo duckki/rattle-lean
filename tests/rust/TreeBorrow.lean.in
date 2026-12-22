@@ -1,6 +1,6 @@
 -- Local: Packing the recursive tree in tree.rs preserves all possible origins.
 namespace TreeBorrow
-open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 5000000
 
 def crate := #[RustMir.input_0]
@@ -70,7 +70,7 @@ private theorem canPack : CanRoute src env pack := by
   · intro s t d hs ht _
     obtain ⟨es,ks,ls⟩ := member ((link _ _).mp hs).1
     obtain ⟨et,_,lt⟩ := member ((link _ _).mp ht).1
-    exact ⟨ks,rfl,origin s,origin t,ls,lt,rfl,congrArg (fun x => some (some x)) (es.trans et.symm),rfl⟩
+    exact ⟨ks,rfl,origin s,origin t,ls,lt,rfl,congrArg (fun x => some (Root.input (x,[]))) (es.trans et.symm),rfl⟩
   · intro item h
     rw [show src.components pack.dest = [(payload,false)] by decide +kernel] at h
     obtain rfl := List.mem_singleton.mp h
@@ -81,7 +81,7 @@ private theorem canPack : CanRoute src env pack := by
     exact ⟨⟨_,.head _,es.symm,by simp⟩,by decide,origin s,false,ls,ready _ _,
       ks,by decide +kernel,⟨0,rfl,.refl _⟩,by simp⟩
 
-theorem covered : CrateCoverage crate (facts shared) := by
+theorem covered : LinkedCrateCoverage crate (facts shared) := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -98,7 +98,7 @@ theorem covered : CrateCoverage crate (facts shared) := by
         split at h <;> try contradiction
         rename_i eq
         have eq := eq_of_beq eq
-        rw [eq]
+        rw [eq,ite_eq_right (by decide +kernel)]
         exact ⟨origin leaf,.input leaf,by decide +kernel,ready _ _,rfl,by decide,rfl,0,rfl,.refl _⟩
   · intro j _
     match j with
@@ -120,7 +120,7 @@ theorem covered : CrateCoverage crate (facts shared) := by
 private def distinct : Regions where
   region s := if s = child 1 then some 1 else some 0
 
-theorem conflicting_regions : ¬ CrateCoverage crate (facts distinct) := by
+theorem conflicting_regions : ¬ LinkedCrateCoverage crate (facts distinct) := by
   intro h
   obtain ⟨f,linked,safe⟩ := h.2 0 (by decide)
   have same : f = fn := Option.some.inj (linked.symm.trans (by decide +kernel))

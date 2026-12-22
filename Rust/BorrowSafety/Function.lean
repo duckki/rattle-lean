@@ -9,14 +9,20 @@ open Rattle.Language (Function Local local_types)
 open Rattle.Typing (Side Key)
 open Places
 
+/-- Which input locals may supply a reference that outlives the result.
+    The caller supplies this lifetime relation with the source permissions. -/
+abbrev OutlivesResult := Local → Prop
+
 /-- The input graph records source order. Reference types, place permissions
     and the result's permitted input lifetimes come from the typed source.
     The graph is fixed independently of any proposed loan ends. -/
 structure Source where
   accesses : Function → Graph Event
+  -- Multiple static rows can correspond to the same runtime arm.
+  arm : Nat → Nat := id
   permissions : Local → Path → Permissions
   reference : Local → Option Bool
-  outlivesResult : Local → Prop
+  outlivesResult : OutlivesResult
   -- Only a normal return transfers the result to the caller.
   returnsAt : Nat → Bool := fun _ => true
   fields : Local → List (Path × Bool) := fun _ => []
@@ -39,13 +45,15 @@ def Source.contains (src : Source) (i : Local) (p : Path) : Bool :=
 def Source.components (src : Source) (s : Slot) : List (Slot × Bool) :=
   let root := (src.reference s.1).toList.map fun m => ((s.1,[]),m)
   let fields := (src.fields s.1).map fun (p,m) => ((s.1,p),m)
-  (root ++ fields).filter fun item => decide (under s item.1)
+  (root ++ fields).filter fun item => decide (Under s item.1)
 
 -- Loan annotations preserve the order of the underlying MIR accesses.
 -- Assignment to a reference local must identify its source. A reservation
 -- permits shared reads until activation and cannot itself be dereferenced.
 inductive Step where
   | read (i : Local) (path : Path) (move : Bool)
+  | inspect (i : Local) (path : Path)
+  | deinit (i : Local)
   | destroy (i : Local) (path : Path)
   | write (i : Local) (path : Path)
   | borrow (loan : Loan)
@@ -58,6 +66,8 @@ inductive Step where
 
 def Step.events : Step → List Event
   | .read i path move => [(i,⟨path,readMode move⟩)]
+  | .inspect i path => [(i,⟨path,.inspect⟩)]
+  | .deinit i => [(i,⟨[],.deinit⟩)]
   | .destroy i path => [(i,⟨path,.destroy⟩)]
   | .write i path => [(i,⟨path,.write⟩)]
   | .borrow a => [a.issue,a.bindChild]
@@ -120,13 +130,15 @@ structure Environment where
 
 def Environment.origins (env : Environment) (i : Local) := env.lookup (i,[])
 
-def initial (src : Source) (f : Function) : Environment where
+def initialAt (src : Source) (arity : Nat) : Environment where
   lookup slot :=
-    if slot.1 < f.parameters.length then
+    if slot.1 < arity then
       (src.kind slot).map fun _ => ⟨some (.input slot),[],true⟩
     else
       none
   active _ := none
+
+def initial (src : Source) (f : Function) := initialAt src f.parameters.length
 
 def expire (env : Environment) (k : Key) : Environment where
   lookup slot :=
@@ -149,17 +161,17 @@ def Via (src : Source) (env : Environment) (i : Local) (exclusive : Bool) :=
 
 -- Each dereference crosses a distinct typed slot. A write behind a
 -- shared reference is forbidden even when the innermost reference is mutable.
-def through (src : Source) (env : Environment) (i : Local) (exclusive : Bool) (pre : Path)
+def Through (src : Source) (env : Environment) (i : Local) (exclusive : Bool) (pre : Path)
     : Path → Prop
   | [] => True
   | .behind :: tail =>
       ViaSlot src env (i,pre) exclusive
-      ∧ through src env i exclusive (pre ++ [.behind]) tail
-  | side :: tail => through src env i exclusive (pre ++ [side]) tail
+      ∧ Through src env i exclusive (pre ++ [.behind]) tail
+  | side :: tail => Through src env i exclusive (pre ++ [side]) tail
 
 def Reachable (src : Source) (env : Environment) (i : Local) (path : Path)
     (exclusive : Bool) :=
-  src.contains i path = false ∧ through src env i exclusive [] path
+  src.contains i path = false ∧ Through src env i exclusive [] path
 
 -- Remember the innermost source region and every loan on the way to it.
 -- Taking &r borrows the local slot. Only &*r inherits r's input lifetime.
@@ -177,7 +189,7 @@ def originOf (env : Environment) (a : Loan) : Origin :=
 -- reference read through a dereference still requires all outer loans.
 def OperandOk (src : Source) (env : Environment) (a : Input) :=
   if src.contains a.slot.1 a.slot.2 then
-    through src env a.slot.1 false [] a.slot.2
+    Through src env a.slot.1 false [] a.slot.2
     ∧ ∀ item ∈ src.components a.slot,
         (if env.absent item.1 then
             src.conditional a.slot item.1 = true
@@ -187,7 +199,7 @@ def OperandOk (src : Source) (env : Environment) (a : Input) :=
   else
     Reachable src env a.slot.1 a.slot.2 false
 
-def FromInput (r : Route) (s : Slot) := ∃ a ∈ r.inputs, under a.slot s
+def FromInput (r : Route) (s : Slot) := ∃ a ∈ r.inputs, Under a.slot s
 
 -- For a chain of &mut *parent reborrows every view names the same
 -- pointee. Require the original parent binding and region at each hop.
@@ -212,7 +224,7 @@ def StoreChain (src : Source) (env : Environment) (root : Option Root) (dest : S
 -- For a slot reached via a reborrow, updating only the child's view
 -- would leave a stale reference at the parent when the loan ends.
 def StoreThrough (src : Source) (env : Environment) (r : Route) :=
-  through src env r.dest.1 true [] r.dest.2
+  Through src env r.dest.1 true [] r.dest.2
   ∧ (src.contains r.dest.1 r.dest.2 = true
       → (∀ o ∈ parents env r.dest.1 [] r.dest.2,
           (o.keys = [] ∧ o.root.isSome)
@@ -238,7 +250,7 @@ def Uniform (src : Source) (env : Environment) (r : Route) :=
           env.lookup s = some a
           ∧ env.lookup t = some b
           ∧ a.keys = b.keys
-          ∧ a.root.map Root.parameter = b.root.map Root.parameter
+          ∧ a.root.map Root.group = b.root.map Root.group
           ∧ a.root.bind src.regions.ofRoot = b.root.bind src.regions.ofRoot
 
 def CanRoute (src : Source) (env : Environment) (r : Route) :=
@@ -248,14 +260,14 @@ def CanRoute (src : Source) (env : Environment) (r : Route) :=
   ∧ (∀ item ∈ src.components r.dest,
       if item.1 ∈ r.inactive then
         src.conditional r.dest item.1 = true
-      else if item.1 ∈ r.statics then
-        item.2 = false
+      else if item.1 ∈ r.constants.map Prod.fst then
+        item.2 = decide (item.1 ∈ r.fresh)
       else
         ∃ s, (s,item.1) ∈ r.links)
   ∧ (∀ s dst,
       (s,dst) ∈ r.links
       → FromInput r s
-        ∧ under r.dest dst
+        ∧ Under r.dest dst
         ∧ (if env.absent s then
               src.conditional r.dest dst = true
             else
@@ -266,18 +278,26 @@ def CanRoute (src : Source) (env : Environment) (r : Route) :=
                 ∧ src.kind dst = some m
                 ∧ src.regions.Satisfies o.root (src.regions.region dst)
                 ∧ (m = true → ∀ other, (s,other) ∈ r.links → other = dst)))
-  ∧ (∀ dst ∈ r.statics,
-      under r.dest dst
-      ∧ src.kind dst = some false
+  ∧ (∀ dst ∈ r.constants.map Prod.fst,
+      Under r.dest dst
+      ∧ src.kind dst = some (decide (dst ∈ r.fresh))
       ∧ dst ∉ r.inactive
-      ∧ dst ∉ r.links.map Prod.snd)
-  ∧ (∀ s region,
-      (s,region) ∈ r.requires
+      ∧ dst ∉ r.links.map Prod.snd
+      ∧ (dst ∈ r.threads
+          → dst ∉ r.statics ∧ Side.behind ∉ dst.2 ∧ src.regions.region dst = none)
+      ∧ (dst ∈ r.fresh → dst ∉ r.statics ∧ dst ∉ r.threads))
+  ∧ (∀ s req,
+      (s,req) ∈ r.requires
       → FromInput r s
-        ∧ ∃ o,
-            env.lookup s = some o
-            ∧ Ready env o
-            ∧ src.regions.Satisfies o.root (some region))
+        ∧ match req with
+          | .region region =>
+              ∃ o,
+                env.lookup s = some o
+                ∧ Ready env o
+                ∧ src.regions.Satisfies o.root (some region)
+          | .outsideFrame =>
+              (env.absent s = true ∧ env.lookup s = none)
+              ∨ ∃ o root, env.lookup s = some o ∧ Ready env o ∧ o.root = some root)
 
 -- Always read the pre-assignment environment. Moving both halves of
 -- a tuple into the opposite positions must not overwrite the second input.
@@ -289,9 +309,9 @@ def route (env : Environment) (r : Route) : Environment :=
           match r.links.find? (fun pair => pair.2 == slot) with
           | some pair => env.absent pair.1
           | none =>
-              if under r.dest slot then
+              if Under r.dest slot then
                 decide (slot ∈ r.inactive)
-              else if r.inputs.any (fun a => a.move && decide (under a.slot slot)) then
+              else if r.inputs.any (fun a => a.move && decide (Under a.slot slot)) then
                 false
               else
                 env.absent slot
@@ -300,9 +320,16 @@ def route (env : Environment) (r : Route) : Environment :=
           match r.links.find? (fun pair => pair.2 == slot) with
           | some pair => env.lookup pair.1
           | none =>
-              if under r.dest slot then
-                if slot ∈ r.statics then some ⟨some .static,[],true⟩ else none
-              else if r.inputs.any (fun a => a.move && decide (under a.slot slot)) then
+              if Under r.dest slot then
+                if slot ∈ r.fresh then
+                  some ⟨some .fresh,[],true⟩
+                else if slot ∈ r.statics then
+                  some ⟨some .static,[],true⟩
+                else if slot ∈ r.threads then
+                  some ⟨some .thread,[],true⟩
+                else
+                  none
+              else if r.inputs.any (fun a => a.move && decide (Under a.slot slot)) then
                 none
               else
                 env.lookup slot
@@ -333,22 +360,28 @@ def writeThrough (env : Environment) (r : Route) : Environment :=
       absent := fun s => next.absent (view env r.dest s)
   }
 
-abbrev Root.inScope (f : Function) : Root → Prop
-  | .input s => s.1 < f.parameters.length
-  | .static => True
+abbrev Root.Within (arity : Nat) : Root → Prop
+  | .input s => s.1 < arity
+  | .static | .fresh | .thread => True
 
-abbrev Root.mayReturn (src : Source) (slot : Slot) : Root → Prop
+abbrev Root.InScope (f : Function) := Root.Within f.parameters.length
+
+abbrev Root.MayReturn (src : Source) (slot : Slot) : Root → Prop
   | .input s => src.outlivesResult s.1
   | .static => src.kind slot = some false
+  | .fresh => True
+  | .thread => False
 
-def Escapes (src : Source) (f : Function) (env : Environment) (slot : Slot) :=
+def EscapesAt (src : Source) (arity : Nat) (env : Environment) (slot : Slot) :=
   ∃ o root,
     env.lookup slot = some o
     ∧ Ready env o
     ∧ o.root = some root
-    ∧ Root.inScope f root
-    ∧ Root.mayReturn src slot root
+    ∧ Root.Within arity root
+    ∧ Root.MayReturn src slot root
     ∧ src.regions.Satisfies (some root) (src.regions.region slot)
+
+def Escapes (src : Source) (f : Function) := EscapesAt src f.parameters.length
 
 -- Rebinding a child replaces its entire view of the pointee. Nested
 -- slots carry the origin of their own reference value. To reach them
@@ -376,7 +409,7 @@ def CanIssue (src : Source) (env : Environment) (a : Loan) :=
   env.active a.key = none
   ∧ a.owner ≠ a.child
   ∧ src.reference a.child = some a.mutable
-  ∧ through src env a.owner a.mutable [] a.path
+  ∧ Through src env a.owner a.mutable [] a.path
   ∧ src.regions.Satisfies (originOf env a).root (src.regions.region (a.child,[]))
 
 -- The field must be inside the local value. A write through a
@@ -387,14 +420,20 @@ def CanIssueField (src : Source) (env : Environment) (a : Loan) (dest : Path) :=
   ∧ Side.behind ∉ dest
   ∧ (a.owner ≠ a.child ∨ (¬ dest <+: a.path) ∧ (¬ a.path <+: dest))
   ∧ src.kind (a.child,dest) = some a.mutable
-  ∧ through src env a.owner a.mutable [] a.path
+  ∧ Through src env a.owner a.mutable [] a.path
   ∧ src.regions.Satisfies (originOf env a).root (src.regions.region (a.child,dest))
 
-def Allowed (src : Source) (f : Function) (env : Environment) : Step → Prop
+def AllowedAt (src : Source) (arity : Nat) (env : Environment) : Step → Prop
   -- A standalone move consumes its value (in particular at a Drop).
   -- A move into another place is checked simultaneously by CanRoute.
   -- An unwinding call also evaluates copies, without writing a result.
   | .read i path move => OperandOk src env ⟨(i,path),move⟩
+  -- A fake read needs a live place, without duplicating references.
+  | .inspect i path => OperandOk src env ⟨(i,path),true⟩
+  -- Storage ends can invalidate the local and its fields. A reborrow
+  -- of an external pointee may continue after the reference slot dies.
+  | .deinit i =>
+      ∀ k a, env.active k = some a → a.loan.owner = i → Side.behind ∈ a.loan.path
   -- A compiler-owned saved field is destroyed through the original
   -- exclusive frame pointer. A reborrow could leave a stale parent view.
   -- No reference component is discarded by this operation.
@@ -413,27 +452,30 @@ def Allowed (src : Source) (f : Function) (env : Environment) : Step → Prop
   | .activate a =>
       env.active a.key = some ⟨a,true⟩
       ∧ env.origins a.child = some (originOf env a)
-      ∧ through src env a.owner true [] a.path
+      ∧ Through src env a.owner true [] a.path
   | .finish i k => ∃ a r, env.active k = some ⟨a,r⟩ ∧ a.owner = i
   | .route r => CanRoute src env r
   | .giveBack i =>
-      i = f.parameters.length
+      i = arity
       ∧ ∀ p m,
           src.kind (i,p) = some m
           → if src.conditional (i,[]) (i,p) && env.absent (i,p) then
               env.lookup (i,p) = none
             else
-              Escapes src f env (i,p)
+              EscapesAt src arity env (i,p)
+
+def Allowed (src : Source) (f : Function) := AllowedAt src f.parameters.length
 
 def consume (env : Environment) (s : Slot) : Environment :=
   {
     env with
-      lookup := fun t => if under s t then none else env.lookup t
-      absent := fun t => if under s t then false else env.absent t
+      lookup := fun t => if Under s t then none else env.lookup t
+      absent := fun t => if Under s t then false else env.absent t
   }
 
 def update (env : Environment) : Step → Environment
   | .read i path true => consume env (i,path)
+  | .deinit i => consume env (i,[])
   | .borrow a => issue env a false
   | .borrowField a head tail => issue env a false (head :: tail)
   | .reserve a => issue env a true
@@ -454,13 +496,13 @@ def actual (u : Use) : Bool :=
   | .endLoan _ => false
   | _ => true
 
-def Uses (xs : List Step) (i : Local) := onLocal i (xs.flatMap Step.events)
+def uses (xs : List Step) (i : Local) := onLocal i (xs.flatMap Step.events)
 
 def Coherent (src : Source) (f : Function) (g : Graph Step) :=
   Matches src f g ∧ ∀ xs, PrefixOf g 0 xs → Follows src f (initial src f) xs
 
 def projection (f : Function) (g : Graph Step) : Describes Use :=
-  fun body i uses => body = f.body ∧ ∃ xs, PrefixOf g 0 xs ∧ Uses xs i = uses
+  fun body i trace => body = f.body ∧ ∃ xs, PrefixOf g 0 xs ∧ uses xs i = trace
 
 /-- Check a proposed placement of loan ends, including all finite
     prefixes of unbounded executions. -/
@@ -470,7 +512,7 @@ def Checks (src : Source) (f : Function) (g : Graph Step) :=
       PrefixOf g 0 xs
       → ∀ i,
           i < (local_types f).length
-          → AcceptsFrom (src.permissions i) (decide (i < f.parameters.length)) (Uses xs i)
+          → AcceptsFrom (src.permissions i) (decide (i < f.parameters.length)) (uses xs i)
 
 /-- A static result summary covers the specified component on every normal
     return, for the same placement of loan ends used to check the callee. -/
@@ -479,7 +521,9 @@ def ReturnsStatic (src : Source) (f : Function) (g : Graph Step) (p : Path) :=
     PrefixOf g 0 (xs ++ [.giveBack f.parameters.length])
     → let env := xs.foldl update (initial src f)
       ∃ o,
-        env.lookup (f.parameters.length,p) = some o ∧ Ready env o ∧ o.root = some .static
+        env.lookup (f.parameters.length,p) = some o
+        ∧ Ready env o
+        ∧ (o.root = some .static ∨ o.root = some .fresh)
 
 end Rust.Borrow.Flow
 

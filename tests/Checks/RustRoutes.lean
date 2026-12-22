@@ -197,10 +197,25 @@ private theorem short_bound {i j : Nat} (h : Outlives short.regions i j)
 
 example : ¬ Rust.BorrowSafe short fn := by
   intro safe
-  have path : Rust.Correctness.Returns (short.accesses fn) short.returnsAt 0 :=
+  have path : Rust.Borrow.Flow.Returns (short.accesses fn) short.returnsAt 0 :=
     .here (xs := steps.flatMap Step.source) (by decide +kernel) rfl
-  rcases component_lifetime _ _ safe path (field 1) true rfl rfl with ⟨⟨i,p⟩,_,root,fit⟩|⟨bad,_⟩
-  case inr => contradiction
+  rcases component_lifetime _ _ safe path (field 1) true rfl rfl with ⟨⟨i,p⟩,_,root,fit⟩|seen
+  case inr =>
+    obtain ⟨b,prior,table,n,r,path,found,mem,lasting⟩ := seen
+    have only : ∀ j xs, Rust.Borrow.Flow.Reaches (short.accesses fn) j xs → j = 0 := by
+      intro j xs h
+      induction h with
+      | entry => rfl
+      | edge _ row step ih =>
+          rw [ih] at row
+          have pathRow : short.accesses fn 0 = some (steps.flatMap Step.source,[]) := by decide +kernel
+          cases Option.some.inj (pathRow.symm.trans row)
+          contradiction
+    obtain rfl := only b prior path
+    have routes : short.routes 0 = some [(4,pack true)] := by decide +kernel
+    cases Option.some.inj (found.symm.trans routes)
+    cases List.mem_singleton.mp mem
+    exact lasting rfl
   change i = 0 at root
   subst i
   obtain ⟨n,eq,reach⟩ := fit
@@ -237,15 +252,16 @@ def forward (callee : DefId) : Rust.MIR.Function :=
 def contract (id : DefId) : BorrowInfo where
   call bb target :=
     if bb == 0 && target == id then
-      some ⟨[((0,[]),[])],[((0,[]),1)],[]⟩
+      some {returns := [((0,[]),[])],requires := [((0,[]),1)]}
     else
       none
   regions := ⟨fun s => some s.1,fun a b => b = a + 1⟩
 
-def fromCrate (crate : Rust.MIR.Crate) (i callee : Nat) :=
-  borrowSource crate i (fun _ _ => ⟨True,False⟩) (· = 0) (contract callee)
+def fromCrate (crate : Rust.MIR.Crate) (i callee : Nat)
+    (target : Option Function := linkedFunction crate i) :=
+  borrowSource crate i (fun _ _ => ⟨True,False⟩) (· = 0) (contract callee) target
 
-def pass : Route := {direct 0 1 false with requires := [((0,[]),1)]}
+def pass : Route := {direct 0 1 false with requires := [((0,[]),.region 1)]}
 
 private def graph : Graph Step
   | 0 => some ([.route pass],[1])
@@ -254,13 +270,13 @@ private def graph : Graph Step
 
 private def steps : List Step := [.route pass,.giveBack 1]
 
-theorem safe (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
-    (found : crate[idx]? = some (forward callee)) (arity : f.parameters.length = 1)
-    (bound : 1 < (local_types f).length)
+theorem safeTarget (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
+    (target : Option Function) (found : crate[idx]? = some (forward callee))
+    (arity : f.parameters.length = 1) (bound : 1 < (local_types f).length)
     (summary : routesAt (forward callee) (contract callee) 0 = some [(0,pass)])
-    (entry : (fromCrate crate idx callee).accesses f 0 = some (pass.events,[1]))
-    (exit : (fromCrate crate idx callee).accesses f 1 = some ([(1,⟨[],.move⟩)],[]))
-    : Rust.BorrowSafe (fromCrate crate idx callee) f := by
+    (entry : (fromCrate crate idx callee target).accesses f 0 = some (pass.events,[1]))
+    (exit : (fromCrate crate idx callee target).accesses f 1 = some ([(1,⟨[],.move⟩)],[]))
+    : Rust.BorrowSafe (fromCrate crate idx callee target) f := by
   unfold fromCrate borrowSource at *
   rw [found] at entry exit ⊢
   refine ⟨graph,linear_checks (xs := steps) ?_ ?_ ?_ ?_⟩
@@ -306,7 +322,7 @@ theorem safe (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
     · intro p m h
       cases p
       case cons => contradiction
-      exact ⟨o,.input (0,[]),rfl,⟨rfl,by simp [o]⟩,rfl,by simp [Root.inScope,arity],rfl,0,rfl,lifetime⟩
+      exact ⟨o,.input (0,[]),rfl,⟨rfl,by simp [o]⟩,rfl,by simp [Root.Within,arity],rfl,0,rfl,lifetime⟩
   · intro i _
     rw [arity]
     match i with
@@ -327,6 +343,15 @@ theorem safe (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
             obtain ⟨zs,eq⟩ := sub
             exact ⟨zs,congrArg (List.cons (Step.route pass)) eq⟩
         | edge get mem => cases get; contradiction
+
+theorem safe (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
+    (found : crate[idx]? = some (forward callee)) (arity : f.parameters.length = 1)
+    (bound : 1 < (local_types f).length)
+    (summary : routesAt (forward callee) (contract callee) 0 = some [(0,pass)])
+    (entry : (fromCrate crate idx callee).accesses f 0 = some (pass.events,[1]))
+    (exit : (fromCrate crate idx callee).accesses f 1 = some ([(1,⟨[],.move⟩)],[]))
+    : Rust.BorrowSafe (fromCrate crate idx callee) f := by
+  exact safeTarget _ _ _ _ (linkedFunction crate idx) found arity bound summary entry exit
 
 example (f : Function)
     : ¬ Rust.BorrowSafe (borrowSource #[forward 0] 0 (fun _ _ => ⟨True,False⟩) (· = 0))
@@ -594,7 +619,7 @@ end Tests.Rust.Routes
 -- Local: rustc 1.100.1 erases the entire reborrow of x in replace(x, *x).
 -- The caller never uses x again. Its last use can consume the reference.
 namespace Tests.Rust.Routes.Replace
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open _root_.Rust.Translation Miri.MIR Tests.Rust.Places
 open Rattle.Language (local_types)
 set_option maxHeartbeats 3500000
@@ -628,7 +653,7 @@ private def call (consume : Bool) : Route :=
 
 -- Literal Copy would duplicate a mutable reference. No graph, including
 -- one with different loan ends, can authorize this call operand.
-theorem literal_copy : ¬ CrateCoverage #[mir] (facts false) := by
+theorem literal_copy : ¬ LinkedCrateCoverage #[mir] (facts false) := by
   rintro ⟨_,covered⟩
   obtain ⟨f,_,safe⟩ := covered 0 (by decide)
   obtain ⟨_,ok⟩ := entry_route _ _ safe [(2,call false)] (by decide +kernel) 2 (call false) (.head _)
@@ -664,7 +689,7 @@ private theorem matched : Matches src caller blocks := by
       intro _ h
       contradiction
 
-theorem covered : CrateCoverage #[mir] (facts true) := by
+theorem covered : LinkedCrateCoverage #[mir] (facts true) := by
   refine ⟨by decide +kernel,?_⟩
   intro i h
   have : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ h)
@@ -710,3 +735,271 @@ theorem covered : CrateCoverage #[mir] (facts true) := by
         | edge get mem => cases get; contradiction
 
 end Tests.Rust.Routes.Replace
+
+namespace Tests.Rust.Routes.Tail
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places _root_.Rust.Translation
+open Miri.MIR
+set_option maxHeartbeats 3500000
+
+-- Both functions tail-call the same scalar-returning function. No
+-- returned alias or lifetime premise in its summary can distinguish them.
+private def caller (own : Bool) : Rust.MIR.Function :=
+  let info : SourceInfo := ⟨⟨0⟩,0⟩
+  let take : Statement := ⟨info,.Assign ⟨2,#[]⟩ (.Ref .Erased .Shared ⟨1,#[]⟩)⟩
+  let callee : Operand := .Constant ⟨⟨0⟩,none,.Val .ZeroSized 2⟩
+  let arg : Operand := .Move ⟨if own then 2 else 1,#[]⟩
+  let call := TerminatorKind.TailCall callee #[⟨⟨0⟩,arg⟩] ⟨0⟩
+  let bb : BasicBlock := ⟨if own then #[take] else #[],⟨info,call⟩,false⟩
+  let locals := if own then #[0,0,1] else #[0,1]
+  ⟨
+    "relay",
+    0,
+    #[.bool,.ref .Not 0,.fnDef (.direct 1 [])],
+    ⟨.Runtime .Optimized,1,none,locals,#[bb]⟩,
+    #[]
+  ⟩
+
+private def read : Rust.MIR.Function :=
+  let info : SourceInfo := ⟨⟨0⟩,0⟩
+  let get : Statement := ⟨info,.Assign ⟨0,#[]⟩ (.Use (.Copy ⟨1,#[.Deref]⟩) .Yes)⟩
+  ⟨
+    "read",
+    0,
+    #[.bool,.ref .Not 0],
+    ⟨.Runtime .Optimized,1,none,#[0,1], #[⟨#[get],⟨info,.Return⟩,false⟩]⟩,
+    #[]
+  ⟩
+
+private def crate (own : Bool) := #[caller own,read]
+
+private def src (own : Bool) :=
+  borrowSource (crate own) 0 (fun _ _ => ⟨False,False⟩) (fun _ => False)
+    {call := fun _ _ => some {returns := []}}
+
+private def invoke (i : Nat) : Route :=
+  ⟨[⟨(i,[]),true⟩],(1,[]),[],[((i,[]),.outsideFrame)],[],[]⟩
+
+private def result (own : Bool) : Option Rattle.Machine.Outcome := do
+  let mir ← (Rust.translate (crate own)).toOption
+  let (out,[]) ← (mir.interpret "relay" 2000 [.bool true]).toOption | none
+  return out
+
+#guard result true == some .faulted
+
+theorem rejects_local
+    : ∃ f, linkedFunction (crate true) 0 = some f ∧ ¬ Rust.BorrowSafe (src true) f := by
+  let f := (linkedFunction (crate true) 0).get (by decide +kernel)
+  refine ⟨f,Option.some_get _ |>.symm,?_⟩
+  exact local_tail _ _ 0 2 1 (invoke 2).events [1] (invoke 2) [(2,invoke 2)]
+    rfl (by decide +kernel) (by decide +kernel) (.head _) (.head _)
+
+private def graph : Graph Step
+  | 0 => some ([.route (invoke 0)],[1])
+  | 1 => some ([.read 1 [] true],[])
+  | _ => none
+
+theorem forwards_input
+    : ∃ f, linkedFunction (crate false) 0 = some f ∧ Rust.BorrowSafe (src false) f := by
+  let f := {(linkedFunction (crate false) 0).get (by decide +kernel) with parameters := [.non_null]}
+  refine ⟨
+    f,
+    by decide +kernel,
+    graph,
+    linear_checks (xs := [.route (invoke 0),.read 1 [] true]) ?_ ?_ ?_ ?_
+  ⟩
+  · refine ⟨fun i => i = 0 ∨ i = 1,.inl rfl,?_⟩
+    rintro _ (rfl|rfl)
+    · refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,by simp⟩
+      intro i u mem
+      simp [Step.events,invoke,Route.events,Input.event] at mem
+      rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
+    · refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,?_⟩
+      · intro i u mem
+        simp [Step.events] at mem
+        rw [mem.1]
+        decide +kernel
+      · intro _ h
+        contradiction
+  · let o : Origin := ⟨some (.input (0,[])),[],true⟩
+    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,by simp [invoke],by simp [invoke],?_⟩,⟨rfl,trivial⟩,trivial⟩
+    · intro op h
+      obtain rfl := List.mem_singleton.mp h
+      refine ⟨trivial,?_⟩
+      intro item mem
+      change item ∈ [((0,[]),false)] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨⟨o,false,rfl,⟨rfl,by simp [o]⟩,rfl,fun h => h⟩,by simp⟩
+    · intro item mem
+      contradiction
+    · intro s req h
+      simp [invoke] at h
+      obtain ⟨rfl,rfl⟩ := h
+      exact ⟨⟨_,.head _,by decide⟩,.inr ⟨o,_,rfl,⟨rfl,by simp [o]⟩,rfl⟩⟩
+  · intro j _
+    match j with
+    | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+  · intro ys path
+    cases path with
+    | stop row pre => cases row; exact pre.trans ⟨[.read 1 [] true],rfl⟩
+    | edge row step rest =>
+        cases row
+        obtain rfl := List.mem_singleton.mp step
+        cases rest with
+        | stop row pre => cases row; exact (List.prefix_append_right_inj _).mpr pre
+        | edge row step => cases row; contradiction
+
+end Tests.Rust.Routes.Tail
+
+namespace Tests.Rust.Routes.Wrapper
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open _root_.Rust.Translation Miri.MIR
+set_option maxHeartbeats 3500000
+
+private def info : SourceInfo := ⟨⟨0⟩,0⟩
+
+def shared : Rust.MIR.Function :=
+  let coerce : Statement := ⟨info,.Assign ⟨0,#[]⟩ (.Reborrow 2 .Not ⟨1,#[]⟩)⟩
+  ⟨
+    "as_shared",
+    0,
+    #[
+      .int .u8,
+      .ref .Not 0,
+      .aggregate (.adt "Shared" [1]) [1],
+      .ref .Mut 0,
+      .aggregate (.adt "Exclusive" [1]) [3]
+    ],
+    ⟨.Runtime .Optimized,1,none,#[2,4],#[⟨#[coerce],⟨info,.Return⟩,false⟩]⟩,
+    #[]
+  ⟩
+
+def exclusive : Rust.MIR.Function :=
+  let take (dst src : Nat) : Statement :=
+    ⟨info,.Assign ⟨dst,#[]⟩ (.Reborrow 2 .Mut ⟨src,#[]⟩)⟩
+  ⟨
+    "as_exclusive",
+    0,
+    #[.int .u8,.ref .Mut 0,.aggregate (.adt "Exclusive" [1]) [1]],
+    ⟨.Runtime .Optimized,1,none,#[2,2,2],#[⟨#[take 2 1,take 0 2],⟨info,.Return⟩,false⟩]⟩,
+    #[]
+  ⟩
+
+private def get (owner temp key : Nat) (unique : Bool) : Loan :=
+  ⟨owner,temp,key,field 0 ++ [.behind],unique⟩
+
+private def pack (temp dst : Nat) : Route :=
+  ⟨[⟨(temp,[]),true⟩],(dst,[]),[((temp,[]),(dst,field 0))],[],[],[]⟩
+
+-- The second reborrow crosses the first wrapper's field. Each move
+-- consumes a fresh reference temporary and leaves the owner intact.
+private def chain : List Step :=
+  [
+    .borrow (get 0 3 1 true),
+    .route (pack 3 2),
+    .borrow (get 2 4 3 true),
+    .route (pack 4 1),
+    .giveBack 1
+  ]
+
+example : sourceEvents exclusive {} 0 = some (chain.flatMap Step.source,[]) := by
+  decide +kernel
+
+example : routesAt exclusive {} 0 = some (routing chain 0) := by decide +kernel
+
+-- The loan expansion needs a unique parent and a single reference
+-- result. Execution copies bits independently of that analysis.
+private def noUnique := {shared with types := shared.types.set! 3 (.ref .Not 0)}
+
+private def pairResult :=
+  {shared with types := shared.types.set! 2 (.aggregate (.adt "Pair" [2]) [1,1])}
+
+#guard (Rust.translate #[noUnique]).isOk
+#guard !noUnique.expandReborrows.isOk
+#guard !pairResult.expandReborrows.isOk
+#guard (sourceEvents noUnique {} 0).isNone
+#guard (sourceEvents pairResult {} 0).isNone
+
+def facts (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives i := i = 0
+
+private def src := (facts 0).source #[shared] 0
+private def take := get 0 2 1 false
+private def steps : List Step := [.borrow take,.route (pack 2 1),.giveBack 1]
+private def arg : Root := .input (0,field 0)
+private def child : Origin := ⟨some arg,[1],true⟩
+
+-- No Copy or writes to the mutable wrapper are required. The reference
+-- returned inside Shared retains both the input field and the new loan.
+theorem shared_covered : LinkedCrateCoverage #[shared] facts := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  let f := (linkedFunction #[shared] 0).get (by decide +kernel)
+  have arity : f.parameters.length = 1 := by decide +kernel
+  let issued := issue (Flow.initial src f) take false
+  have argKind : src.kind (0,field 0) = some true := by decide +kernel
+  have resultKind : src.kind (1,field 0) = some false := by decide +kernel
+  have atChild : issued.lookup (2,[]) = some child := by
+    change some (originOf (Flow.initial src f) take) = some child
+    have fields : src.fields 0 = [(field 0,true)] := by decide +kernel
+    simp [originOf,take,get,parents,field,Flow.initial,initialAt,arity,Source.kind,fields,
+      child,arg]
+  have ready : Ready issued child := by
+    refine ⟨rfl,?_⟩
+    intro k mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨take,rfl⟩
+  refine ⟨f,(Option.some_get _).symm,single steps,single_checks ?_ ?_ ?_⟩
+  · refine ⟨fun i => i = 0,rfl,?_⟩
+    rintro _ rfl
+    refine ⟨steps,[],rfl,by decide +kernel,by simp,?_,?_,by decide +kernel,?_⟩
+    · intro i u h
+      simp [steps,take,get,Step.events,Loan.issue,Loan.bindChild,pack,Route.events,
+        Input.event]
+        at h
+      rcases h with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
+    · simp [steps]
+    · intro _ _; rw [arity]; rfl
+  · change Follows src f (Flow.initial src f) steps
+    refine ⟨⟨rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,?_,⟨arity.symm,?_⟩,trivial⟩
+    · refine ⟨⟨some arg,[],true⟩,true,?_,⟨rfl,by simp⟩,argKind,fun _ => rfl⟩
+      change (Flow.initial src f).lookup (0,field 0) = _
+      simp [Flow.initial,initialAt,arity,argKind,arg]
+    · refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack]⟩
+      · intro op h
+        obtain rfl := List.mem_singleton.mp h
+        refine ⟨trivial,?_⟩
+        intro item h
+        change item ∈ [((2,[]),false)] at h
+        obtain rfl := List.mem_singleton.mp h
+        exact ⟨⟨child,false,atChild,ready,rfl,id⟩,by simp⟩
+      · intro item mem
+        rw [show src.components (pack 2 1).dest = [((1,field 0),false)] by decide +kernel] at mem
+        obtain rfl := List.mem_singleton.mp mem
+        exact ⟨_,.head _⟩
+      · intro s dst pair
+        simp [pack] at pair
+        obtain ⟨rfl,rfl⟩ := pair
+        exact ⟨⟨_,.head _,by decide⟩,by decide,child,false,atChild,ready,rfl,resultKind,trivial,by simp⟩
+    · intro p m kind
+      cases p with
+      | nil => contradiction
+      | cons a p =>
+          change (src.fields 1).lookup (a :: p) = some m at kind
+          rw [show src.fields 1 = [(field 0,false)] by decide +kernel] at kind
+          by_cases h : a :: p = field 0
+          · rw [h]
+            simp only [show src.conditional (1,[]) (1,field 0) = false by decide +kernel,
+              Bool.false_and,Bool.false_eq_true,ite_false]
+            exact ⟨child,arg,atChild,ready,rfl,by simp [arg,Root.Within,arity],rfl,trivial⟩
+          simp [List.lookup,beq_eq_false_iff_ne.mpr h] at kind
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 1 | 2 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | _ + 3 => trivial
+
+end Tests.Rust.Routes.Wrapper

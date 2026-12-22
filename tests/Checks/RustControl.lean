@@ -1,7 +1,9 @@
 -- Local: Regression proofs for the Rust adaptation of Rattle.
 import Checks.RustTranslation
-import Rust.Translation.Paths
+import Rust.Translation.Projection.Paths
 import Rust.Proofs
+
+open Rust.Translation.Projection (localBlock)
 
 namespace Tests.Rust.Control
 
@@ -62,7 +64,7 @@ private theorem argument {arms : Arms} (locals : F.locals = local_types (graph a
   cases v <;> first | exact ⟨_,read⟩ | contradiction
 
 section Repeat
-open Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow.Places Rust.Coverage
 open Rust.Borrow.Flow (Source May Analyzed Analysis Step)
 
 private def labelsOfLoop (b : Nat) := b = 0 ∨ b = 1 ∨ b = 2
@@ -105,9 +107,9 @@ theorem repeat_analyzed : Analyzed repeatSource repeatIf := by
          · simp [info,labelsOfLoop])
       | (intro i _; match i with
          | 0 | 1 | _ + 2 =>
-           simp [info,May.entry,May.valid,May.permits,May.Includes,May.transfer,
-             Rust.Borrow.Flow.Uses,Step.events,onLocal,repeatSource,Rust.Borrow.Places.Typed,
-             Rust.Borrow.Authorized,marksPlace,Rust.Borrow.Flow.readMode])
+           simp [info,May.entry,May.Valid,May.Permits,May.Includes,May.transfer,
+             Rust.Borrow.Flow.uses,Step.events,onLocal,repeatSource,Rust.Borrow.Places.Typed,
+             Rust.Borrow.Authorized,MarksPlace,Rust.Borrow.Flow.readMode])
 
 private theorem repeat_rows (locals : F.locals = local_types repeatIf)
     (result : F.result = .scalar .bool)
@@ -134,7 +136,7 @@ theorem repeat_safe (entry : Entry laws s around goal repeatIf)
     (ledger : Z.typing.carried = S.logic.obligations Z.typing.thread.id [])
     : Safe laws s around goal
         (.about .to_go_on (.before_body repeatIf.body .in_function)) :=
-  Rust.Borrow.Flow.analysis_dispatch entry rfl
+  Rust.Compatibility.analysis_dispatch entry rfl
     (repeat_rows entry.locals (Option.some.inj entry.result.symm)) partialClaim ledger
     repeat_analyzed
 
@@ -298,7 +300,7 @@ def events (src : Rust.MIR.Function) (call : Bool) : Describes Use :=
     ∧ if i < 3 then PrefixOf (localBlock src (some 2) i) 0 xs else xs = []
 
 theorem covered (src : Rust.MIR.Function) (call : Bool) (seen : table src call)
-    : Rust.Correctness.Covered (some (if call then forward else repeatIf))
+    : Rust.Coverage.Covered (some (if call then forward else repeatIf))
         (events src call) perms := by
   refine ⟨_,rfl,?_⟩
   intro i hi
@@ -326,7 +328,7 @@ theorem covered (src : Rust.MIR.Function) (call : Bool) (seen : table src call)
   simp at bound
   cases call <;> simp at valid <;>
     rcases bound with rfl|rfl|rfl <;> rcases valid with rfl|rfl|rfl <;>
-    simp [inv,labels,atEntry,checkAt,AcceptsFrom,fromEntry,afterInitialization,
+    simp [inv,labels,atEntry,CheckAt,AcceptsFrom,fromEntry,afterInitialization,
       Option.elim,Accepts,Rust.Borrow.Places.Typed,perms,Authorized,Allowed,Accessible,
       afterUse,Rust.Borrow.Places.advance,available,CanRead,CanWrite] <;> rfl
 

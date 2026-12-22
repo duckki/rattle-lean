@@ -1,9 +1,11 @@
 -- Local: Lean regression checks for Rattle resources.
 import Rattle
 import Rust.Proofs
-import Rust.Translation.Paths
-import Rust.Translation.Borrow
+import Rust.Translation.Projection.Paths
+import Rust.Translation.Projection.Borrow
 import Checks.RustStorage
+
+open Rust.Translation.Projection (localBlock ordered paths walk)
 
 namespace Tests.Resources
 open Rattle Rattle.Assertions Rattle.Typing Rattle.Checker Rattle.Language
@@ -252,7 +254,8 @@ example : ¬ Safe laws state around goal (.about (.to_run load) .in_function) :=
 section Transfers
 open Rust.Borrow (Permissions Describes)
 open Rust.Borrow.Places
-open Rust.Transfers Rust.Correctness
+open Rust.Transfers Rust.Coverage
+open Rust.Compatibility (transfer_safe_of_borrow_safe reference_safe_of_borrow_safe)
 
 private def unrestricted (_ : Local) (_ : Path) : Permissions := ⟨True, True⟩
 
@@ -363,7 +366,7 @@ private theorem checked : Covered translated describes immutable := by
   | _ + 2 => trivial
 
 private theorem identity_typed
-    : TypedBody generic Tests.Rust.identity.body identityUses :=
+    : TypedTransfers generic Tests.Rust.identity.body identityUses :=
   .assign (c := .scalar .non_null) rfl (.read rfl (.inr rfl))
     (.ret (.read rfl (.inr rfl)))
 
@@ -415,7 +418,7 @@ private theorem borrowSafe : Rust.BorrowSafe identitySource Tests.Rust.identity 
 example
     : Safe rules state around goal
         (.about .to_go_on (.before_body Tests.Rust.identity.body .in_function)) := by
-  apply function_safety (entry _) identity_typed _ borrowSafe
+  apply transfer_safe_of_borrow_safe (entry _) identity_typed _ borrowSafe
   refine ⟨_,.stop graph,?_⟩
   intro i _
   match i with
@@ -435,7 +438,7 @@ example
     : Safe rules state around goal (.about .to_go_on (.before_body twice .in_function))
       ∧ ¬ Covered (some (fn twice)) (records (fn twice) (usesTwice .move)) unrestricted
       ∧ ¬ Covered (some (fn twice)) (records (fn twice) (usesTwice .copy)) immutable := by
-  have moved : TypedBody generic twice (usesTwice .move) :=
+  have moved : TypedTransfers generic twice (usesTwice .move) :=
     .assign (c := .scalar .non_null) rfl (.read rfl (.inr rfl)) (.ret (.read rfl (.inr rfl)))
   refine ⟨?_, ?_, ?_⟩
   · apply (transfer_initialization (entry twice) moved (realized twice)).mpr
@@ -447,7 +450,7 @@ example
       (fun _ _ _ => and_iff_right rfl) (realized twice)).mp h
     exact ((extra.2 0 (by decide)).2.2.1 [] (by simp)).1 (List.prefix_refl _)
   · intro h
-    have copied : TypedBody generic twice (usesTwice .copy) :=
+    have copied : TypedTransfers generic twice (usesTwice .copy) :=
       .assign (c := .scalar .non_null) rfl (.read rfl (.inl rfl)) (.ret (.read rfl (.inr rfl)))
     have extra := (transfer_equivalence (entry twice) copied
       (fun _ _ _ => and_iff_right rfl) (realized twice)).mp h
@@ -465,7 +468,7 @@ example
     : ¬ Safe rules state around goal
           (.about .to_go_on (.before_body selfRead .in_function)) := by
   intro safe
-  have typed : TypedBody generic selfRead usesSelf :=
+  have typed : TypedTransfers generic selfRead usesSelf :=
     .assign (c := .scalar .non_null) rfl (.read rfl (.inl rfl)) (.ret (.read rfl (.inr rfl)))
   have init := (transfer_initialization (entry selfRead) typed (realized selfRead)).mp safe
   exact Bool.noConfusion (init 1 (by decide))
@@ -688,7 +691,7 @@ example : ¬ PossibleAt S.logic State.Fresh.initial 0 State.Fresh.view readPre :
 -- A zero-byte read requires alignment alone, even without block provenance.
 example (p : Pointer) (a : Nat) (aligned : p.address % a = 0) (c : Claim)
     : Entails emp (Triples.performs S.logic c (.plain (.load p 0 a)) (fun _ => emp)) := by
-  have step := Rust.Read.load (L := S.logic) (m := claims) (size := 0) (q := .whole)
+  have step := Rust.References.Read.load (L := S.logic) (m := claims) (size := 0) (q := .whole)
     (xs := fun _ => .uninit) (F := emp) (c := c) (K := fun _ => emp) rfl aligned discard
   rw [sep_emp] at step
   exact step
@@ -1146,7 +1149,7 @@ private theorem storeBody
   refine .assign (d := .scalar .bool) (j := 2) (event := none) rfl
     (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
   refine .store (i := 0) (src := .copy 2) (.head _) (.base (ty := .bool) rfl) .whole rfl
-    Rust.Write.bool_storable (.read rfl (.inl rfl)) ?_
+    Rust.References.Write.bool_storable (.read rfl (.inl rfl)) ?_
   refine .read (i := 0) (j := 3) (.head _) (.base (ty := .bool) rfl) .whole rfl rfl ?_
   refine .finish (.assign (c := .scalar .bool) rfl (.read rfl (.inl rfl))
     (.ret (.read rfl (.inr rfl)))) ?_
@@ -1181,7 +1184,7 @@ private def StoreRun :=
     ∧ Trees.root storeCode = .op (.inl (.on_world put)) k
     ∧ Machine.perform D.target 0 put () (initial mem) = .done ((),next)
     ∧ Machine.perform D.target 0 (.plain (.load pointer 1 1)) () next = .done (after,out)
-    ∧ Rust.Read.Responds (k ()) (.plain (.load pointer 1 1)) after
+    ∧ Rust.References.Read.Responds (k ()) (.plain (.load pointer 1 1)) after
         (.returning (.bool true))
 
 private theorem store_run : StoreRun := by
@@ -1199,7 +1202,7 @@ private theorem store_run : StoreRun := by
       (t := run_statement ctx tys (.assign 2 (.operand (.constant .bool 1))) locals)
       (a := Flow.normally l) rfl]
     rfl
-  have writes : Rust.Read.Responds (run_statement ctx tys ps l) put () (.normally l) :=
+  have writes : Rust.References.Read.Responds (run_statement ctx tys ps l) put () (.normally l) :=
     ⟨_,rfl,rfl⟩
   obtain ⟨k,store,ok⟩ := writes
   rw [StoreRun,start]
@@ -1367,7 +1370,8 @@ private theorem fieldsBody
   refine .assign (d := .scalar .bool) (j := 2) (event := none) rfl
     (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
   refine .store (i := 0) (src := .copy 2) (.head _) (memberProjection 1 (by decide))
-    (fun p => ⟨_,sep_comm _ _⟩) rfl Rust.Write.bool_storable (.read rfl (.inl rfl)) ?_
+    (fun p => ⟨_,sep_comm _ _⟩) rfl Rust.References.Write.bool_storable
+    (.read rfl (.inl rfl)) ?_
   refine .read (i := 0) (j := 3) (exclusive := true) (.head _)
     (memberProjection 0 (by decide)) (fun p => ⟨_,rfl⟩) rfl rfl ?_
   refine .finish (.assign (c := .scalar .bool) rfl (.read rfl (.inl rfl))
@@ -1423,8 +1427,16 @@ private def lastSource (late : Bool) : Rust.MIR.Function :=
 example (i : Local)
     : paths (lastSource true) none i = paths (lastSource false) none i := by
   match i with
-  | 0 | 1 | 2 => rfl
-  | i + 3 => simp [paths,lastSource]; rfl
+  | 0 | 1 | 2 => decide +kernel
+  | i + 3 =>
+      have outside (late : Bool) : localBlock (lastSource late) none (i + 3) 0 = none := by
+        have beyond : i + 3 ≥ (lastSource late).body.locals.size := by
+          change i + 3 ≥ 3
+          exact Nat.le_add_left 3 i
+        simp [localBlock,beyond,guard]
+      change walk (localBlock (lastSource true) none (i + 3)) 2 0 = walk (localBlock (lastSource false) none (i + 3)) 2 0
+      rw [walk,walk,outside,outside]
+      rfl
 
 example : firstBorrow [(0,⟨[.behind],.share 1⟩),(2,⟨[],.write⟩),(2,⟨[],.copy⟩)] = none :=
   rfl
@@ -1468,8 +1480,8 @@ private theorem lastBody
   refine .assign (d := .scalar .bool) (j := 4) (event := none) rfl
     (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
   refine .store (i := 0) (start := 0) (src := .copy 4) (by decide)
-    (.base (ty := .bool) rfl) .whole rfl Rust.Write.bool_storable (.read rfl (.inl rfl))
-    ?_
+    (.base (ty := .bool) rfl) .whole rfl Rust.References.Write.bool_storable
+    (.read rfl (.inl rfl)) ?_
   refine .finish (.ret (.read rfl (.inr rfl))) ?_
   intro r _ _ u bank h
   let R := State.space Empty
@@ -1559,8 +1571,8 @@ private theorem lateBody
   refine .assign (d := .scalar .bool) (j := 3) (event := none) rfl
     (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
   refine .store (i := 0) (start := 0) (src := .copy 3) (by decide)
-    (.base (ty := .bool) rfl) .whole rfl Rust.Write.bool_storable (.read rfl (.inl rfl))
-    ?_
+    (.base (ty := .bool) rfl) .whole rfl Rust.References.Write.bool_storable
+    (.read rfl (.inl rfl)) ?_
   refine .read (i := 2) (j := 4) (.head _) (.base (ty := .bool) rfl) .whole rfl rfl ?_
   refine .endLoan (i := 0) (k := 1) ?_
   refine .finish (.assign (c := .scalar .bool) rfl (.read rfl (.inl rfl))
@@ -1747,7 +1759,7 @@ private def boundedRef : Contract := by
 
 private theorem addressFits : FitsOffset D boundedPair 1 := by
   intro p _
-  exact Rust.Read.right
+  exact Rust.References.Read.right
 
 private theorem secondField : Part D boundedPair (.scalar .bool) 1 true := by
   intro p
@@ -1801,13 +1813,13 @@ private theorem nestedBody (late : Bool)
     refine .assign (d := .scalar .bool) (j := 5) (event := none) rfl
       (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
     refine .store (i := 0) (start := 0) (src := .copy 5) (by decide) loc secondField rfl
-      Rust.Write.bool_storable (.read rfl (.inl rfl)) ?_
+      Rust.References.Write.bool_storable (.read rfl (.inl rfl)) ?_
     refine .finish (.ret (.read rfl (.inr rfl))) ?_
     exact post
   · refine .assign (d := .scalar .bool) (j := 4) (event := none) rfl
       (.constant (v := .bool true) rfl ⟨rfl,_,rfl⟩) ?_
     refine .store (i := 0) (start := 0) (src := .copy 4) (by decide) loc secondField rfl
-      Rust.Write.bool_storable (.read rfl (.inl rfl)) ?_
+      Rust.References.Write.bool_storable (.read rfl (.inl rfl)) ?_
     refine .read (i := 3) (start := 1) (j := 5) (by decide) (.base (ty := .bool) rfl)
       secondField rfl rfl ?_
     refine .endLoan (i := 2) (k := 2) (.endLoan (i := 0) (k := 1) ?_)
@@ -2036,7 +2048,7 @@ example
 private theorem checkedField
     : Safe (refLaws returningFrame returnedField boundedRef) state around goal
         (.about .to_go_on (.before_body returningFn.body .in_function)) := by
-  refine function_reference_safety ?_ (i := 0) (by decide) rfl ?_ returningBody ?_
+  refine reference_safe_of_borrow_safe ?_ (i := 0) (by decide) rfl ?_ returningBody ?_
     fieldSafe
   · refine ⟨rfl,rfl,?_⟩
     intro i hi
@@ -2060,12 +2072,12 @@ example
           (.about .to_go_on (.before_body returningFn.body .in_function)) := by
   refine ⟨fieldSafe,?_,checkedField⟩
   intro allowed
-  rcases result_lifetime _ _ allowed (.here graph rfl) rfl with ⟨_,_,bad⟩|⟨_,seen⟩
+  rcases result_lifetime _ _ allowed (.here graph rfl) rfl with ⟨_,_,bad⟩|⟨_,_,seen⟩
   · exact bad
   obtain ⟨b,prior,table,n,r,path,found,mem,_⟩ := seen
   have only
       : ∀ i xs,
-          Rust.Correctness.Reaches (forbidden.accesses returningFn) i xs → i = 0 := by
+          Rust.Borrow.Flow.Reaches (forbidden.accesses returningFn) i xs → i = 0 := by
     intro i xs h
     induction h with
     | entry => rfl

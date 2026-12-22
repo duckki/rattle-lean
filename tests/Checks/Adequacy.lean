@@ -153,7 +153,7 @@ private theorem load {p : Program} (noStatics : p.statics = []) : Started S p ma
 
 private theorem start : Initialized S program main := (load rfl).initialized
 
-example : Rust.NoFault program main := Rust.Proofs.noFault (S := S) verified start
+example : Rust.NoFault program main := Rust.Proofs.no_fault (S := S) verified start
 
 example (x events) (ends : Machine.MayEnd program main (.returned x) events)
     : x = .bool true := by

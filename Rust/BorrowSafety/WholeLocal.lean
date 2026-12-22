@@ -1,7 +1,7 @@
 -- Local: Rust borrow safety specification over Rattle MIR.
 module
 
-public import Rust.Logic.Access
+public import Rust.BorrowSafety.Access
 
 @[expose] public section
 namespace Rust.Borrow
@@ -35,6 +35,8 @@ def CanWrite (s : Facts) : Prop := s.exclusive = [] ∧ s.shared = []
 def Accepts (p : Permissions) (s : Facts) : List Access → Prop
   | [] => True
   | .copy :: rest => p.copyable ∧ CanRead s ∧ Accepts p s rest
+  | .inspect :: rest => CanRead s ∧ Accepts p s rest
+  | .deinit :: rest => CanWrite s ∧ Accepts p ⟨false,[],[]⟩ rest
   | .move :: rest =>
       s.initialized = true ∧ CanWrite s ∧ Accepts p ⟨false, [], []⟩ rest
   | .destroy :: rest =>
@@ -60,8 +62,8 @@ def facts (L : Loans) : Facts :=
 -- the local or lend it exclusively. A live exclusive loan also rules out reads.
 def Compatible (exclusive : Bool) : Access → Prop
   | .endLoan _ => True
-  | .copy | .share _ => exclusive = false
-  | .destroy | .move | .lend _ | .write => False
+  | .copy | .inspect | .share _ => exclusive = false
+  | .deinit | .destroy | .move | .lend _ | .write => False
 
 def Live (s : Facts) (exclusive : Bool) (k : Key) : Prop :=
   k ∈ if exclusive then s.exclusive else s.shared

@@ -11,7 +11,7 @@ private def facts : BorrowInfo where
 -- Poll is allowed to consume both references only under the supplied summary.
 example : (routesAt poll {} 22).isNone := by decide +kernel
 
-open Rust.Borrow Rust.Borrow.Flow Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Coverage
 set_option maxHeartbeats 6000000
 
 private def tag : Path := .behind :: field 1
@@ -115,8 +115,8 @@ private theorem matched : Matches src fn graph := by
   have bound : 20 ≤ (Rattle.Language.local_types fn).length := by decide +kernel
   have link : src.accesses fn = sourceEvents poll facts := by
     funext b
-    simp only [src,BorrowEvidence.source,borrowSource,linked,Option.bind_some,Option.bind_eq_bind]
-    simp [poll,RustMir.source,evidence,guard]
+    simp only [src,BorrowEvidence.source,Rust.Translation.Projection.bind,linked,Option.bind_some,Option.bind_eq_bind]
+    simp [poll,RustMir.source,evidence,BorrowEvidence.project,guard]
   let row (b : Nat) := (graph b).getD ([],[])
   have all : ∀ b ∈ live,
       (graph b).isSome = true ∧
@@ -193,20 +193,20 @@ private def histories : Nat → List (List Use)
   | _ => [[w,m]]
 
 private theorem localPaths {xs} (path : PrefixOf graph 0 xs) (i : Nat) :
-    ∃ ys ∈ histories i, Uses xs i <+: ys := by
+    ∃ ys ∈ histories i, uses xs i <+: ys := by
   obtain ⟨ys,mem,rest,rfl⟩ := fronts path (.head _)
-  have pref : Uses xs i <+: Uses (xs ++ rest) i := by simp [Uses,onLocal]
+  have pref : uses xs i <+: uses (xs ++ rest) i := by simp [uses,onLocal]
   by_cases hi : i < 20
   · have covered : (List.range 20).all (fun j =>
-       (runs 14 0).all (fun zs => (histories j).any ((Uses zs j).isPrefixOf ·))) = true :=
+       (runs 14 0).all (fun zs => (histories j).any ((uses zs j).isPrefixOf ·))) = true :=
       by decide +kernel
     simp only [List.all_eq_true,List.any_eq_true,List.isPrefixOf_iff_prefix,List.mem_range] at covered
     obtain ⟨zs,m,h⟩ := covered i hi _ mem
     exact ⟨zs,m,pref.trans h⟩
   · have bounded : (runs 14 0).all (fun zs =>
         (zs.flatMap Step.events).all (fun e => e.1 < 20)) = true := by decide +kernel
-    have empty : Uses (xs ++ rest) i = [] := by
-      unfold Uses onLocal
+    have empty : uses (xs ++ rest) i = [] := by
+      unfold uses onLocal
       rw [List.filter_eq_nil_iff.mpr, List.map_nil]
       intro e h
       have lt := of_decide_eq_true (List.all_eq_true.mp (List.all_eq_true.mp bounded _ mem) _ h)
@@ -236,7 +236,7 @@ private theorem frameOk : ∀ ys ∈ histories 17, AcceptsFrom (src.permissions 
   all_goals
     simp only [w,AcceptsFrom,fromEntry,Bool.false_eq_true,↓reduceIte,afterInitialization,
       Option.elim,Places.Accepts,initial_allowed,read,reset,released,finish,true_and,Typed,Authorized,
-      src,BorrowEvidence.source,borrowSource,evidence]
+      src,BorrowEvidence.source,Rust.Translation.Projection.bind,BorrowEvidence.project,borrowSource,evidence]
     try simp [child,tag,cap,release]
     try apply allowed_apart <;> decide
 
@@ -251,7 +251,7 @@ private theorem localsOk (i : Nat) :
     | exact True.intro
     | apply initial_allowed
     | (apply allowed_apart <;> decide)
-    | (simp [Typed,Authorized,src,BorrowEvidence.source,borrowSource,evidence,c,w,m,field] <;> done)
+    | (simp [Typed,Authorized,src,BorrowEvidence.source,Rust.Translation.Projection.bind,BorrowEvidence.project,borrowSource,evidence,c,w,m,field] <;> done)
     | apply And.intro
     | (simp [Accessible,w] <;> done)
     | (intro tail _; by_cases h : tail = [] <;> simp [advance,available,CanWrite,w,m,h])
@@ -259,7 +259,7 @@ private theorem localsOk (i : Nat) :
 -- A transfer of one live exclusive slot, possibly inside a wrapper.
 private def holds (env : Environment) (i : Nat) (p s : Path) :=
   src.contains i p = true ∧ src.components (i,p) = [((i,s),true)] ∧
-  through src env i false [] p ∧ under (i,p) (i,s) ∧ env.absent (i,s) = false ∧
+  Through src env i false [] p ∧ Under (i,p) (i,s) ∧ env.absent (i,s) = false ∧
   ViaSlot src env (i,s) true
 
 private theorem operand {env i p s} (h : holds env i p s) :
@@ -267,6 +267,9 @@ private theorem operand {env i p s} (h : holds env i p s) :
   obtain ⟨yes,one,outer,_,present,o,isMut,look,live,k,_⟩ := h
   simp only [OperandOk,yes,↓reduceIte,one,List.mem_singleton,forall_eq,present,Bool.false_eq_true]
   exact ⟨outer,⟨o,isMut,look,live,k,fun _ => by contradiction⟩,fun _ => by contradiction⟩
+
+private theorem moved {env i p s} (h : holds env i p s) :
+    Flow.Allowed src fn env (.read i p true) := operand h
 
 private theorem passed {env i p s j d} (h : holds env i p s)
     (out : src.components (j,[]) = [((j,d),true)])
@@ -342,7 +345,7 @@ private theorem loanReady (e : Environment) (eq : e.active 6 = some ⟨loan,fals
 private theorem held {env i p s o} (lookup : env.lookup (i,s) = some o)
     (live : Ready env o)
     (contains : src.contains i p = true) (components : src.components (i,p) = [((i,s),true)])
-    (outer : through src env i false [] p) (sub : under (i,p) (i,s))
+    (outer : Through src env i false [] p) (sub : Under (i,p) (i,s))
     (present : env.absent (i,s) = false) (kind : src.kind (i,s) = some true) :
     holds env i p s :=
   ⟨contains,components,outer,sub,present,o,true,lookup,live,kind,id⟩
@@ -352,7 +355,7 @@ private theorem accessFrame {env flag} (lookup : env.lookup (17,[]) = some (orig
   ⟨_,true,lookup,initialReady _ _,by decide +kernel,fun _ => rfl⟩
 
 private theorem readValue {env i p flag} (plain : src.contains i p = false)
-    (access : through src env i false [] p) : Flow.Allowed src fn env (.read i p flag) := by
+    (access : Through src env i false [] p) : Flow.Allowed src fn env (.read i p flag) := by
   change OperandOk src env ⟨(i,p),flag⟩
   rw [OperandOk,ite_eq_right (fun h => Bool.noConfusion (plain.symm.trans h))]
   exact ⟨plain,access⟩
@@ -454,8 +457,8 @@ private theorem childFlow (r : Bool) : flows (atChild r) 2 := by
       unfold frameLive
       cases r <;> decide +kernel
     · apply block rfl
-      · refine' ⟨operand (held (s := field 0) _ (loanReady _ _) _ _ trivial _ _ _),
-          operand (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _),
+      · refine' ⟨moved (held (s := field 0) _ (loanReady _ _) _ _ trivial _ _ _),
+          moved (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _),
           ⟨loan,false,_,rfl⟩,trivial⟩
         all_goals cases r <;> decide +kernel
       intro j hj
@@ -464,7 +467,7 @@ private theorem childFlow (r : Bool) : flows (atChild r) 2 := by
       unfold frameLive
       cases r <;> decide +kernel
   · apply block rfl
-    · refine' ⟨operand (held (s := []) _ (loanReady _ _) _ _ trivial _ _ _),
+    · refine' ⟨moved (held (s := []) _ (loanReady _ _) _ _ trivial _ _ _),
         ⟨loan,false,_,rfl⟩,trivial⟩
       all_goals cases r <;> decide +kernel
     intro j hj

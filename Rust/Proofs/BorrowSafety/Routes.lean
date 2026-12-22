@@ -1,0 +1,270 @@
+-- Local: Reachable transfers, writeback and lifetime requirements for escaping routes.
+module
+
+public import Rust.BorrowSafety.Analysis.Paths
+public import Rust.Proofs.BorrowSafety.Function
+
+@[expose] public section
+namespace Rust.Borrow.Flow
+open Places
+open Rattle.Language (Function local_types)
+
+variable {src : Source} {f : Function} {g : Graph Step}
+
+theorem routed {xs : List Step} {n offset : Nat} {r : Route}
+    (h : (n,r) ∈ routing xs offset)
+    : ∃ pre post,
+        xs = pre ++ .route r :: post ∧ n = offset + (pre.flatMap Step.source).length := by
+  induction xs generalizing offset with
+  | nil => contradiction
+  | cons e es ih =>
+      have later (h : (n,r) ∈ routing es (offset + e.source.length)) :
+          ∃ pre post, e :: es = pre ++ .route r :: post
+            ∧ n = offset + (pre.flatMap Step.source).length := by
+        obtain ⟨pre,post,eq,count⟩ := ih h
+        exact ⟨e :: pre,post,by rw [eq,List.cons_append],by simp [count,Nat.add_assoc]⟩
+      cases e <;> try exact later h
+      simp only [routing,List.mem_cons,Prod.mk.injEq] at h
+      rcases h with ⟨rfl,rfl⟩|h
+      · exact ⟨[],es,rfl,by simp⟩
+      · exact later h
+
+/-- A transfer must be legal in the environment reached by the exact
+    preceding source events, including its offset within the last block. -/
+theorem reachable_route
+    : ∀ src f,
+        Rust.BorrowSafe src f
+        → ∀ b prior,
+            Reaches (src.accesses f) b prior
+            → ∀ routes,
+                src.routes b = some routes
+                → ∀ n r,
+                    (n,r) ∈ routes
+                    → ∃ xs next before,
+                        src.accesses f b = some (xs,next)
+                        ∧ before.flatMap Step.source = prior ++ xs.take n
+                        ∧ Follows src f (Borrow.Flow.initial src f) before
+                        ∧ CanRoute src
+                            (before.foldl Borrow.Flow.update (Borrow.Flow.initial src f))
+                            r := by
+  rintro src f ⟨g,⟨⟨live,start,rows⟩,flow⟩,_⟩ b prior path routes eq n r h
+  have atBlock
+      : live b
+        ∧ ∃ past,
+            past.flatMap Step.source = prior
+            ∧ ∀ ys, PrefixOf g b ys → PrefixOf g 0 (past ++ ys) := by
+    clear eq
+    induction path with
+    | entry => exact ⟨start,[],rfl,fun _ h => h⟩
+    | edge _ row edge ih =>
+        obtain ⟨hi,past,history,ok⟩ := ih
+        obtain ⟨xs,next,get,raw,edges,_⟩ := rows _ hi
+        cases Option.some.inj (row.symm.trans raw)
+        refine ⟨edges _ edge,past ++ xs,by rw [List.flatMap_append,history],?_⟩
+        intro ys rest
+        rw [List.append_assoc]
+        exact ok _ (.edge get edge rest)
+  obtain ⟨hb,past,history,ok⟩ := atBlock
+  obtain ⟨xs,next,found,raw,_,_,_,actual,_⟩ := rows b hb
+  rw [actual] at eq
+  cases eq
+  obtain ⟨pre,post,rfl,count⟩ := routed h
+  have full := flow _ (ok _ (.stop found (List.prefix_refl _)))
+  rw [← List.append_assoc,follows_append] at full
+  refine ⟨_,_,past ++ pre,raw,?_,full.1,full.2.1⟩
+  simp [List.flatMap_append,history,count]
+
+/-- No placement of ends can bypass an assignment or call summary
+    in the entry block, even by changing the grouping of raw accesses. -/
+theorem entry_route
+    : ∀ src f,
+        Rust.BorrowSafe src f
+        → ∀ routes,
+            src.routes 0 = some routes
+            → ∀ n r, (n,r) ∈ routes → ∃ env, CanRoute src env r := by
+  intro src f safe routes get n r h
+  obtain ⟨_,_,_,_,_,_,allowed⟩ := reachable_route src f safe 0 [] .entry routes get n r h
+  exact ⟨_,allowed⟩
+
+/-- A prefix consisting only of copies cannot install a different
+    reference origin before the first transfer. -/
+theorem copies_preserve_origins
+    : ∀ src f xs,
+        Follows src f (Borrow.Flow.initial src f) xs
+        → (∀ e ∈ xs.flatMap Step.source, e.2.action = .copy)
+        → xs.foldl Borrow.Flow.update (Borrow.Flow.initial src f)
+          = Borrow.Flow.initial src f := by
+  intro src f xs
+  induction xs with
+  | nil => intros; rfl
+  | cons e es ih =>
+      intro ok all
+      have rest := fun a ha => all a (List.mem_append_right e.source ha)
+      cases e with
+      | read i p move =>
+          cases move
+          · exact ih ok.2 rest
+          · have bad := all _ (.head _)
+            contradiction
+      | borrow a | borrowField a _ _ =>
+          have bad := all a.issue (.head _)
+          cases he : a.mutable <;> simp [Loan.issue,he] at bad
+      | activate a =>
+          have bad := ok.1.1
+          contradiction
+      | finish i k =>
+          obtain ⟨_,_,bad,_⟩ := ok.1
+          contradiction
+      | route r =>
+          have bad := all (r.dest.1,⟨r.dest.2,.write⟩)
+            (List.mem_append_left _ (List.mem_append_right _ (.head _)))
+          contradiction
+      | _ =>
+          have bad := all _ (.head _)
+          contradiction
+
+/-- When the first access belongs to a transfer, every borrow-safety
+    witness must justify that transfer with the original input origins. -/
+theorem first_route
+    : ∀ src f,
+        Rust.BorrowSafe src f
+        → ∀ routes,
+            src.routes 0 = some routes
+            → ∀ r, (0,r) ∈ routes → CanRoute src (Borrow.Flow.initial src f) r := by
+  intro src f safe routes get r mem
+  obtain ⟨_,_,steps,_,order,ok,allowed⟩ :=
+    reachable_route src f safe 0 [] .entry routes get 0 r mem
+  rw [copies_preserve_origins src f steps ok (by simp [order])] at allowed
+  exact allowed
+
+/-- Every parent view of an exclusive reborrow sees the same component
+    and the same absence flag after a store, including after expiry. -/
+theorem store_writeback
+    : ∀ (env : Environment) (r : Route) j p,
+        r.dest.2.head? = some Rattle.Typing.Side.behind
+        → r.dest.2 <+: p
+        → j ∈ owners env r.dest.1
+        → ∀ key,
+            let next := expire (Borrow.Flow.update env (.route r)) key
+            next.lookup (j,p) = next.lookup (r.dest.1,p)
+            ∧ next.absent (j,p) = next.absent (r.dest.1,p) := by
+  intro env r j p behind sub owner key next
+  have full : p.isEmpty = false := by
+    cases p with
+    | nil => simp at sub; rw [sub] at behind; contradiction
+    | cons => rfl
+  have selected : view env r.dest (j,p) = (r.dest.1,p) := by
+    by_cases same : j = r.dest.1
+    · simp [view,same]
+    · simp [view,same,full,behind,sub,owner]
+  have direct : view env r.dest (r.dest.1,p) = (r.dest.1,p) := by simp [view]
+  simp only [next,expire,update,writeThrough,selected,direct,and_self]
+
+/-- A present reference stored through an exclusive input must have
+    an origin outside this frame and outlive the target's named region. -/
+theorem store_lifetime
+    : ∀ src env r,
+        CanRoute src env r
+        → Rattle.Typing.Side.behind ∈ r.dest.2
+        → src.contains r.dest.1 r.dest.2 = true
+        → ∀ s d,
+            (s,d) ∈ r.links
+            → env.absent s = false
+            → ∃ o b,
+                env.lookup s = some o
+                ∧ o.keys = []
+                ∧ src.regions.region d = some b
+                ∧ (o.root = some .static
+                    ∨ o.root = some .fresh
+                    ∨ ∃ root a,
+                        o.root = some (.input root)
+                        ∧ src.regions.region root = some a
+                        ∧ Outlives src.regions a b) := by
+  rintro src env r ⟨_,dest,_,_,links,_⟩ behind refs s d link present
+  obtain ⟨named,o,lookup,keys⟩ := ((dest.resolve_left (fun h => h behind)).2 refs).2 s d link present
+  obtain ⟨b,region⟩ := Option.isSome_iff_exists.mp named
+  have linked := (links s d link).2.2
+  rw [present,ite_eq_right (by decide : ¬ false = true)] at linked
+  obtain ⟨v,_,get,_,_,_,bound,_⟩ := linked
+  cases Option.some.inj (lookup.symm.trans get)
+  rw [region] at bound
+  refine ⟨_,b,lookup,keys,region,?_⟩
+  cases eq : o.root with
+  | none => rw [eq] at bound; exact False.elim bound
+  | some root =>
+      cases root with
+      | thread => rw [eq] at bound; exact False.elim bound
+      | static => exact .inl rfl
+      | fresh => exact .inr (.inl rfl)
+      | input slot =>
+          rw [eq] at bound
+          obtain ⟨a,name,outlives⟩ := bound
+          exact .inr (.inr ⟨slot,a,rfl,name,outlives⟩)
+
+private theorem unique_link {pairs : List (Slot × Slot)} {s t d : Slot}
+    (unique : (pairs.map Prod.snd).Nodup) (a : (s,d) ∈ pairs) (b : (t,d) ∈ pairs)
+    : s = t := by
+  induction pairs with
+  | nil => contradiction
+  | cons pair rest ih =>
+      obtain ⟨fresh,tail⟩ := List.nodup_cons.mp unique
+      rcases List.mem_cons.mp a with rfl|ha <;> rcases List.mem_cons.mp b with eq|b
+      · exact (Prod.mk.inj eq).1.symm
+      · exact False.elim (fresh (List.mem_map.mpr ⟨(t,d),b,rfl⟩))
+      · subst pair
+        exact False.elim (fresh (List.mem_map.mpr ⟨(s,d),ha,rfl⟩))
+      · exact ih tail ha b
+
+/-- If a routed result escapes, every source that can supply it has
+    a live external origin that satisfies the result lifetime. -/
+theorem alternative_escape
+    : ∀ src f env r,
+        CanRoute src env r
+        → ∀ s d,
+            (s,d) ∈ r.links
+            → Escapes src f (route env r) d
+            → ∃ o root,
+                env.lookup s = some o
+                ∧ Ready env o
+                ∧ o.root = some root
+                ∧ Root.InScope f root
+                ∧ Root.MayReturn src d root
+                ∧ src.regions.Satisfies (some root) (src.regions.region d) := by
+  rintro src f env r ok s d link ⟨o,root,get,ready,parent,bound,allowed,region⟩
+  obtain ⟨t,first,lookup⟩ : ∃ t, (t,d) ∈ r.links ∧ env.lookup t = some o := by
+    unfold route at get
+    simp only at get
+    cases h : r.links.find? (fun p => p.2 == d) with
+    | none => exact False.elim (List.find?_eq_none.mp h _ link (by simp))
+    | some pair =>
+        obtain ⟨t,u⟩ := pair
+        have test := List.find?_some h
+        obtain rfl : u = d := eq_of_beq test
+        rw [h] at get
+        exact ⟨t,List.mem_of_find?_eq_some h,get⟩
+  by_cases same : s = t
+  · subst t
+    exact ⟨_,_,lookup,ready,parent,bound,allowed,region⟩
+  have uniform := ok.2.2.1.resolve_left fun uniq => same (unique_link uniq link first)
+  obtain ⟨_,present,v,w,source,stored,_,base,_⟩ := uniform s t d link first same
+  cases Option.some.inj (lookup.symm.trans stored)
+  rw [parent,Option.map_some] at base
+  obtain ⟨other,origin,localEq⟩ := Option.map_eq_some_iff.mp base
+  have checked := (ok.2.2.2.2.1 s d link).2.2
+  rw [present,ite_eq_right (by decide : ¬ false = true)] at checked
+  obtain ⟨v',_,get',valid,_,_,fits,_⟩ := checked
+  cases Option.some.inj (source.symm.trans get')
+  rw [origin] at fits
+  refine ⟨_,_,source,valid,origin,?_,?_,fits⟩
+  · cases other <;> cases root <;> simp [Root.group] at localEq
+    · simpa only [Root.InScope,Root.Within,localEq] using bound
+    · trivial
+    · trivial
+    · trivial
+  · cases other <;> cases root <;> simp [Root.group] at localEq
+    · simpa only [Root.MayReturn,localEq] using allowed
+    · exact allowed
+    · exact allowed
+    · exact allowed
+
+end Rust.Borrow.Flow

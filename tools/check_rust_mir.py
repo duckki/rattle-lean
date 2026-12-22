@@ -79,7 +79,8 @@ def check_coverage():
             raise AssertionError("accepted a missing, stale or incompatible assembly model")
         extra = source(extra, scope_types)
         probe = out / "Scopes.lean"
-        probe.write_text("import Rust\n" + extra + (FIXTURES / "Scopes.lean.in").read_text())
+        probe.write_text("import Checks.RustStorage\nimport Checks.RustRoutes\n"
+                         + extra + (FIXTURES / "Scopes.lean.in").read_text())
         subprocess.run(["lake", "env", "lean", probe], cwd=ROOT, check=True)
         for name, expected, claim in [
             ("discard", "discard", """
@@ -102,10 +103,10 @@ example : ∃ f, Tests.Rust.Translation.result RustMir.input_0 = some f ∧
             subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         for panic, variant, claim in [
             ("abort", "false", """
-example : Rust.Correctness.CrateCoverage RustMir.source drops := abort_covered
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source drops := abort_covered
 """),
             ("unwind", "true", """
-example : Rust.Correctness.CrateCoverage RustMir.source drops := unwind_covered
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source drops := unwind_covered
 """),
         ]:
             mir = out / f"drop_two_{panic}.mir"
@@ -120,6 +121,70 @@ example : Rust.Correctness.CrateCoverage RustMir.source drops := unwind_covered
             subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         print("Checked generic drops, aggregate glue and both panic strategies against fresh MIR")
 
+        tree = {"Tree": {"variants": {"Leaf": ["&mut u8"], "Node": ["Box<Tree>", "Box<Tree>"]}}}
+        chain = {"Chain": {"variants": {"Nil": [], "Cons": ["Box<Chain>", "&mut u8"]}}}
+        for stem, adts, flags, namespace in [
+            ("exclusive_tree", tree, [], ".Original"),
+            ("exclusive_tree", tree, ["--cfg", "with_pack"], ""),
+            ("exclusive_chain", chain, [], ".Chain"),
+        ]:
+            mir = out / f"{stem}.mir"
+            run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir", *flags,
+                FIXTURES / f"{stem}.rs", "-o", mir)
+            lean = out / "Exclusive.lean"
+            body = source(mir.read_text(), {"adts": adts})
+            lean.write_text("import Checks.RustExclusiveTree\n" + body + f"""
+open Tests.Rust.ExclusiveTree{namespace}
+example : RustMir.source = crate := rfl
+example : Rust.Coverage.SourceChecked RustMir.source facts := source_checked
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source facts := covered
+example (env) : Rust.Coverage.OpenCrateCoverage RustMir.source env facts := open_covered env
+""")
+            subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
+        print("Checked recursive exclusive references in trees, new boxes and linked lists")
+
+        mir = out / "recursive.mir"
+        run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
+            FIXTURES / "recursive.rs", "-o", mir)
+        adts = {
+            "A": {"variants": {"End": ["&mut u8"], "Step": ["Box<B>"]}},
+            "B": {"variants": {"End": ["&mut u8"], "Step": ["Box<A>"]}},
+            "PairList": {"variants": {"Nil": [], "Cons": ["Box<PairList>", "&mut u8", "&mut u8"]}},
+        }
+        lean = out / "Recursive.lean"
+        lean.write_text("import Rust.Proofs.Coverage.Owned\nimport Rust.Proofs.BorrowSafety.Families\n"
+                        + source(mir.read_text(), {"adts": adts})
+                        + (FIXTURES / "Recursive.lean.in").read_text())
+        subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
+        print("Checked mutual recursion and independent regions against fresh MIR")
+
+        mir = out / "flags.mir"
+        run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
+            FIXTURES / "flags.rs", "-o", mir)
+        lean = out / "Flags.lean"
+        lean.write_text("import Checks.RustFlags\n" + source(mir.read_text(), {}) + """
+open Tests.Rust.Flags
+example : RustMir.source = #[maybe] := rfl
+example : Rust.Coverage.SourceChecked RustMir.source facts := source_checked
+example (env) : Rust.Coverage.OpenCrateCoverage RustMir.source env facts := open_covered env
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source facts := covered
+example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source coarse := untracked
+""")
+        subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
+        print("Checked conditional ownership with and without tracking compiler drop flags")
+
+        mir = out / "fresh.mir"
+        run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
+            FIXTURES / "fresh.rs", "-o", mir)
+        lean = out / "Fresh.lean"
+        lean.write_text("import Checks.RustFresh\n" + source(mir.read_text(), {}) + """
+open Tests.Rust.Fresh
+example : RustMir.source = crate := rfl
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source facts := covered
+""")
+        subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
+        print("Checked fresh exclusive results from Box::leak against fresh MIR")
+
         mir = out / "promoted.mir"
         run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir",
             FIXTURES / "promoted.rs", "-o", mir)
@@ -128,8 +193,8 @@ example : Rust.Correctness.CrateCoverage RustMir.source drops := unwind_covered
 open Tests.Rust.Universal
 example : RustMir.source = promoted := rfl
 example : (Rust.translate RustMir.source).isOk = true := promoted_translates
-example : Rust.Correctness.CrateCoverage RustMir.source staticFacts := promoted_covered
-example : ¬ Rust.Correctness.CrateCoverage RustMir.source drops := missing_summary
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source staticFacts := promoted_covered
+example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source drops := missing_summary
 """)
         subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         for n in (0, 255):
@@ -144,7 +209,7 @@ example : ¬ Rust.Correctness.CrateCoverage RustMir.source drops := missing_summ
         mir = out / "memory.mir"
         run(*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir", FIXTURES / "memory.rs", "-o", mir)
         lean = out / "Pointers.lean"
-        lean.write_text("import Rust.Proofs.Dataflow\n" + source(mir.read_text(), {}) + """
+        lean.write_text("import Rust.Proofs.Coverage.LinkedCrate\n" + source(mir.read_text(), {}) + """
 open Rust.Translation
 -- choice takes the address of a function, copies it and then moves the
 -- callee before reading the argument and writing the successful result.
@@ -208,7 +273,9 @@ example : (sourceEvents RustMir.input_1 {} 1).isNone = true := by decide +kernel
             metadata = json.loads(sidecar.read_text()) if sidecar.exists() else {}
             lean = out / f"{stem}_borrow.lean"
             text = link_text(mir, [FIXTURES / "suspend.mir"] if stem == "suspend" else [])
-            lean.write_text("import Rust.Proofs.Values\n" + source(text, metadata)
+            lean.write_text("import Rust.Proofs.BorrowSafety.Origins\n"
+                            "import Rust.Proofs.BorrowSafety.Routes\n"
+                            "import Rust.Proofs.Coverage.Values\n" + source(text, metadata)
                             + "".join((FIXTURES / f"{name}.lean.in").read_text() for name in proofs))
             subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
             print(f"Checked {', '.join(proofs)} against fresh {stem}.rs MIR")
@@ -218,7 +285,7 @@ example : (sourceEvents RustMir.input_1 {} 1).isNone = true := by decide +kernel
             FIXTURES / "unwind.rs", "-o", mir)
         data = source(mir.read_text(), {n: {"types": ["T"]} for n in UNWIND_GENERICS})
         lean = out / "Cleanup.lean"
-        lean.write_text("import Rust.Translation.Borrow\n" + data + """
+        lean.write_text("import Rust.Translation.Projection.Borrow\n" + data + """
 open Rust.Translation
 -- The original call block forks after the statements. Each arm reads
 -- the argument, and only the normal arm initializes the result slot.
@@ -255,14 +322,14 @@ example : Verified RustMir.input_7 := first_safe
 
         for name, module, claims in [
             ("ref_store", "StoreLoop", """
-example : Rust.Correctness.CrateCoverage RustMir.source (facts (some 0)) := covered
-example : ¬ Rust.Correctness.CrateCoverage RustMir.source (facts none) := missing_region
-example : ¬ Rust.Correctness.CrateCoverage RustMir.source (facts (some 1)) := too_short
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source (facts (some 0)) := covered
+example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source (facts none) := missing_region
+example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source (facts (some 1)) := too_short
 """),
             ("ref_index", "Index", """
-example : Rust.Correctness.CrateCoverage RustMir.source facts := covered
-example : Rust.Correctness.CrateCoverage RustMir.source (distinctFacts True) := different_origins
-example : ¬ Rust.Correctness.CrateCoverage RustMir.source (distinctFacts False) := short_alternative
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source facts := covered
+example : Rust.Coverage.LinkedCrateCoverage RustMir.source (distinctFacts True) := different_origins
+example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source (distinctFacts False) := short_alternative
 """),
         ]:
             flags = [*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=mir", FIXTURES / f"{name}.rs"]
@@ -310,8 +377,8 @@ def check_borrows():
         lean.write_text("import Checks.RustRoutes\n" + data + """
 open Tests.Rust.Routes.Replace
 example : RustMir.input_4 = mir := rfl
-example : Rust.Correctness.CrateCoverage #[RustMir.input_4] (facts true) := covered
-example : ¬ Rust.Correctness.CrateCoverage #[RustMir.input_4] (facts false) := literal_copy
+example : Rust.Coverage.LinkedCrateCoverage #[RustMir.input_4] (facts true) := covered
+example : ¬ Rust.Coverage.LinkedCrateCoverage #[RustMir.input_4] (facts false) := literal_copy
 """)
         subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         print("Checked last use of a mutable receiver in optimized mem::replace")

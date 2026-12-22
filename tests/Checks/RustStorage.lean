@@ -1,11 +1,13 @@
 -- Local: Regression proofs for the Rust adaptation of Rattle.
 import Checks.RustTranslation
 import Rust.Proofs
-import Rust.Translation.Paths
+import Rust.Translation.Projection.Paths
+
+open Rust.Translation.Projection (paths)
 
 namespace Tests.Rust.Storage
 open Rattle Rattle.Language Rattle.Denotation Rattle.Triples Rattle.Trees
-open Rust.Proofs Rust.Read Rust.Correctness
+open Rust.Proofs Rust.References.Read Rust.Coverage
 
 private def source : Rust.MIR.Function :=
   let info : Miri.MIR.SourceInfo := ⟨⟨0⟩,0⟩
@@ -164,10 +166,10 @@ theorem inner_triple {C : Type} {L : Logic (space C)} {m : RunClaims} {claim : C
   have dest : Located F (enter p b) slot p (.scalar .bool) := ⟨fun _ => rfl, fun _ => rfl⟩
   have src : Located F (bindRef p b) (.deref (.copy 2) .bool) p (.scalar .bool) :=
     ⟨fun _ => rfl,fun _ => rfl⟩
-  have write := Rust.Write.initialize_slot (pre := memory) (carry := keep) (claim := claim)
-    (src := .copy 0) (x := .bool b) machine dest rfl Rust.Write.bool_storable rfl
+  have write := Rust.References.Write.initialize_slot (pre := memory) (carry := keep) (claim := claim)
+    (src := .copy 0) (x := .bool b) machine dest rfl Rust.References.Write.bool_storable rfl
     ⟨rfl,_,rfl⟩ (entails_refl _)
-  have read := Rust.Read.load_statement (j := 4) (exclusive := true) (carry := keep)
+  have read := Rust.References.Read.load_statement (j := 4) (exclusive := true) (carry := keep)
     (claim := claim) machine src rfl rfl
   unfold inner
   rw [run_body]
@@ -187,7 +189,7 @@ theorem inner_triple {C : Type} {L : Logic (space C)} {m : RunClaims} {claim : C
 -- occur in the request continuations and the four machine transitions.
 private def Runs :=
   ∀ (b : Bool) (me : Nat) (w : Machine.World) (addr : Nat),
-    Seen me w
+    Rust.Storage.Seen me w
     → let code := run_body ctx F.locals fn.body (input b)
       let alloc := Machine.perform x86_64 me begin addr w
       ((∃ k, root code = .op (.inl (.on_world begin)) k) ∧ alloc = .impossible)
@@ -326,7 +328,7 @@ private theorem scope {C : Type} {D : Declarations} {fr : Frame D}
     rw [locals]
     rcases hi with rfl | rfl | rfl <;> rfl
   refine .spill (i := 3) (ty := .bool) (c := .scalar .bool)
-    (ptr 3 (by decide)) rfl rfl Rust.Write.bool_storable
+    (ptr 3 (by decide)) rfl rfl Rust.References.Write.bool_storable
     (.read (flag 0 (by decide)) (.inl rfl)) ?_
   refine .project (i := 3) (j := 2) (k := 1) (.head _) (.inl rfl)
     (.base (ty := .bool) rfl) .base (ptr 2 (by decide)) ?_
@@ -436,13 +438,13 @@ private theorem both (machine : L.machine_state = machine_state C m)
   have hereQ : Located fr inner (place 7) q (.scalar .bool) := ⟨fun _ => rfl,fun _ => rfl⟩
   rw [rotate sq kq (StorageFor C D (.scalar .bool) p),run_body]
   apply bind_when
-    (Rust.Write.initialize_slot (src := .copy 0) machine hereP rfl
-      Rust.Write.bool_storable first ha (entails_refl _))
+    (Rust.References.Write.initialize_slot (src := .copy 0) machine hereP rfl
+      Rust.References.Write.bool_storable first ha (entails_refl _))
   rintro _ rfl
   rw [← rotate sq kq wp,and_then,run_body]
   apply bind_when
-    (Rust.Write.initialize_slot (src := .copy 1) machine hereQ rfl
-      Rust.Write.bool_storable second hb (entails_refl _))
+    (Rust.References.Write.initialize_slot (src := .copy 1) machine hereQ rfl
+      Rust.References.Write.bool_storable second hb (entails_refl _))
   rintro _ rfl
   rw [and_then]
   let x := Denotation.update inner 3 (.ptr p)
@@ -458,7 +460,8 @@ private theorem both (machine : L.machine_state = machine_state C m)
   rw [bind_return (borrow_statement atQ hq (ptr 4 (by decide))),and_then,run_body]
   rw [rotate wq kq wp]
   apply bind_when
-    (Rust.Read.load_statement (exclusive := true) machine srcP rfl (flag 8 (by decide)))
+    (Rust.References.Read.load_statement (exclusive := true) machine srcP rfl
+      (flag 8 (by decide)))
   rintro _ ⟨v,hv,rfl⟩
   let z := Denotation.update (Denotation.update y 8 v) 5 v
   have step : (run_statement (context_for fr) fr.locals (.assign 5 (.operand (.copy 8)))
@@ -472,7 +475,8 @@ private theorem both (machine : L.machine_state = machine_state C m)
   have srcQ : Located fr z (place 4) q (.scalar .bool) := ⟨fun _ => rfl,fun _ => rfl⟩
   rw [swap wp wq]
   apply bind_when
-    (Rust.Read.load_statement (exclusive := true) machine srcQ rfl (flag 9 (by decide)))
+    (Rust.References.Read.load_statement (exclusive := true) machine srcQ rfl
+      (flag 9 (by decide)))
   rintro _ ⟨w,hw,rfl⟩
   apply Triple.of_ret (a := .returning w)
   · rw [locals]
@@ -529,7 +533,7 @@ def permissions (i : Local) (q : Path) : Permissions :=
 
 theorem covered (src : Rust.MIR.Function)
     (code : Tests.Rust.Translation.result src = some two) (source : sourceAccess src)
-    : Rust.Correctness.Covered (some two) (evidence src) permissions := by
+    : Rust.Coverage.Covered (some two) (evidence src) permissions := by
   refine ⟨two,rfl,?_⟩
   intro i hi
   have emitted : (if i < 6 then paths src none i else some [table i]) = some [table i] := by
@@ -548,3 +552,248 @@ theorem covered (src : Rust.MIR.Function)
   | _ + 10 => trivial
 
 end Tests.Rust.Storage.Pair
+
+namespace Tests.Rust.Scoped
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open _root_.Rust.Translation Miri.MIR
+set_option maxHeartbeats 3500000
+
+private def info : SourceInfo := ⟨⟨0⟩,0⟩
+
+-- The stale version reuses the same local number for a new allocation.
+-- Merely forming its address is allowed. Inspecting it needs a new write.
+def mir (stale : Bool) : Rust.MIR.Function :=
+  let slot : Place := ⟨2,#[]⟩
+  let start : Statement := ⟨info,.StorageLive 2⟩
+  let finish : Statement := ⟨info,.StorageDead 2⟩
+  let put : Statement := ⟨info,.Assign slot (.Use (.Copy ⟨1,#[]⟩) .Yes)⟩
+  let get : Statement := ⟨info,.Assign ⟨0,#[]⟩ (.Use (.Move slot) .Yes)⟩
+  let reuse := if stale then #[finish,start] else #[]
+  let before : BasicBlock :=
+    ⟨#[start,⟨info,.PlaceMention slot⟩,put],⟨info,.Goto 1 #[]⟩,false⟩
+  let after : BasicBlock :=
+    ⟨reuse ++ #[⟨info,.FakeRead (.ForLet none) slot⟩,get,finish],⟨info,.Return⟩,false⟩
+  ⟨"use_slot",0,#[.bool],⟨.Runtime .Optimized,1,none,#[0,0,0],#[before,after]⟩,#[]⟩
+
+-- Only the parameter has Copy permission. The temporary can be inspected,
+-- moved and released even with neither Copy nor mutation permission.
+def facts (_ : Nat) : BorrowEvidence where
+  permissions i _ := ⟨i = 0,False⟩
+  outlives _ := False
+
+private def src (stale : Bool) := (facts 0).source #[mir stale] 0
+
+private def fn (stale : Bool) :=
+  {
+    (linkedFunction #[mir stale] 0).get (by cases stale <;> decide +kernel) with
+      parameters := [.bool]
+  }
+
+private def first : List Event := [(0,⟨[],.copy⟩),(2,⟨[],.write⟩)]
+
+private def last : List Event :=
+  [(2,⟨[],.inspect⟩),(2,⟨[],.move⟩),(1,⟨[],.write⟩),(2,⟨[],.deinit⟩),(1,⟨[],.move⟩)]
+
+private theorem start (stale : Bool)
+    : (src stale).accesses (fn stale) 0 = some (first,[1]) := by
+  cases stale <;> decide +kernel
+
+private theorem done : (src false).accesses (fn false) 1 = some (last,[]) := by
+  decide +kernel
+
+private theorem values : ValueBody (src false) (fn false) := by
+  refine ⟨rfl,fun b => b = 0 ∨ b = 1,.inl rfl,?_⟩
+  rintro _ (rfl|rfl)
+  · refine ⟨_,_,start false,by decide +kernel,by simp,?_⟩
+    intro e h
+    simp [first] at h
+    rcases h with rfl|rfl <;> refine ⟨by decide +kernel,rfl,List.not_mem_nil,?_⟩ <;> simp
+  · refine ⟨_,_,done,by decide +kernel,by simp,?_⟩
+    intro e h
+    simp [last] at h
+    rcases h with rfl|rfl|rfl|rfl|rfl <;> refine ⟨by decide +kernel,rfl,List.not_mem_nil,?_⟩ <;> simp
+
+theorem covered : LinkedCrateCoverage #[mir false] facts := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  refine ⟨fn false,by decide +kernel,(value_characterization _ _ values).mpr ?_⟩
+  intro xs walk j _
+  have shape : xs = first ∨ xs = first ++ last := by
+    cases walk with
+    | stop row => rw [start] at row; cases row; exact .inl rfl
+    | edge row step rest =>
+        rw [start] at row
+        cases row
+        obtain rfl := List.mem_singleton.mp step
+        cases rest with
+        | stop row => rw [done] at row; cases row; exact .inr rfl
+        | edge row step => rw [done] at row; cases row; contradiction
+  apply (trace_characterization _ _ _).mp
+  rcases shape with rfl|rfl
+  · match j with
+    | 0 => exact ⟨⟨rfl,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 1 | 2 | _ + 3 => trivial
+  · match j with
+    | 0 => exact ⟨⟨rfl,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | 2 =>
+        exact ⟨
+          ⟨trivial,by intro h; contradiction⟩,
+          initial_allowed _,
+          ⟨trivial,fun _ => List.not_mem_nil⟩,
+          initial_allowed _,
+          ⟨trivial,by intro h; contradiction⟩,
+          ⟨
+            by simp [Accessible],
+            by intro t _; simp [CanWrite,advance]; split <;> simp [available]
+          ⟩,
+          trivial
+        ⟩
+    | _ + 3 => trivial
+
+theorem stale_rejected : ¬ LinkedCrateCoverage #[mir true] facts := by
+  intro coverage
+  obtain ⟨f,linked,safe⟩ := coverage.2 0 (by decide)
+  have same : f = fn true := Option.some.inj (linked.symm.trans (by decide +kernel))
+  subst f
+  let xs := first ++ (2,⟨[],.deinit⟩) :: last
+  have walk : Walk ((src true).accesses (fn true)) 0 xs :=
+    .edge (start true) (.head _) (.stop (next := []) (by decide +kernel))
+  have path : SourcePath (src true) (fn true) (fun i => onLocal i xs) :=
+    ⟨xs,walk,fun _ _ => rfl⟩
+  have bad := after_storage _ _ _ path safe 2 (by decide +kernel)
+    [⟨[],.write⟩] [⟨[],.inspect⟩,⟨[],.move⟩,⟨[],.deinit⟩] ⟨[],.inspect⟩ [⟨[],.move⟩] rfl rfl
+  contradiction
+
+example (p : Path → Permissions) (k : Rattle.Typing.Key)
+    : ¬ Places.Accepts p (fun _ => available) [⟨[.left],.share k⟩,⟨[],.deinit⟩] := by
+  intro h
+  have bad := (h.2.2.2.1.2 [.left] (by decide)).2
+  simp [advance] at bad
+
+end Tests.Rust.Scoped
+
+namespace Tests.Rust.ThreadLocal
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open _root_.Rust.Translation Miri.MIR
+set_option maxHeartbeats 3000000
+
+private def info : SourceInfo := ⟨⟨0⟩,0⟩
+
+def flag : Rust.MIR.Function :=
+  let take : Statement := ⟨info,.Assign ⟨1,#[]⟩ (.ThreadLocalRef 0)⟩
+  let load : Statement := ⟨info,.Assign ⟨0,#[]⟩ (.Use (.Copy ⟨1,#[.Deref]⟩) .Yes)⟩
+  ⟨
+    "read_flag",
+    0,
+    #[.bool,.ref .Not 0,.threadLocal 0 false 0 (.scalar 0)],
+    ⟨.Runtime .Optimized,0,none,#[0,1],#[⟨#[take,load],⟨info,.Return⟩,false⟩]⟩,
+    #[]
+  ⟩
+
+def facts (_ : Nat) : BorrowEvidence where
+  permissions i p := ⟨i = 1 ∧ p = [.behind],False⟩
+  outlives _ := False
+
+private def steps : List Step :=
+  [.route (Route.threadLocal 1),.read 1 [.behind] false,.write 0 [],.read 0 [] true]
+
+theorem read_covered : LinkedCrateCoverage #[flag] facts := by
+  refine ⟨by decide +kernel,?_⟩
+  intro i hi
+  obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+  let f := {(linkedFunction #[flag] 0).get (by decide +kernel) with parameters := []}
+  refine ⟨f,by decide +kernel,single steps,single_checks ?_ ?_ ?_⟩
+  · refine ⟨fun i => i = 0,rfl,?_⟩
+    rintro _ rfl
+    refine ⟨steps,[],rfl,by decide +kernel,by simp,?_,by simp [steps],by decide +kernel,?_⟩
+    · intro i u mem
+      simp [steps,Step.events,Route.events,Route.threadLocal] at mem
+      rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
+    · intro _ h; contradiction
+  · let t : Origin := ⟨some .thread,[],true⟩
+    refine ⟨?_,⟨rfl,⟨t,false,rfl,⟨rfl,by simp [t]⟩,rfl,id⟩,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
+    refine ⟨by simp [Route.threadLocal],.inl (by decide),.inl (by decide),?_,
+      by simp [Route.threadLocal],?_,by simp [Route.threadLocal]⟩
+    · intro item mem
+      change item ∈ [((1,[]),false)] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact rfl
+    · intro dst mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨by decide,rfl,List.not_mem_nil,List.not_mem_nil,(fun _ => ⟨by decide,by decide,rfl⟩),by decide⟩
+  · intro i _
+    match i with
+    | 0 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨⟨rfl,rfl⟩,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+
+private def escape : Rust.MIR.Function :=
+  let take : Statement := ⟨info,.Assign ⟨0,#[]⟩ (.ThreadLocalRef 0)⟩
+  {
+    flag with
+      body :=
+        {flag.body with locals := #[1],basicBlocks := #[⟨#[take],⟨info,.Return⟩,false⟩]}
+  }
+
+-- No choice of permissions, declared outlives facts or synthetic loan
+-- ends turns this thread's copy into a process-wide static.
+theorem cannot_escape (p : Nat → Path → Permissions) (bounds : Nat → Prop)
+    : ∃ f,
+        linkedFunction #[escape] 0 = some f
+        ∧ ¬ Rust.BorrowSafe (borrowSource #[escape] 0 p bounds) f := by
+  let f := {(linkedFunction #[escape] 0).get (by decide +kernel) with parameters := []}
+  let src := borrowSource #[escape] 0 p bounds
+  have row : src.accesses f 0 = some ([(0,⟨[],.write⟩),(0,⟨[],.move⟩)],[]) := by
+    change ((facts 0).source #[escape] 0).accesses f 0 = _
+    decide +kernel
+  refine ⟨f,by decide +kernel,?_⟩
+  intro safe
+  obtain ⟨m,kind,b,prior,routes,n,r,atBlock,table,mem,static⟩ :=
+    no_input_reference src f rfl (.here row rfl) rfl safe
+  have only : ∀ j xs, Reaches (src.accesses f) j xs → j = 0 := by
+    intro j xs reach
+    induction reach with
+    | entry => rfl
+    | edge _ found step ih => rw [ih,row] at found; cases found; contradiction
+  obtain rfl := only b prior atBlock
+  have plan : src.routes 0 = some [(0,Route.threadLocal 0)] := rfl
+  cases Option.some.inj (table.symm.trans plan)
+  cases List.mem_singleton.mp mem
+  cases m <;> exact static rfl
+
+#guard (Rust.translate #[{flag with types := #[.bool,.ref .Not 0]}]).isOk == false
+#guard
+  (Rust.translate
+    #[{flag with types := #[.bool,.ref .Not 0,.threadLocal 0 true 0 (.scalar 0)]}]).isOk
+  == false
+#guard
+  (Rust.translate
+    #[
+      flag,
+      {
+        flag with
+          name := "other",
+          types := #[.int .u8,.ref .Not 0,.threadLocal 0 false 0 (.scalar 0)]
+      }
+    ]).isOk
+  == false
+
+#guard
+  !(Rust.translate
+      #[
+        {flag with types := #[.bool,.ref .Not 0,.threadLocal 0 false 0 (.scalar 2)]}
+      ]).isOk
+#guard
+  !(Rust.translate
+      #[
+        flag,
+        {
+          flag with
+            name := "other",
+            types := #[.bool,.ref .Not 0,.threadLocal 0 false 0 (.scalar 1)]
+        }
+      ]).isOk
+
+end Tests.Rust.ThreadLocal

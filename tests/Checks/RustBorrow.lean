@@ -3,6 +3,8 @@ import Rust.Translation
 import Checks.RustTranslation
 import Rust.Proofs
 
+open Rust.Translation.Projection.WholeLocal (accesses)
+
 namespace Tests.Rust.LoanTests
 open Rust.Borrow Rattle.Typing Miri.MIR
 
@@ -146,7 +148,7 @@ theorem safeCopies : LoanSafe (pairAccess (.Copy arg)) target 0 clean := by
   exact Option.some.inj h ▸ admitsCopies
 
 example : BorrowSafe (pairAccess (.Copy arg)) target 0 ⟨True, False⟩ available := by
-  apply (safety_equivalence _ _ _ _ ?_).mpr safeCopies
+  apply (whole_local_loan_equivalence _ _ _ _ ?_).mpr safeCopies
   rintro xs ⟨_, _, h⟩
   change some [.copy, .copy] = some xs at h
   rw [← Option.some.inj h]

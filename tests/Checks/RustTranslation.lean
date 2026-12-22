@@ -1,6 +1,6 @@
 -- Local: Regression proofs for the Rust adaptation of Rattle.
 import Checks.Rust
-import Rust.Translation.Routes
+import Rust.Translation.Projection.Routes
 
 namespace Tests.Rust.Translation
 open Miri.MIR
@@ -143,6 +143,8 @@ private def promoted (off : Nat) (kind : Option Bool) :=
 #guard execute (promoted 2 (some false)) == some (.returned (.int .u16 (.pos 513)))
 #guard (result (promoted 1 none)).isNone
 #guard (result (promoted 4 (some true))).isNone
+#guard (routesAt (promoted 2 (some true)) {} 0).isSome
+#guard (routesAt (promoted 4 (some true)) {} 0).isNone
 
 -- Multiple uses of a named allocation agree on one initializer and
 -- its write permission, even across functions.
@@ -251,6 +253,11 @@ private def repeated :=
       .Assign ⟨0,#[]⟩ (.Use (.Copy ⟨1,#[]⟩) .Yes)
     ]
 #guard execute repeated [.bool true] == some (.returned (.bool true))
+#guard
+  (sourceEvents repeated {} 0).map
+    (fun (events,_) =>
+      events.filter (fun (_,a) => a.action == .deinit))
+  == some [(2,⟨[],.deinit⟩),(2,⟨[],.deinit⟩)]
 -- Private storage may cross another scope. The next visit cannot
 -- read the bytes written before StorageDead, even in the same block.
 private def crossing (again : Bool) :=
@@ -260,6 +267,7 @@ private def crossing (again : Bool) :=
       ++ [.Assign ⟨0,#[]⟩ (.Use (.Copy ⟨3,#[]⟩) .Yes),.StorageDead 3])
 #guard execute (crossing false) [.bool true] == some (.returned (.bool true))
 #guard execute (crossing true) [.bool true] == some .faulted
+#guard (sourceEvents (crossing false) {} 0).isSome
 
 -- The first pointer is dangling while the second slot remains live.
 -- Taking both addresses would make both allocations observable.
@@ -279,6 +287,30 @@ private def crossingPtr (both : Bool) :=
       ])
 #guard execute (crossingPtr false) [.bool true] == some .faulted
 #guard execute (crossingPtr true) [.bool true] == some .faulted
+
+-- Address formation evaluates the pointer and the index but leaves
+-- the final place alone. Accesses outside the scope have no projection.
+#guard
+  sourceEvents
+    (fixture 2 #[.unit,.bool,.int .usize,.array 1 3,.ref .Not 3] #[0,4,2]
+      [.PlaceMention ⟨1,#[.Deref,.Index 2]⟩])
+    {} 0
+  == some ([(0,⟨[],.inspect⟩),(1,⟨[],.copy⟩)],[])
+#guard
+  sourceEvents
+    (fixture 1 #[.unit,.bool] #[0,1,1]
+      [.StorageLive 2,.Intrinsic (.Assume (.Copy ⟨1,#[]⟩)),.StorageDead 2])
+    {} 0
+  == some ([(0,⟨[],.copy⟩),(2,⟨[],.deinit⟩)],[])
+#guard
+  (sourceEvents
+    (fixture 0 #[.unit] #[0,0] [.StorageLive 1,.StorageDead 1,.PlaceMention ⟨1,#[]⟩]) {}
+    0).isNone
+#guard
+  (sourceEvents
+    (fixture 1 #[.unit,.bool,.int .usize,.array 1 3] #[0,3,2]
+      [.StorageLive 2,.StorageDead 2,.FakeRead .ForIndex ⟨1,#[.Index 2]⟩])
+    {} 0).isNone
 
 private def bb (st : List StatementKind) (kind : TerminatorKind) (cleanup := false)
     : BasicBlock :=
@@ -302,6 +334,21 @@ private def loadSaved := StatementKind.Assign ⟨0,#[]⟩ (.Use (.Copy ⟨3,#[.D
 private def restart :=
   flow #[bb (save ++ [.StorageLive 2,.Assign ⟨2,#[]⟩ (.Use arg .Yes),loadSaved]) .Return]
 #guard execute restart [.bool true] == some .faulted
+
+-- Redundant and implicit releases must shift reference routes exactly
+-- as they shift the access trace. The loan key remains the statement ID.
+private def repeatRoute :=
+  fixture 1 #[.bool,.ref .Not 0] #[1,0,0,1]
+    [
+      .StorageLive 2,
+      .StorageLive 2,
+      .Assign ⟨3,#[]⟩ (.Ref .Erased .Shared ⟨1,#[]⟩),
+      .Assign ⟨0,#[]⟩ (.Use (.Copy ⟨3,#[]⟩) .Yes)
+    ]
+#guard (routesAt repeatRoute {} 0).map (·.map Prod.fst) == some [3]
+#guard
+  (sourceEvents repeatRoute {} 0).map (fun (events,_) => events.take 2)
+  == some [(2,⟨[],.deinit⟩),(0,⟨[],.share 3⟩)]
 
 private def branch (yes no : Nat) :=
   TerminatorKind.SwitchInt (.Copy ⟨1,#[]⟩) ⟨#[.Case 1 yes],no⟩
@@ -365,6 +412,7 @@ private def joinedScope (second stale : Bool) :=
 -- saved pointer was never initialized. Only that execution faults.
 #guard execute (joinedScope false false) [.bool true] == some (.returned (.bool true))
 #guard execute (joinedScope false false) [.bool false] == some .faulted
+#guard (sourceEvents (joinedScope false false) {} 3).isNone
 
 private def optionalStorage :=
   flow

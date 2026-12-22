@@ -8,7 +8,7 @@ Execution and safety are separate parts of the formalization.
 ## Modules
 
 - [Rattle](Rattle.lean) defines the intermediate language, its execution semantics, and the safety judgment.
-- [Rust](Rust.lean) connects Rust programs to Rattle and provides a setting for stating and proving safety properties.
+- [Rust](Rust.lean) translates Rust MIR for execution by Rattle. Its safety modules define a separate borrow-safety judgment and relate it to Rattle safety.
 - [Main](Main.lean) provides the command-line interface.
 
 ## Documentation

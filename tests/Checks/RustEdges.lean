@@ -1,7 +1,9 @@
 -- Local: Regression proofs for the Rust adaptation of Rattle.
 import Checks.RustTranslation
-import Rust.Translation.Paths
+import Rust.Translation.Projection.Paths
 import Rust.Proofs
+
+open Rust.Translation.Projection (ordered orderedPaths paths referenceInput)
 
 namespace Tests.Rust.Edges
 open Rattle Rattle.Language Rattle.Denotation Rattle.Triples Rattle.Assertions
@@ -109,7 +111,7 @@ private theorem body {p : Pointer} {T : Flow → Pred C}
     have dest : local_type F 5 = some (.scalar .bool) := by rw [local_type,locals]; rfl
     change Triple _ _ _ (run_body _ _ fetch _) _
     rw [fetch,run_body]
-    apply bind_when (Rust.Read.load_statement (exclusive := true) machine addr rfl dest)
+    apply bind_when (Rust.References.Read.load_statement (exclusive := true) machine addr rfl dest)
     rintro _ ⟨v,ok,rfl⟩
     obtain ⟨b,rfl⟩ : ∃ b, v = .bool b := by
       obtain ⟨_,_,enc⟩ := ok
@@ -131,8 +133,8 @@ private theorem body {p : Pointer} {T : Flow → Pred C}
     rw [put,run_body]
     change Triple _ _ _ (run_statement _ _ _ _ >>= _) _
     rw [bind_return init,and_then,run_body]
-    apply bind_when (Rust.Write.store_statement (src := .copy 6) (x := .bool true)
-      machine addr rfl Rust.Write.bool_storable rfl ⟨rfl,_,rfl⟩)
+    apply bind_when (Rust.References.Write.store_statement (src := .copy 6) (x := .bool true)
+      machine addr rfl Rust.References.Write.bool_storable rfl ⟨rfl,_,rfl⟩)
     rintro _ rfl
     let z := Denotation.update y 2 (.bool false)
     apply Triple.of_ret (a := .normally (Denotation.update z 4 (pc 3)))
@@ -222,7 +224,7 @@ theorem covered (src : Rust.MIR.Function)
     (code : Tests.Rust.Translation.result src = some fn)
     (seen : (orderedPaths src).bind branchLoans = some pathsWithEnds)
     (reg : paths src (some 4) 4 = some dispatches)
-    : Rust.Correctness.Covered (some fn) (evidence src) perms := by
+    : Rust.Coverage.Covered (some fn) (evidence src) perms := by
   refine ⟨fn,rfl,?_⟩
   intro i hi
   by_cases active : i < 7

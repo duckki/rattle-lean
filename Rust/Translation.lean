@@ -4,6 +4,8 @@ module
 public import Rust.Translation.Link
 public import Rust.Translation.Structural
 public import Rust.Translation.Readback
-public import Rust.Translation.Access
-public import Rust.Translation.Paths
-public import Rust.Translation.Borrow
+public import Rust.Translation.Projection.Access
+public import Rust.Translation.Projection.Paths
+public import Rust.Translation.Projection.Borrow
+public import Rust.Translation.Projection.OpenBorrow
+public import Rust.Translation.Projection.Checks

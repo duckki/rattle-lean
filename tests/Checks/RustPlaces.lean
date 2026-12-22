@@ -3,6 +3,9 @@ import Rust.Translation
 import Checks.RustTranslation
 import Rust.Proofs
 
+open Rust.Coverage (Traces)
+open Rust.Translation.Projection (accesses pathOf statements twoPhase)
+
 namespace Tests.Rust.Places
 open Miri.MIR Rattle.Typing
 open Rust.Borrow (Permissions available Describes)
@@ -84,7 +87,7 @@ theorem split_covered (src : Rust.MIR.Function)
     (ret : uses src 0 = some [⟨[], .write⟩])
     (a : uses src 2 = some [⟨[], .write⟩, ⟨[], .copy⟩])
     (b : uses src 3 = some [⟨[], .write⟩, ⟨[], .copy⟩])
-    : Rust.Correctness.Covered (lower src) (splitEvidence src) splitPermissions := by
+    : Rust.Coverage.Covered (lower src) (splitEvidence src) splitPermissions := by
   obtain ⟨f, code, n⟩ := Option.map_eq_some_iff.mp size
   refine ⟨f, code, ?_⟩
   intro (i : Nat) bound
@@ -356,7 +359,14 @@ open Rattle.Language Rust.Transfers
 -- Recover both input types from the ordinary tuple layout. The pointer
 -- field is moved before the boolean, as in the swap trace above.
 private def D : Declarations :=
-  ⟨x86_64, ⟨8⟩, fun _ => some (Rust.Translation.tupleDef 2), fun _ => none, 0, fun _ => none⟩
+  ⟨
+    x86_64,
+    ⟨8⟩,
+    fun _ => some (Rust.Translation.tupleDef 2),
+    fun _ => none,
+    0,
+    fun _ => none
+  ⟩
 
 private def pair : Concrete := .instance_of 0 (to_args [.scalar .bool, .scalar .non_null])
 private def shape := (shape_of D pair).getD (array_shape unit_layout 0)
@@ -381,7 +391,7 @@ private def reads : Traces :=
       (before (some (0, ⟨field 0, .move⟩))
         (before (some (2, ⟨[], .write⟩)) (before (some (2, ⟨[], .move⟩)) (fun _ => [])))))
 
-private theorem typed : TypedBody frame takeBoth reads :=
+private theorem typed : TypedTransfers frame takeBoth reads :=
   .assign (c := .scalar .non_null) rfl
     (.field (parent := pair) rfl
       ⟨shape, fields, fields[1]?.getD ⟨0, unit_layout⟩, rfl, rfl, rfl, rfl⟩ (.inr rfl))
@@ -475,7 +485,8 @@ example : ¬ Rust.Borrow.Flow.Allowed src fn active (.route (direct 4 0 false)) 
   exact Bool.false_ne_true (bad.2 rfl (by decide)).symm
 
 example
-    : Uses [.reserve exclusive,.read 0 [.behind] false,.activate exclusive] 0
+    : Rust.Borrow.Flow.uses
+        [.reserve exclusive,.read 0 [.behind] false,.activate exclusive] 0
       = twoPhase [.behind] 8 [⟨[.behind],.copy⟩] :=
   rfl
 

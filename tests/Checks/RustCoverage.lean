@@ -2,11 +2,13 @@
 import Checks.RustTranslation
 import Checks.RustEntry
 
+open Rust.Translation.Projection (paths)
+
 namespace Tests.Rust.Coverage
 
 open Rust.Borrow (Permissions)
 open Rust.Borrow.Places
-open Rust.Correctness
+open _root_.Rust.Coverage
 
 -- Checked against fresh output from rustc in make rust-check.
 def discard : Rust.MIR.Function :=
@@ -107,7 +109,7 @@ private theorem copies_clear {xs : List Use} (copies : ∀ u ∈ xs, u.action = 
   rcases bad with ⟨_,m | ⟨_,l⟩⟩ | ⟨w,_⟩
   · cases prior m
   · cases prior l
-  · simp [writesPlace,read] at w
+  · simp [WritesPlace,read] at w
 
 theorem copy_coverage {accepted : Rust.MIR.Function → Prop}
     (shape : ∀ src, accepted src → Entry.shape src = some (1,2 + 8,none))
@@ -119,9 +121,9 @@ theorem copy_coverage {accepted : Rust.MIR.Function → Prop}
               ∧ traces ≠ []
               ∧ ∀ xs ∈ traces, ∀ u ∈ xs, u = ⟨[],.copy⟩)
     (ret : ∀ src, accepted src → paths src none 1 = some [[⟨[],.write⟩,⟨[],.move⟩]])
-    : SafeRustCoverage accepted (fun src => (Entry.lowered src).map Prod.fst)
+    : PerLocalCoverage accepted (fun src => (Entry.lowered src).map Prod.fst)
         (fun src => Entry.evidence src (fun _ => id)) (fun _ => copyPermissions) := by
-  apply safe_rust_coverage
+  apply per_local_coverage_of_traces
   · intro src ok
     obtain ⟨_,code,_⟩ := Option.map_eq_some_iff.mp (shape src ok)
     simp [code]

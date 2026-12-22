@@ -1,8 +1,10 @@
 -- Local: Kernel checks for crate coverage against both panic strategies in Rust 1.100.1.
-import Rust.Proofs.Values
+import Rust.Proofs.BorrowSafety.Origins
+import Rust.Proofs.Coverage.Values
+import Rust.Proofs.Coverage.Rebinding
 
 namespace Tests.Rust.Universal
-open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 open Rust.Translation Miri.MIR
 set_option maxHeartbeats 3000000
 
@@ -114,7 +116,7 @@ private theorem traces : ValueTraces S F := by
     | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
     | _ + 2 => trivial
 
-private theorem covered : CrateCoverage #[dropTwo u] drops := by
+private theorem covered : LinkedCrateCoverage #[dropTwo u] drops := by
   refine ⟨by cases u <;> decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -122,10 +124,50 @@ private theorem covered : CrateCoverage #[dropTwo u] drops := by
     F,
     by cases u <;> decide +kernel,(value_characterization _ _ (values u)).mpr (traces u)
   ⟩
+
+-- Retain the linked proof, including its cleanup paths. Bounds refer
+-- only to the two original arguments. The loan witness stays abstract.
+theorem open_drops (env : Nat → Rust.Structural.Interface)
+    : OpenCrateCoverage #[dropTwo u] env drops := by
+  apply linked_to_open _ _ (covered u) _ _ env
+  · intro f member
+    simp only [Array.mem_singleton] at member
+    subst f
+    cases u <;> decide +kernel
+  intro i raw found body linked
+  have hi := (Array.getElem?_eq_some_iff.mp found).choose
+  have : i = 0 := by simpa using hi
+  subst i
+  cases found
+  have atIndex : linkedFunction #[dropTwo u] 0 = some (fn u) := by cases u <;> decide +kernel
+  cases Option.some.inj (linked.symm.trans atIndex)
+  refine ⟨by cases u <;> rfl,?_⟩
+  let live := fun b : Nat => b = 0 ∨ b = 1 ∨ b = 2 ∨ (u = true ∧ (b = 3 ∨ b = 4))
+  have rows (b : Nat) (hb : live b) :
+      ∃ xs next, (S).accesses F b = some (xs,next) ∧ (∀ j ∈ next, live j) ∧
+        (∀ j v, (j,v) ∈ xs → j < 3) := by
+    rcases hb with rfl | rfl | rfl | ⟨rfl,rfl|rfl⟩
+    · exact ⟨_,_,first u,by cases u <;> simp [targets,live],by simp [take]⟩
+    · exact ⟨_,_,second u,by simp [live],by simp [take]⟩
+    · exact ⟨_,_,last u,by simp,by simp⟩
+    · exact ⟨_,_,cleanup,by simp [live],by simp [take]⟩
+    · exact ⟨_,_,resume,by simp,by simp⟩
+  intro b prior reach xs next row
+  have seen : live b := by
+    clear row
+    induction reach with
+    | entry => exact .inl rfl
+    | edge _ edge mem ih =>
+        obtain ⟨_,_,other,closed,_⟩ := rows _ ih
+        cases Option.some.inj (other.symm.trans edge)
+        exact closed _ mem
+  obtain ⟨_,_,other,_,bounds⟩ := rows _ seen
+  cases Option.some.inj (other.symm.trans row)
+  exact bounds
 end
 
-theorem abort_covered : CrateCoverage #[dropTwo false] drops := covered false
-theorem unwind_covered : CrateCoverage #[dropTwo true] drops := covered true
+theorem abort_covered : LinkedCrateCoverage #[dropTwo false] drops := covered false
+theorem unwind_covered : LinkedCrateCoverage #[dropTwo true] drops := covered true
 
 -- The real Rust input links and executes. Its promoted value is an
 -- immutable static. A borrow of it has no parameter as its origin.
@@ -169,7 +211,10 @@ def staticFacts (i : Nat) : BorrowEvidence where
       regions := {region := fun _ => some 0}
       call :=
         fun bb callee =>
-          if i == 1 && bb == 0 && callee == 0 then some ⟨[],[],[[]]⟩ else none
+          if i == 1 && bb == 0 && callee == 0 then
+            some {returns := [],statics := [[]]}
+          else
+            none
     }
 
 private def source (i : Nat) := (staticFacts i).source promoted i
@@ -193,7 +238,7 @@ theorem promoted_summary
         ∧ (staticFacts 1).info.call 0 0 = some summary
         ∧ ∀ p ∈ summary.statics, ReturnsStatic (source 0) f g p := by
   obtain ⟨g,checks⟩ := static_safe
-  refine ⟨staticFn,g,⟨[],[],[[]]⟩,by decide +kernel,checks,rfl,?_⟩
+  refine ⟨staticFn,g,{returns := [],statics := [[]]},by decide +kernel,checks,rfl,?_⟩
   intro p mem
   obtain rfl := List.mem_singleton.mp mem
   exact static_summary _ _ _ _ checks (fun _ _ => id) rfl rfl
@@ -240,7 +285,7 @@ private theorem read_safe : Rust.BorrowSafe (source 1) readFn := by
             exact ⟨zs,congrArg (List.cons (Step.route (Route.promote 1))) eq⟩
         | edge row edge => cases row; contradiction
 
-theorem promoted_covered : CrateCoverage promoted staticFacts := by
+theorem promoted_covered : LinkedCrateCoverage promoted staticFacts := by
   refine ⟨promoted_translates,?_⟩
   intro i hi
   change i < 2 at hi
@@ -249,7 +294,7 @@ theorem promoted_covered : CrateCoverage promoted staticFacts := by
   | 1 => exact ⟨readFn,by decide +kernel,read_safe⟩
   | _ + 2 => omega
 
-theorem missing_summary : ¬ CrateCoverage promoted drops := by
+theorem missing_summary : ¬ LinkedCrateCoverage promoted drops := by
   intro h
   obtain ⟨_,_,_,⟨⟨_,entry,rows⟩,_⟩,_⟩ := h.2 1 (by decide +kernel)
   obtain ⟨xs,_,_,_,_,_,_,route,_⟩ := rows 0 entry
@@ -263,15 +308,33 @@ def byteCrate (n : Fin 256) := (promotedAt (.int .u8) n.val).extract 0 1
 private def byteFn :=
   {(linkedFunction (byteCrate 0) 0).get (by decide +kernel) with parameters := []}
 
+-- Check the same 256 inputs in groups. Each kernel reduction can
+-- discard the intermediate linked bodies before checking the next group.
+private theorem byte_groups {P : Fin 256 → Prop}
+    (groups : ∀ hi lo : Fin 16, P ⟨hi.val * 16 + lo.val, by omega⟩)
+    : ∀ n, P n := by
+  intro n
+  have h := groups ⟨n.val / 16, by omega⟩ ⟨n.val % 16, by omega⟩
+  have eq : (⟨n.val / 16 * 16 + n.val % 16, by omega⟩ : Fin 256) = n := by
+    apply Fin.ext
+    simp
+    omega
+  exact eq ▸ h
+
 private theorem byte_import
     : ∀ n : Fin 256,
         (Rust.translate (byteCrate n)).isOk = true
         ∧ linkedFunction (byteCrate n) 0 = some byteFn
         ∧ ((drops 0).source (byteCrate n) 0).accesses byteFn 0
-          = some ([(0,⟨[],.write⟩),(0,⟨[],.move⟩)],[]) := by decide +kernel
+          = some ([(0,⟨[],.write⟩),(0,⟨[],.move⟩)],[]) := by
+  apply byte_groups
+  iterate 16
+    refine Fin.forall_fin_succ.mpr ⟨?_,?_⟩
+    · as_aux_lemma => decide +kernel
+  exact fun i => Fin.elim0 i
 
 theorem byte_coverage
-    : RustCoverage (fun _ : Fin 256 => True)
+    : Rust.Correctness.LinkedProgramCoverage (fun _ : Fin 256 => True)
         (fun n => some (byteCrate n)) (fun _ => drops) := by
   intro n _
   obtain ⟨linked,found,events⟩ := byte_import n

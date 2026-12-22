@@ -114,8 +114,12 @@ the implementation of a call.
 | Assembly and foreign code | The assembly import receives inputs and output addresses in operand order. Its selector chooses a normal target by index or unwinds on an out-of-range value. The model must justify clobbers, when output addresses are evaluated and which writes happen on each exit. A foreign callee needs a wrapper for the reporting convention. |
 | Scope and suspension | The uniform frame matches the executable emitter's single-scope dispatch by `dispatch_agrees`. Nested storage scopes, the production translator's specialized operations and the correctness of coroutine and async drop elaboration are outside this proof. |
 
-The result adds no Rust-specific rule to Rattle. Graph recovery alone
-gives no safety conclusion.
+The result adds no Rust-specific rule to Rattle. The separate
+[safety compatibility theorem](rust-compatibility.md) compares
+`BorrowSafe` and `Checker.Safe` on each lowered function. It requires
+the source evidence erased here and Rattle resource proofs for the
+stack, individual dispatch arms and chosen imports. Graph recovery
+alone gives no safety conclusion.
 
 ## Verification
 

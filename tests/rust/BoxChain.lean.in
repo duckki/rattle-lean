@@ -1,6 +1,6 @@
 -- Local: The list constructor in owned.rs consumes its tail exactly once.
 namespace BoxChain
-open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 2500000
 
 def crate := #[RustMir.input_2]
@@ -32,7 +32,7 @@ private theorem matched : Matches src fn graph := by
       rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
     · intro _ h; exact Bool.noConfusion ((show src.contains fn.parameters.length [] = false by decide +kernel).symm.trans h)
 
-theorem covered : CrateCoverage crate facts := by
+theorem covered : LinkedCrateCoverage crate facts := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -42,7 +42,7 @@ theorem covered : CrateCoverage crate facts := by
       | 0 | 1 | 2 | 3 => decide +kernel
       | _ + 4 => rfl
     change Follows src fn _ (alloc ++ link)
-    simp [alloc,link,Follows,Flow.Allowed,OperandOk,Reachable,through,noRefs]
+    simp [alloc,link,Follows,Flow.Allowed,Flow.AllowedAt,OperandOk,Reachable,Through,noRefs]
   · intro j _
     match j with
     | 0 | 1 | 2 | 3 => exact ⟨⟨by first | trivial | rfl,by simp⟩,initial_allowed _,trivial⟩

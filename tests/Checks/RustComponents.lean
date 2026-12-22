@@ -59,7 +59,7 @@ private theorem via {mir f} {s : Slot} (bound : s.1 < (Function.parameters f).le
     (kind : (src mir).kind s = some false)
     : ViaSlot (src mir) (Flow.initial (src mir) f) s false := by
   refine ⟨input s,false,?_,ready _ _,kind,id⟩
-  simp [Flow.initial,bound,kind,input]
+  simp [Flow.initial,initialAt,bound,kind,input]
 
 private theorem one {mir : Rust.MIR.Function} {f : Function} (r : Route) (n : Nat)
     (present : lower mir = some f)
@@ -75,7 +75,7 @@ private theorem one {mir : Rust.MIR.Function} {f : Function} (r : Route) (n : Na
       : ∀ i,
           i < (local_types f).length
           → AcceptsFrom ((src mir).permissions i) (decide (i < n))
-              (Uses [.route r,.giveBack n] i))
+              (uses [.route r,.giveBack n] i))
     : Verified mir := by
   refine ⟨
     f,
@@ -181,11 +181,11 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
       rw [ite_eq_left (by simp [Source.contains,param])]
       refine ⟨trivial,?_⟩
       intro item h
-      simp [Source.components,param,arg,under] at h
+      simp [Source.components,param,arg,Under] at h
       subst item
       exact ⟨via (by simp [args]) param,fun _ _ => rfl⟩
     · intro item h
-      simp [Source.components,empty,fields,under] at h
+      simp [Source.components,empty,fields,Under] at h
 
       rcases h with rfl | ⟨⟨q,hq,rfl⟩,_⟩
       · rw [ite_eq_right missing]
@@ -195,8 +195,8 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
     · intro s d h
       simp at h
       obtain ⟨rfl,rfl⟩ := h
-      refine ⟨⟨_,.head _,by decide⟩,by simp [under],input (0,[]),false,?_,ready _ _,param,kind,trivial,by simp⟩
-      simp [Flow.initial,args,Source.kind,param,input]
+      refine ⟨⟨_,.head _,by decide⟩,by simp [Under],input (0,[]),false,?_,ready _ _,param,kind,trivial,by simp⟩
+      simp [Flow.initial,initialAt,args,Source.kind,param,input]
   · refine ⟨args.symm,?_⟩
     intro q m h
     have hs : (q,m) ∈ (src mir).fields 1 := by
@@ -206,21 +206,22 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
     rw [fields] at hs
     simp at hs
     rcases hs with ⟨rfl,rfl⟩ | ⟨q,hq,rfl,rfl⟩
-    · rw [ite_eq_right (by simp [Flow.update,writeThrough,view,route,Flow.initial])]
+    · rw [ite_eq_right (by simp [Flow.update,writeThrough,view,route,Flow.initial,initialAt])]
       refine ⟨
         input (0,[]),
         .input (0,[]),?_,
         ready _ _,
         rfl,
-        by simp [Root.inScope,args],?_,
+        by simp [Root.Within,args],?_,
         trivial
       ⟩
-      · simp [Flow.update,writeThrough,view,route,Flow.initial,args,Source.kind,param,
-          input]
+      · simp [Flow.update,writeThrough,view,route,Flow.initial,initialAt,args,Source.kind,
+          param, input]
       · change 0 < mir.body.argumentCount
         omega
     · obtain ⟨diff,optional⟩ := inactive q hq
-      simp [Flow.update,writeThrough,view,route,optional,under,Ne.symm diff,hq]
+      simp [Flow.update,writeThrough,view,route,Route.statics,Route.threads,Route.fresh,
+        optional, Under,Ne.symm diff,hq]
   · intro i _
     match i with
     | 0 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
@@ -434,7 +435,7 @@ theorem first_safe : Verified first := by
 private def outerShared := { peel with types := #[.bool,.ref .Mut 0,.ref .Not 1] }
 
 example (env : Environment)
-    : ¬ through (src outerShared) env 0 true [] [.behind,.behind] := by
+    : ¬ Through (src outerShared) env 0 true [] [.behind,.behind] := by
   rintro ⟨⟨_,m,_,_,kind,write⟩,_⟩
   have h := write rfl
   subst m
@@ -470,9 +471,9 @@ example (f : Function) (arity : f.parameters.length = 2)
   rcases h with rfl | rfl
   · refine ⟨⟨input (0,[]),false,?_,ready _ _,rfl,id⟩,by simp⟩
     change (Flow.initial (src array) f).lookup (0,[]) = _
-    simp [Flow.initial,arity,input]; exact .inl rfl
+    simp [Flow.initial,initialAt,arity,input]; exact .inl rfl
   · refine ⟨⟨input (1,[]),false,?_,ready _ _,rfl,id⟩,by simp⟩
     change (Flow.initial (src array) f).lookup (1,[]) = _
-    simp [Flow.initial,arity,input]; exact .inl rfl
+    simp [Flow.initial,initialAt,arity,input]; exact .inl rfl
 
 end Tests.Rust.Components

@@ -2,7 +2,6 @@
 module
 
 public import Rust.BorrowSafety.WholeLocal
-public import Rust.Logic.Places
 
 @[expose] public section
 namespace Rust.Borrow.Places
@@ -24,11 +23,12 @@ def Accessible (s : State) (path : Path) : Prop :=
 def Allowed (s : State) (u : Use) : Prop :=
   match u.action with
   | .endLoan _ => True
-  | .copy | .share _ => Accessible s u.path ∧ ∀ tail, CanRead (s (u.path ++ tail))
+  | .copy | .inspect | .share _ =>
+      Accessible s u.path ∧ ∀ tail, CanRead (s (u.path ++ tail))
   | .move | .destroy | .lend _ =>
       Accessible s u.path
       ∧ ∀ tail, (s (u.path ++ tail)).initialized = true ∧ CanWrite (s (u.path ++ tail))
-  | .write =>
+  | .write | .deinit =>
       Accessible s u.path ∧ ∀ tail, Side.behind ∉ tail → CanWrite (s (u.path ++ tail))
 
 -- Replace just the affected subtree. An exclusive loan or move blocks
@@ -41,9 +41,9 @@ def advance (s : State) (u : Use) (q : Path) : Facts :=
         old with
           exclusive := old.exclusive.filter (· != k), shared := old.shared.filter (· != k)
       }
-  | .copy => old
+  | .copy | .inspect => old
   | .share k => if u.path <+: q then {old with shared := k :: old.shared} else old
-  | .move | .destroy =>
+  | .move | .destroy | .deinit =>
       if u.path <+: q then
         if q = u.path then ⟨false, [], []⟩ else available
       else
@@ -75,7 +75,7 @@ def Accepts (p : Path → Permissions) (s : State) : List Use → Prop
 -- not restore this permission. A local unused on this path may stay empty.
 def afterInitialization : List Use → Option (List Use)
   | [] => some []
-  | ⟨_, .endLoan _⟩ :: rest => afterInitialization rest
+  | ⟨_, .endLoan _⟩ :: rest | ⟨[], .deinit⟩ :: rest => afterInitialization rest
   | ⟨[], .write⟩ :: rest => some rest
   | _ => none
 
@@ -115,7 +115,7 @@ inductive PrefixOf {α : Type} (blocks : Graph α) : Nat → List α → Prop wh
 def atEntry (ready : Bool) : Option State :=
   if ready then some (fun _ => available) else none
 
-def checkAt (p : Path → Permissions) : Option State → List Use → Prop
+def CheckAt (p : Path → Permissions) : Option State → List Use → Prop
   | none => AcceptsFrom p false
   | some s => Accepts p s
 
@@ -137,7 +137,7 @@ def Invariant (blocks : Blocks) (p : Path → Permissions) (ready : Bool)
       inv i s
       → ∃ xs next,
           blocks i = some (xs,next)
-          ∧ checkAt p s xs
+          ∧ CheckAt p s xs
           ∧ ∀ j ∈ next, inv j (xs.foldl afterUse s)
 
 end Rust.Borrow.Places

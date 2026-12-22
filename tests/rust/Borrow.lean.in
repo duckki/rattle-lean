@@ -3,7 +3,7 @@ open Tests.Rust.LoanTests
 example : RustMir.input_0 = pair (.Copy arg) := by rfl
 
 open Tests.Rust.Coverage in
-example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_0).map Prod.fst)
+example : Rust.Coverage.Covered ((Tests.Rust.Entry.lowered RustMir.input_0).map Prod.fst)
     (Tests.Rust.Entry.evidence RustMir.input_0 (fun _ => id)) copyPermissions := by
   apply copy_coverage (accepted := fun src => src = RustMir.input_0) _ _ _ _ rfl
   · rintro _ rfl
@@ -23,7 +23,7 @@ example : ∃ body, BorrowSafe (Tests.Rust.Places.describes RustMir.input_3) bod
   fixture _ (by decide +kernel) rfl swap_ok
 
 -- Include all four locals using source-level moves at the two final uses.
-example : Rust.Correctness.Covered (Tests.Rust.Places.lower RustMir.input_2)
+example : Rust.Coverage.Covered (Tests.Rust.Places.lower RustMir.input_2)
     (splitEvidence RustMir.input_2) splitPermissions :=
   split_covered _ (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl
 
@@ -33,18 +33,18 @@ example : Tests.Rust.Places.uses RustMir.input_1 1 =
 example : Tests.Rust.Places.uses RustMir.input_2 2 =
     some [⟨[], .write⟩, ⟨[], .copy⟩] := by rfl
 
-example : ¬ Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_2).map Prod.fst)
+example : ¬ Rust.Coverage.Covered ((Tests.Rust.Entry.lowered RustMir.input_2).map Prod.fst)
     (Tests.Rust.Entry.evidence RustMir.input_2 (fun _ => id)) splitPermissions :=
   Tests.Rust.Coverage.raw_copy_refutes _ (by decide +kernel) rfl
 
 -- The delayed assignment covers every Rattle local on both arms.
 open Tests.Rust.Entry
 
-example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_5).map Prod.fst)
+example : Rust.Coverage.Covered ((Tests.Rust.Entry.lowered RustMir.input_5).map Prod.fst)
     (evidence RustMir.input_5 (fun _ => id)) choosePermissions :=
   choose_covered _ (by decide +kernel) (by rfl)
 
-example : Rust.Correctness.Covered ((Tests.Rust.Entry.lowered RustMir.input_6).map Prod.fst)
+example : Rust.Coverage.Covered ((Tests.Rust.Entry.lowered RustMir.input_6).map Prod.fst)
     (evidence RustMir.input_6 restoreSelect) selectPermissions :=
   select_covered _ (by decide +kernel) (by rfl)
 
@@ -83,7 +83,7 @@ example : Tests.Resources.VerifiedNested RustMir.input_14 :=
   Tests.Resources.verified_nested
 
 -- The same issue ends in different places on the two paths.
-example : Rust.Correctness.Covered (some Tests.Rust.Edges.fn)
+example : Rust.Coverage.Covered (some Tests.Rust.Edges.fn)
     (Tests.Rust.Edges.evidence RustMir.input_15) Tests.Rust.Edges.perms :=
   Tests.Rust.Edges.covered _ (by decide +kernel) rfl rfl
 
@@ -97,13 +97,13 @@ example : Tests.Resources.VerifiedReturnField RustMir.input_20 :=
 
 -- Check the exact functions used in the proofs, including the call target.
 open Tests.Rust.Storage.Pair in
-example : Rust.Correctness.Covered (some two)
+example : Rust.Coverage.Covered (some two)
     (Tests.Rust.Storage.Pair.evidence RustMir.input_16) permissions :=
   Tests.Rust.Storage.Pair.covered _ (by decide +kernel) rfl
 
 example : Tests.Rust.Translation.result RustMir.input_17 =
     some Tests.Rust.Control.repeatIf := by decide +kernel
-example : orderedPaths RustMir.input_17 = none := rfl
+example : Rust.Translation.Projection.orderedPaths RustMir.input_17 = none := rfl
 
 -- Every source row used by repeat_analyzed and repeat_safe, including
 -- both successors of the loop header, is checked on the fresh capture.
@@ -120,12 +120,12 @@ private def item (i : Nat) : Option Rattle.Language.Function := do
 
 example : item 18 = some Tests.Rust.Control.echo := by decide +kernel
 open Tests.Rust.Control in
-example : Rust.Correctness.Covered (item 17) (events RustMir.input_17 false) perms := by
+example : Rust.Coverage.Covered (item 17) (events RustMir.input_17 false) perms := by
   rw [show item 17 = some repeatIf by decide +kernel]
   exact Tests.Rust.Control.covered _ false rfl
 
 open Tests.Rust.Control in
-example : Rust.Correctness.Covered (item 19) (events RustMir.input_19 true) perms := by
+example : Rust.Coverage.Covered (item 19) (events RustMir.input_19 true) perms := by
   rw [show item 19 = some forward by decide +kernel]
   exact Tests.Rust.Control.covered _ true rfl
 

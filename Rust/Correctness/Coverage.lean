@@ -1,91 +1,88 @@
--- Local: Correctness statements for the Rust adaptation of Rattle.
+-- Local: Universal coverage goal, its criterion, and coverage for open modules.
 module
 
-public import Rust.BorrowSafety.Conflicts
+public import Rust.Translation.Projection.OpenBorrow
+public import Rust.BorrowSafety.Analysis.Diagnostics
+public import Rust.BorrowSafety.Analysis.Blocks
 
 @[expose] public section
-namespace Rust.Correctness
+namespace Rust.Coverage
+open Borrow.Flow Translation
 
-open Rattle.Language (Local local_types)
-open Rust.Borrow (Describes Permissions)
-open Rust.Borrow.Places
+/-- Every runtime body passes the source diagnostics before linking.
+    `Rust.Coverage.owned_coverage` in `Rust.Proofs.Coverage.Owned` gives a
+    sufficient condition for whole-input transfers. -/
+def SourceChecked (c : MIR.Crate) (facts : Nat → BorrowEvidence) :=
+  ∀ i src,
+    c[i]? = some src
+    → Structural.runtime src.body = true
+      ∧ let p := (facts i).project c i
+        NoErrors p.metadata p.rows src.body.argumentCount src.body.locals.size
 
-/-- Coverage for one source function. Include the temporaries introduced
-    by lowering as well as the function's parameters. -/
-def Covered (result : Option Rattle.Language.Function) (describes : Describes Use)
-    (permissions : Local → Path → Permissions)
-    : Prop :=
-  ∃ f,
-    result = some f
-    ∧ ∀ i,
-        i < (local_types f).length
-        → BorrowSafe describes f.body i (permissions i) (decide (i < f.parameters.length))
+/-- Every original function, including uncalled ones, must be present at
+    its own index and satisfy one judgment for the entire function.
+    `Rust.Coverage.linked_coverage_of_source_checked` in
+    `Rust.Proofs.Coverage.Diagnostics` derives this from source diagnostics and
+    linked frame bounds. -/
+def LinkedCrateCoverage (crate : MIR.Crate) (facts : Nat → BorrowEvidence) :=
+  (Rust.translate crate).isOk = true
+  ∧ ∀ i,
+      i < crate.size
+      → ∃ f,
+          linkedFunction crate i = some f ∧ Rust.BorrowSafe ((facts i).source crate i) f
 
-/-- Characterize coverage of a particular translation by Rattle loan
-    guards plus the source obligations on each path, including temporaries. -/
-def CoverageCharacterization : Prop :=
-  ∀ (result : Option Rattle.Language.Function) (describes : Describes Use)
-    (permissions : Local → Path → Permissions),
-    Covered result describes permissions
-    ↔ ∃ f,
-        result = some f
-        ∧ ∀ i,
-            i < (local_types f).length
-            → let ready := decide (i < f.parameters.length)
-              LoanSafe describes f.body i ready
-              ∧ ∀ xs, describes f.body i xs → Permitted (permissions i) ready xs
-
-/-- Coverage goal for a given compiler and source correspondence.
-    Fix the lowering, source evidence and permissions independently of the
-    verdict. Every accepted safe function must translate, with evidence
-    covering each local. An unsupported input cannot satisfy this goal. -/
-def SafeRustCoverage {Source : Type}
-    (acceptedSafe : Source → Prop)
-    (lower : Source → Option Rattle.Language.Function)
-    (describes : Source → Describes Use)
-    (permissions : Source → Local → Path → Permissions)
-    : Prop :=
-  ∀ src, acceptedSafe src → Covered (lower src) (describes src) (permissions src)
-
-/-- After initialization, every failure has a witness in the source
-    trace itself. No loan tree or mutable analysis state is supplied. -/
-def TraceConditions (p : Path → Permissions) (ready : Bool) (xs : List Use) :=
-  ∃ ys, fromEntry ready xs = some ys ∧ (∀ u ∈ ys, Typed p u) ∧ ¬ Conflict ys
-
-def TraceCharacterization : Prop :=
-  ∀ p ready xs, AcceptsFrom p ready xs ↔ TraceConditions p ready xs
-
-/-- Block invariants capture exactly the source conditions on all finite
-    prefixes, provided the graph accounts for every reachable block. -/
-def InvariantCharacterization : Prop :=
-  ∀ blocks p ready,
-    (∃ inv, Invariant blocks p ready inv)
-    ↔ CompleteBlocks blocks ∧ ∀ xs, PrefixOf blocks 0 xs → TraceConditions p ready xs
-
-/-- Source evidence for each local, including the ones introduced during
-    lowering. Each described sequence is checked separately. -/
-def SourceTraces (f : Rattle.Language.Function) (describes : Describes Use)
-    (permissions : Local → Path → Permissions) :=
+/-- The same borrow judgment at every source index, without requiring
+    a closed executable for library calls. Proved for source-checked
+    crates by `Rust.Coverage.open_coverage_of_source_checked` in
+    `Rust.Proofs.Coverage.Diagnostics`. -/
+def OpenCrateCoverage (crate : MIR.Crate) (env : Nat → Structural.Interface)
+    (facts : Nat → BorrowEvidence) :=
   ∀ i,
-    i < (local_types f).length
-    → (∃ xs, describes f.body i xs)
-      ∧ ∀ xs,
-          describes f.body i xs
-          → TraceConditions (permissions i) (decide (i < f.parameters.length)) xs
+    i < crate.size
+    → ∃ f,
+        embeddedFunction crate env i = some f
+        ∧ Rust.BorrowSafe ((facts i).openSource crate env i) f
 
-/-- The exact obligations on a compiler and its source correspondence.
-    They quantify over the original acceptance predicate, including any
-    accepted inputs on which translation or access extraction fails. -/
-def UniversalCoverage : Prop :=
-  ∀ {Source : Type} (acceptedSafe : Source → Prop)
-    (lower : Source → Option Rattle.Language.Function)
-    (describes : Source → Describes Use)
-    (permissions : Source → Local → Path → Permissions),
-    SafeRustCoverage acceptedSafe lower describes permissions
-    ↔ (∀ src, acceptedSafe src → (lower src).isSome = true)
-      ∧ ∀ src f,
-          acceptedSafe src
-          → lower src = some f
-          → SourceTraces f (describes src) (permissions src)
+end Rust.Coverage
+
+namespace Rust.Correctness
+open Borrow.Flow Translation Rust.Coverage
+
+/-- Acceptance concerns the original input. Failure to read MIR, lower a
+    function or project its accesses cannot remove it from the domain.
+    Coverage for all safe Rust programs accepted by rustc remains open.
+    `Rust.Coverage.linked_program_coverage_of_source_checked` in
+    `Rust.Proofs.Coverage.Diagnostics` proves this goal if every accepted
+    input imports to a crate satisfying
+    `LinkedFrames` and `SourceChecked`. -/
+def LinkedProgramCoverage {Program : Type} (accepted : Program → Prop)
+    (read : Program → Option MIR.Crate) (facts : Program → Nat → BorrowEvidence) :=
+  ∀ p, accepted p → ∃ crate, read p = some crate ∧ LinkedCrateCoverage crate (facts p)
+
+/-- Exactly the compiler and block-local obligations for universal coverage.
+    No path bound, execution premise or borrow checker verdict occurs in
+    the obligations on a translated program.
+    Proved by `Rust.Coverage.coverage_criterion` in `Rust.Proofs.Coverage.LinkedCrate`. -/
+def CoverageCriterion : Prop :=
+  ∀ {Program : Type} (accepted : Program → Prop)
+    (read : Program → Option MIR.Crate) (facts : Program → Nat → BorrowEvidence),
+    LinkedProgramCoverage accepted read facts
+    ↔ (∀ p, accepted p → (read p).isSome = true)
+      ∧ ∀ p crate,
+          accepted p
+          → read p = some crate
+          → (Rust.translate crate).isOk = true
+            ∧ ∀ i,
+                i < crate.size
+                → ∃ f,
+                    linkedFunction crate i = some f
+                    ∧ Certified ((facts p i).source crate i) f
+
+/-- A source-checked crate works with every choice of external bindings.
+    Proved by `Rust.Coverage.open_coverage_of_source_checked` in
+    `Rust.Proofs.Coverage.Diagnostics`. -/
+def SourceCheckedImpliesOpenCoverage : Prop :=
+  ∀ (c : MIR.Crate) (facts : Nat → BorrowEvidence),
+    SourceChecked c facts → ∀ env, OpenCrateCoverage c env facts
 
 end Rust.Correctness

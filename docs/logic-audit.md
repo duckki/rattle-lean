@@ -101,7 +101,7 @@ proofs need them. The declaration counts below measure library coverage.
 [statement execution](../Rattle/Logic/Sep/Statements/Control.lean) for
 every list of ended atoms. A proof can establish the corresponding triple
 directly via [`safe_iff`](../Rattle/Logic/Checker/Proofs.lean). For example,
-[`transfer_safety`](../Rust/Proofs/Transfers.lean) uses this route to prove
+[`transfer_safety`](../Rust/Proofs/Compatibility/Transfers/Safety.lean) uses this route to prove
 `Safe` for straight-line local transfers. Adding a derived rule leaves
 both the judgment and MIR execution unchanged.
 

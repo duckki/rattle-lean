@@ -37,7 +37,7 @@ def directUse (a : Loan) (e : Event) : Bool :=
   | .share k | .lend k => k != a.key && e.1 != a.child
   | .copy => e.1 != a.child || e.2.path.head? == some .behind
   | .write => e.1 != a.child || (a.mutable && e.2.path.head? == some .behind)
-  | .move | .destroy => e.1 != a.child
+  | .deinit | .inspect | .move | .destroy => e.1 != a.child
 
 def endAfterLast (a : Loan) : List Event → List Event
   | [] => [a.finish]
@@ -119,5 +119,32 @@ def returnedLoans (result : Local) (input : Local → Bool → Bool)
       else
         none
   | _ => none
+
+/-- The inserted end follows the last use, or the assignment for an
+    unused child. Erasing that one event recovers the original order. -/
+def DirectEnd (a : Loan) (tail annotated : List Event) :=
+  a.owner ≠ a.child
+  ∧ (∀ e ∈ tail, directUse a e = true)
+  ∧ ∃ live rest,
+      tail = live ++ rest
+      ∧ annotated = a.issue :: a.bindChild :: (live ++ a.finish :: rest)
+      ∧ (live = [] ∨ ∃ pre e, live = pre ++ [e] ∧ e.1 = a.child)
+      ∧ ∀ e ∈ rest, e.1 ≠ a.child
+
+/-- Each parent ends after its last direct use or the end of a
+    reborrow, whichever comes later. -/
+inductive NestedEnds : Loan → List Event → List Event → Prop where
+  | direct {a tail out} : DirectEnd a tail out → NestedEnds a tail out
+  | nested {a b rest inner live later}
+    : follows a b rest = true → NestedEnds b rest inner → inner = live ++ later
+      → b.finish ∈ live → (∃ pre e, live = pre ++ [e] ∧ e.1 = a.child)
+      → (∀ e ∈ later, e.1 ≠ a.child)
+      → NestedEnds a (b.issue :: b.bindChild :: rest)
+          (a.issue :: a.bindChild :: (live ++ a.finish :: later))
+
+def original (e : Event) : Bool :=
+  match e.2.action with
+  | .endLoan _ => false
+  | _ => true
 
 end Rust.Borrow.Places

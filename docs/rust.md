@@ -24,6 +24,11 @@ graph recovery and successful Rattle lowering for an explicit construction.
 The [semantic discrepancies](rust-embedding.md#semantic-discrepancies-and-remaining-obligations)
 explain which claims still require a model of the linked operations.
 
+The [safety compatibility theorem](rust-compatibility.md) connects
+`Rust.BorrowSafe` and `Rattle.Checker.Safe` on the same lowered function
+at each typed item. Borrow safety uses extra source facts. Deriving the
+Rattle judgment also requires resource proofs for that function.
+
 Use `Rattle.Denotation.run_function` to reason about a body in a context.
 For whole programs use `mir.program`, `Rattle.MIR.invocation` and
 `Rattle.Machine.MayEnd`. The executable observer is `mir.interpret`.
@@ -109,15 +114,14 @@ proved. The checker has a soundness proof from the typing rules. The author
 must still discharge outstanding goals. This lets a proof use information
 from the borrow checker without trusting its verdict as a theorem.
 
-[Rust.NoFault](../Rust/Logic/Safety.lean) states that no trace of a given
+[Rust.NoFault](../Rust/Proofs/Adequacy.lean) states that no trace of a given
 invocation can end in a fault. Proving it rules out faults on **every** execution of the
 [machine][machine]. It permits panic aborts and divergence. Rust ownership
 obligations that the translation erases need separate statements and proofs.
 
-With `import Rust.Proofs`, [`Rust.Proofs.noFault`](../Rust/Proofs/Adequacy.lean)
-proves the [adequacy statement](../Rust/Correctness/Adequacy.lean) for
-the translated invocation. It needs the [body contracts and initialization
-proof](rattle-safe.md#whole-program-adequacy) for that program. Neither
+With `import Rust.Proofs`, [`Rust.Proofs.no_fault`](../Rust/Proofs/Adequacy.lean)
+applies Rattle's adequacy theorem to the translated invocation. It needs
+the [body contracts and initialization proof](rattle-safe.md#whole-program-adequacy) for that program. Neither
 rustc acceptance nor the local loan equivalence supplies those proofs.
 Running `mir.interpret` samples one execution. The
 [polymorphic identity proof](#polymorphic-reasoning) establishes a result
@@ -134,11 +138,13 @@ A proof about the translated MIR alone leaves source correspondence open.
 
 **Coverage** asks whether every safe Rust function accepted by rustc
 translates and satisfies the borrow obligations with the chosen source evidence.
-[`RustCoverage`](#what-safe-rust-coverage-requires) uses the function-wide
-predicate at every source index in the linked crate. Lean proves the
-exact block obligations for this goal. The [static reference example](#review-of-universal-coverage)
-illustrates how a program with no input lifetimes can meet those obligations.
-The separate `SafeRustCoverage` goal uses per-local descriptions.
+[`LinkedProgramCoverage`](#what-safe-rust-coverage-requires) uses the function-wide
+predicate at every source index in the linked crate. Lean proves
+[coverage from source diagnostics](rust-coverage.md), including
+moves of recursive owners with mutable reference fields.
+The [static reference example](#review-of-universal-coverage) illustrates
+how a program with no input lifetimes can meet the obligations.
+The separate `PerLocalCoverage` goal uses per-local descriptions.
 **Equivalence** asks whether two specifications agree on the same evidence.
 Lean proves the local equivalence below for the modeled accesses.
 
@@ -147,12 +153,12 @@ Lean proves the local equivalence below for the modeled accesses.
 | [rustc borrow checking][borrow] | The compiler's analysis accepts the MIR, including moves, initialization, mutability, loan conflicts and region constraints across control flow. |
 | [`Rust.BorrowSafe`](../Rust/BorrowSafety/Function.lean) | One graph accounts for the ordered accesses and control flow of the function. Every finite prefix must respect reference origins, loan lifetimes and the per-local access conditions. |
 | [`Places.BorrowSafe`](../Rust/BorrowSafety/Places.lean) | Every supplied access sequence for a local respects the source permissions and the Rust-style initialization and loan rules. |
-| [`Places.LoanSafe`](../Rust/Logic/Places.lean) | The Rattle loan guards admit every sequence in that description, starting from `clean` for a parameter and `moved_out` for an empty local. This covers a fragment of the typing rules. |
+| [`Places.LoanSafe`](../Rust/Correctness/Compatibility/Loans.lean) | The Rattle loan guards admit every sequence in that description, starting from `clean` for a parameter and `moved_out` for an empty local. This covers a fragment of the typing rules. |
 | [`Rattle.Checker.Safe`](rattle-safe.md) | The [upstream judgment][invariant] requires a typing derivation at the given MIR position for every world satisfying the state and outstanding goals. Lean connects it to `BorrowSafe` for [local transfers](#when-borrowsafe-implies-checkersafe), [reborrows](#reborrowing-and-repeated-reads), [field accesses](#memory-access-through-product-fields) and [finite branches](#the-dispatch-loop). |
-| [`Rust.NoFault`](../Rust/Logic/Safety.lean) | No execution of the specified invocation ends in a machine fault. This is a separate execution property. |
+| [`Rust.NoFault`](../Rust/Proofs/Adequacy.lean) | No execution of the specified invocation ends in a machine fault. This is a separate execution property. |
 
 The two local predicates require at least one described sequence. For a fixed
-Rattle body, local and entry state, [`entry_characterization`](../Rust/Proofs/Places.lean)
+Rattle body, local and entry state, [`entry_characterization`](../Rust/Proofs/BorrowSafety/Places.lean)
 gives the exact relationship
 
 ```text
@@ -163,8 +169,8 @@ A copy needs `Copy`. An exclusive borrow or reassignment needs a mutable
 place. A move cannot pass through a borrowed reference in this fragment.
 Permissions attach to the **place**. An immutable binding of type
 `&mut (u8, u8)` can still lend its referent mutably.
-For an initialized place, `place_equivalence` proves both directions given
-these obligations. [`coverage_characterization`](../Rust/Proofs/Places.lean)
+For an initialized place, `place_loan_equivalence` proves both directions given
+these obligations. [`coverage_characterization`](../Rust/Proofs/BorrowSafety/Places.lean)
 lifts the comparison to all locals of a translated function.
 
 ```lean
@@ -173,29 +179,14 @@ import Rust.Proofs
 example : Rust.Correctness.FunctionCharacterization :=
   Rust.Borrow.Flow.function_characterization
 
-example : Rust.Correctness.WriteBeforeRead :=
-  Rust.Borrow.Flow.write_before_read
+example : Rust.Correctness.AnalysisCharacterization :=
+  Rust.Borrow.Flow.analysis_characterization
 
-example : Rust.Correctness.CoverageCharacterization :=
-  Rust.Borrow.Places.coverage_characterization
+example : Rust.Correctness.CoverageCriterion :=
+  Rust.Coverage.coverage_criterion
 
-example : Rust.Correctness.UniversalCoverage :=
-  Rust.Borrow.Places.universal_coverage
-
-example : Rust.Correctness.TraceCharacterization :=
-  Rust.Borrow.Places.trace_characterization
-
-example : Rust.Correctness.InvariantCharacterization :=
-  Rust.Borrow.Places.invariant_characterization
-
-example : Rust.Correctness.BranchJoin :=
-  Rust.Borrow.Places.branch_join
-
-example : Rust.Correctness.LoopCoverage :=
-  Rust.Borrow.Places.loop_coverage
-
-example : Rust.Correctness.ReturnedLive :=
-  Rust.Borrow.Places.returned_live
+example : Rust.Correctness.SourceCheckedImpliesOpenCoverage :=
+  Rust.Coverage.open_coverage_of_source_checked
 ```
 
 #### Function-wide borrow safety
@@ -204,10 +195,13 @@ example : Rust.Correctness.ReturnedLive :=
 there is a consistent placement of loan ends for the Rattle function
 `f`. The source description fixes the order of accesses, the control-flow
 edges, the reference components of each local, permissions at each place
-and which input lifetimes can reach the result. The [trusted adapter](../Rust/Translation/Borrow.lean)
-checks the function ID and lowered body against the actual linked crate.
-It obtains the ordered graph one block at a time, so a back edge needs
-no unrolling bound. The client supplies permissions and lifetime bounds.
+and which input lifetimes can reach the result. In the linked case the
+[trusted adapter](../Rust/Translation/Projection/Borrow.lean) checks the function ID
+and lowered body against the actual linked crate. For an open module the
+[adapter](../Rust/Translation/Projection/OpenBorrow.lean) binds the evidence to the
+lowering of the typed item at the original index. Both obtain the ordered
+graph one block at a time, so a back edge needs no unrolling bound.
+The client supplies permissions and lifetime bounds.
 
 * The witness must cover block zero and every reachable successor. Erasing
   synthetic ends gives exactly the source events and successors in each
@@ -220,18 +214,19 @@ no unrolling bound. The client supplies permissions and lifetime bounds.
   stays invalid if a loop reuses its key.
 * Every finite prefix must justify the uses of references and the accesses
   to each local. A returned reference must still be usable and trace back
-  to an allowed input or immutable static storage. Ending a parent loan before using a descendant
-  violates this condition even if checking each local separately would pass.
+  to an allowed input, immutable static storage or a fresh allocation.
+  Ending a parent loan before using a descendant violates this condition
+  even if checking each local separately would pass.
 
-The [characterization theorem](../Rust/Proofs/Function.lean) separates
+The [characterization theorem](../Rust/Proofs/BorrowSafety/Function.lean) separates
 these requirements. A witness must match the source and preserve reference
 origins. Given that witness, Lean proves that the remaining conditions are
 exactly Rattle's `LoanSafe` for each local plus the source permissions.
-[`FunctionInitialization`](../Rust/Correctness/Function.lean) shows that
+[`function_initialization`](../Rust/Proofs/BorrowSafety/Initialization.lean) shows that
 erasing loan ends preserves the initialization information needed by MIR.
 
 For a typed transfer body or the supported reference operations, the
-[forward proofs](../Rust/Proofs/Function.lean) use this result to derive
+[forward proofs](../Rust/Proofs/Compatibility/Dataflow.lean) use this result to derive
 `Checker.Safe`. The caller must also supply an entry contract, a
 correspondence between the body and a source path, and the ownership
 and layout facts for memory operations. [Kernel tests](../tests/Checks/Resources.lean)
@@ -243,7 +238,7 @@ Lean comparison on a fixed body, independent of rustc acceptance.
 
 #### Static dataflow and the two safety judgments
 
-[Analysis.Valid](../Rust/BorrowSafety/Dataflow.lean) gives local proof
+[Analysis.Valid](../Rust/BorrowSafety/Analysis/Dataflow.lean) gives local proof
 obligations for a proposed analysis. At a block entry, a local can still
 be fresh on one incoming edge and already assigned on another. Both facts
 survive the join. Each path also carries possible moves and keyed loans.
@@ -252,7 +247,7 @@ clears covered moves and an end clears the corresponding loan. A move
 never restores permission to initialize an immutable binding for the
 first time. The reference environment keeps correlated origins together.
 
-[Lean proves](../Rust/Proofs/Dataflow.lean) that the transfer distributes
+[Lean proves](../Rust/Proofs/BorrowSafety/Dataflow.lean) that the transfer distributes
 over unions of incoming place states and that permission on a union is
 equivalent to permission on each incoming state. The proof covers
 arbitrary joins and back edges. It needs no bound on the number of loop
@@ -263,11 +258,11 @@ iterations. The following results use the same original source graph.
 | `analysis_characterization` | For fixed annotations, checking all finite prefixes is equivalent to matching the source and satisfying the entry, block and successor constraints. |
 | `analyzed_iff` | Such an analysis exists for some annotations exactly when `Rust.BorrowSafe` holds. |
 | `analysis_loans` | Equivalently, one coherent graph satisfies Rattle loan guards for each local and the source permissions. |
-| `analysis_transfers` | For a straight-line typed value path covering all source prefixes with a realizable entry contract, the analysis is equivalent to `Checker.Safe` together with permissions and absence of reuse after moves. |
-| `analysis_references` | A typed chain of loads, stores and reborrows with its ownership contract yields `Checker.Safe` when the actual operations agree with a source path. The proof may insert loan ends. |
-| `analysis_branches` and [`analysis_dispatch`](../Rust/Proofs/Dispatch.lean) | Typed control flow preserves safety given the source correspondence and entry contract. The cyclic version uses the partial-correctness loop rule. |
+| [`analysis_transfers`](../Rust/Proofs/Compatibility/Dataflow.lean) | For a straight-line typed value path covering all source prefixes with a realizable entry contract, the analysis is equivalent to `Checker.Safe` together with permissions and absence of reuse after moves. |
+| [`analysis_references`](../Rust/Proofs/Compatibility/Dataflow.lean) | A typed chain of loads, stores and reborrows with its ownership contract yields `Checker.Safe` when the actual operations agree with a source path. The proof may insert loan ends. |
+| [`analysis_branches`](../Rust/Proofs/Compatibility/Dataflow.lean) and [`analysis_dispatch`](../Rust/Proofs/Compatibility/Control/Dispatch.lean) | Typed control flow preserves safety given the source correspondence and entry contract. The cyclic version uses the partial-correctness loop rule. |
 
-[`analysis_coverage`](../Rust/Correctness/Dataflow.lean) quantifies over
+[`analysis_coverage`](../Rust/Proofs/Coverage/LinkedCrate.lean) quantifies over
 a supplied acceptance predicate, importer and source evidence. The proof
 does not identify rustc's exit status with this analysis. In particular,
 the printed MIR omits facts about moves, binding permissions, regions and
@@ -276,7 +271,7 @@ Rattle ownership contract.
 
 #### Reference fields, calls and region bounds
 
-The [typed projection](../Rust/Translation/Routes.lean) preserves how
+The [typed projection](../Rust/Translation/Projection/Routes.lean) preserves how
 each assignment or call connects input slots to output slots. A slot
 is a local and a field path. Every transfer has a fixed offset in its
 block's source events. A proposed witness cannot exchange two tuple
@@ -349,14 +344,14 @@ proves the result bound for **every** listed source. Changing just the
 second element's region prevents this choice of representative.
 
 For distinct origins, set `BorrowEvidence.distinguishOrigins` to true.
-The [static graph](../Rust/BorrowSafety/Alternatives.lean) then branches
+The [static graph](../Rust/BorrowSafety/Analysis/Alternatives.lean) then branches
 over every choice of one source per destination, retaining every operand
 and lifetime constraint. Each visit to a loop makes a fresh choice. The
 runtime body is unchanged. Independent selections can grow exponentially
 and can include combinations excluded by a stronger callee contract.
 The default compact representation still needs uniform alternatives.
 
-[`origin_selection` and `all_selections`](../Rust/Proofs/Alternatives.lean)
+[`origin_selection` and `all_selections`](../Rust/Proofs/BorrowSafety/Alternatives.lean)
 prove that every possible link occurs and every complete selection is
 checked at its original event offset. `different_origins` proves crate
 coverage for the same indexing body with two different input regions.
@@ -399,8 +394,14 @@ still requires the corresponding body and ownership proofs.
 
 #### When BorrowSafe implies Checker.Safe
 
+For an embedded function with a dispatch loop, the
+[compatibility proof](rust-compatibility.md#what-remains-to-prove-for-rattle)
+composes stack and block contracts using the borrow facts on every visit.
+The following more specific results derive resource facts for particular
+operations and identify which source restrictions Rattle safety omits.
+
 For typed local assignments ending in a return, Lean proves the following
-[comparison](../Rust/Correctness/Transfers.lean) at the entry to the
+[comparison](../Rust/Proofs/Compatibility/Transfers/Safety.lean) at the entry to the
 Rattle body. `Covered` checks `Places.BorrowSafe` on every declared local,
 including the return slot and temporaries.
 
@@ -408,8 +409,8 @@ including the return slot and temporaries.
 Covered  ↔  Checker.Safe  ∧  source permissions  ∧  no reuse after a move
 ```
 
-The [typing and trace relation](../Rust/Logic/Transfers.lean) matches
-actual MIR to per-local traces. It covers scalar constants, copies, moves
+The proof uses [`Rust.Transfers.TypedTransfers`](../Rust/Proofs/Compatibility/Transfers/Spec.lean)
+to match an already lowered MIR body to per-local traces. It covers scalar constants, copies, moves
 and field reads from single-variant products. Assignments replace whole
 locals. The proof derives a field's type from Rattle's layout and encoder.
 It evaluates the input before the write, even for `x = x`.
@@ -417,7 +418,7 @@ It evaluates the input before the write, even for `x = x`.
 The checker frame must match the function, each parameter must have a
 typed binding, and the resources at entry must suffice for the return
 contract for **any** result of the declared type. Under these assumptions,
-the [proofs](../Rust/Proofs/Transfers.lean) separate three claims.
+the [proofs](../Rust/Proofs/Compatibility/Transfers/Safety.lean) separate three claims.
 
 * `transfer_safety` derives `Checker.Safe` from coverage. Source evidence
   may include extra traces if it includes the actual one.
@@ -428,7 +429,7 @@ the [proofs](../Rust/Proofs/Transfers.lean) separate three claims.
   could hold vacuously or extra values could hide an uninitialized read.
 * `transfer_equivalence` also requires exact traces. Rattle leaves the
   representation of a moved value in its local. Rust additionally requires
-  [disjointness from earlier moves](../Rust/Proofs/Moves.lean) until the
+  [disjointness from earlier moves](../Rust/Proofs/Compatibility/Transfers/Moves.lean) until the
   next assignment. Moving a field blocks its parent and descendants while
   leaving siblings available. Permissions govern copying and reassignment.
 
@@ -471,18 +472,18 @@ The dangling start violates the Rust reference contract. It shows why
 access checks alone cannot justify a load. It gives no way to create
 that reference in safe Rust.
 
-[`reference_safety`](../Rust/Proofs/References.lean) proves the
-[forward implication](../Rust/Correctness/References.lean) for one
+[`reference_safety`](../Rust/Proofs/Compatibility/References/Safety.lean) proves the
+forward implication for one
 leading plain load through a register parameter followed by typed local
 transfers and a return. It uses Rattle's stored ownership resources.
 
 * `Covered` and correspondence with the actual trace establish that the
   pointer is initialized at entry and later local reads are initialized.
-* The [reference contract](../Rust/Logic/References.lean) requires a
+* The [reference contract](../Rust/Proofs/Compatibility/References/Spec.lean) requires a
   holder free of moves and outstanding loans, usable for the current
   token's lifetime. Rejoining the holder recovers alignment, a share of
   the bytes and a typed value they decode to.
-* The [load proof](../Rust/Proofs/Read.lean) derives live storage, bounds,
+* The [load proof](../Rust/Proofs/Compatibility/References/Read.lean) derives live storage, bounds,
   provenance and visibility of conflicting writes for nonempty reads.
   It accounts for the new access in the history and preserves the byte
   share. Zero-byte loads require alignment alone. The machine records
@@ -492,26 +493,26 @@ transfers and a return. It uses Rattle's stored ownership resources.
 
 #### Reborrowing and repeated reads
 
-[`through_safety`](../Rust/Proofs/References.lean) generalizes the
+[`through_safety`](../Rust/Proofs/Compatibility/References/Safety.lean) generalizes the
 single-load theorem to finite sequences of local transfers, reborrows
 of one referent, loan ends, plain reads and [stores](#stores-and-subsequent-reads).
 It starts with a readable or writable parameter. A value binding supplies
 its ownership predicate. For an addressable in-memory binding the holder
 supplies the place predicate at the slot. Both cases must justify the bytes.
 
-The [typing rules](../Rust/Logic/References.lean) track each register's
+The [typing rules](../Rust/Proofs/Compatibility/References/Spec.lean) track each register's
 byte offset from the original address. Taking `&*x` or `&mut *x` preserves
 the offset. Borrowing a field adds its declared offset. Overwriting a
 register discards the earlier fact about that register. A loan end
-changes the source trace alone. The [proof](../Rust/Proofs/Through.lean) uses the
+changes the source trace alone. The [proof](../Rust/Proofs/Compatibility/References/Through.lean) uses the
 same permission for successive reads and [sequences the actual Rattle
-computations](../Rust/Proofs/Bind.lean). No runtime loan checks are added.
+computations](../Rust/Proofs/Compatibility/Bind.lean). No runtime loan checks are added.
 
 The [compiler comparison](../tests/rust/Borrow.lean.in) checks two cases
 against fresh MIR. In `borrow_read`, the child and parent read the same
 Boolean while the shared loan can remain live. In `as_shared`, the
 returned pointer carries two disjoint read permissions. The
-[share proof](../Rust/Proofs/Share.lean) halves the original byte,
+[share proof](../Rust/Proofs/Compatibility/References/Share.lean) halves the original byte,
 address and access shares. The caller can retain one and supply the
 other to the child. Both tests exhibit possible starts under the full
 write contract of `&mut bool` and under the weaker read contract.
@@ -540,13 +541,13 @@ the resources promised by the argument type change.
 
 The counterexample concerns a weak interpretation of `&mut bool`.
 The source checks authorize the write, and the caller must supply
-storage that supports it. The [machine proof](../Rust/Proofs/Write.lean)
+storage that supports it. The [machine proof](../Rust/Proofs/Compatibility/References/Write.lean)
 derives writability and visibility of every conflicting access from
 full ownership of a nonempty range. It updates the bytes, invalidates
 overlapping atomic messages and preserves resources outside the range.
 An aligned zero-byte store needs no backing bytes.
 
-The [typed store rule](../Rust/Proofs/Store.lean) requires `Storable`.
+The [typed store rule](../Rust/Proofs/Compatibility/References/Store.lean) requires `Storable`.
 Every permitted encoding of a typed operand must succeed and leave bytes
 that decode at the same type. Lean proves this for Booleans on either
 byte order. This suffices to justify a later typed load. The specific
@@ -556,13 +557,13 @@ return value above follows from the concrete run.
 
 In [`field_write`](../tests/rust/borrow.rs), `x: &mut (bool, bool)` points
 to one allocation. The function writes `x.1` and then reads `x.0`.
-[`projected_safety`](../Rust/Proofs/References.lean) proves `Checker.Safe`
+[`projected_safety`](../Rust/Proofs/Compatibility/References/Safety.lean) proves `Checker.Safe`
 under an entry contract that supplies the two fields separately. The
 [test](../tests/Checks/Resources.lean) derives that contract from Rattle's
 loader for a single tuple static and recovers both fields at return.
 
-* [`Projection`](../Rust/Logic/References.lean) follows each field number
-  through the declared type and its layout. The [address proof](../Rust/Proofs/Projection.lean)
+* [`Projection`](../Rust/Proofs/Compatibility/References/Spec.lean) follows each field number
+  through the declared type and its layout. The [address proof](../Rust/Proofs/Compatibility/References/Projection.lean)
   shows that Rattle's `with_place` computes the same offset and provenance.
 * `Part` separates the selected field from the remaining resources. The
   load or store rule returns the field permission, so the proof can
@@ -590,13 +591,13 @@ Consider the two orders in [`last_child`](../tests/rust/borrow.rs) after
 
 The [comparison](../tests/Checks/Resources.lean) proves that projecting
 the raw accesses onto each local gives identical lists in both cases.
-The [ordered extractor](../Rust/Translation/Paths.lean) therefore keeps
+The [ordered extractor](../Rust/Translation/Projection/Paths.lean) therefore keeps
 the order across locals until [`firstBorrow`](../Rust/BorrowSafety/LastUse.lean)
-has inserted the loan end. The [last-use theorem](../Rust/Proofs/LastUse.lean)
+has inserted the loan end. The [last-use theorem](../Rust/Proofs/BorrowSafety/LastUse.lean)
 proves that the end immediately follows the last child use, or the binding
 of an unused child, and preserves all original events in order.
 
-The [function-wide proof](../Rust/Proofs/Overlap.lean) goes further.
+The [function-wide proof](../Rust/Proofs/BorrowSafety/Overlap.lean) goes further.
 It rules out every placement of ends for the conflicting prefix when the
 owner is a parameter and the child is a shared reference. If the loan is
 still live at the write, the owner's loan guards reject it. If the loan
@@ -621,10 +622,10 @@ before the read through `z`. Instead, `chainTrace` inserts the shared
 loan end on `y` first. This event counts as a use of `y` when finding
 the end of the mutable loan on `x.1`.
 
-[`NestedLastUse`](../Rust/Correctness/LastUse.lean) states that removing
+[`nested_last_use`](../Rust/Proofs/BorrowSafety/LastUse.lean) states that removing
 inferred ends recovers the original event sequence and that each parent
 ends after the child's end or its own last use, whichever comes later.
-The [proof](../Rust/Proofs/LastUse.lean) handles arbitrary depth.
+The [proof](../Rust/Proofs/BorrowSafety/LastUse.lean) handles arbitrary depth.
 [Tests](../tests/Checks/RustPlaces.lean) include a three-level chain,
 an unused leaf, a later parent write, escaped aliases and key reuse.
 
@@ -638,11 +639,11 @@ and the executable test checks the full crate translation.
 
 #### Branches and returned references
 
-[`orderedPaths`](../Rust/Translation/Paths.lean) keeps accesses to
+[`orderedPaths`](../Rust/Translation/Projection/Paths.lean) keeps accesses to
 different locals in evaluation order across branches and joins.
 [`branchLoans`](../Rust/BorrowSafety/LastUse.lean) checks the initial
 chain of consecutive reborrows separately on every path. Failure on
-one path fails the whole inference. [Lean proves](../Rust/Proofs/LastUse.lean)
+one path fails the whole inference. [Lean proves](../Rust/Proofs/BorrowSafety/LastUse.lean)
 that erasing the inserted ends recovers the original list of paths in
 order, including repeated paths.
 
@@ -659,7 +660,7 @@ unused scratch locals.
 
 A returned reference needs a different rule. [`returnedLoans`](../Rust/BorrowSafety/LastUse.lean)
 recognizes a chain rooted in a reference parameter, with the last
-borrow assigned to the return slot. [`ReturnedLive`](../Rust/Correctness/LastUse.lean)
+borrow assigned to the return slot. [`returned_live`](../Rust/Proofs/BorrowSafety/LastUse.lean)
 requires the exact original events, including the move out of that slot.
 Each child is the next loan's owner or the result itself. Every key
 remains in the appropriate shared or exclusive loan list and still
@@ -684,25 +685,25 @@ store, the load through `r` and the free on return. Every successful
 placement returns the input Boolean. The proof also exhibits a successful
 placement.
 
-The [machine theorem](../Rust/Proofs/Storage.lean) works for arbitrary
+The [machine theorem](../Rust/Proofs/Compatibility/Storage/History.lean) works for arbitrary
 block sizes, contents and initial heaps when the thread has seen all
 earlier accesses. It covers all allocator choices. An impossible placement
 stays impossible. A successful placement creates a fresh block ID and
 preserves the previous blocks. After free, loading a nonempty range
 through the old pointer is undefined.
 
-The [stack request proofs](../Rust/Proofs/Stack.lean) derive visibility
+The [stack request proofs](../Rust/Proofs/Compatibility/Storage/Stack.lean) derive visibility
 from Rattle's machine invariant and ownership, without assuming that the
 thread has seen all earlier accesses. Allocation splits off the live stack
 token, the uninitialized bytes, the address permissions and the access
-markers for fresh provenance. [`initialize_slot`](../Rust/Proofs/Store.lean)
+markers for fresh provenance. [`initialize_slot`](../Rust/Proofs/Compatibility/References/Store.lean)
 establishes typed ownership. Release needs the matching token and every
 byte, even if the slot was never initialized. It retires the block ID and
 returns the addresses for reuse. Zero-sized blocks still need their token.
 
-The [scope rule](../Rust/Proofs/Scope.lean) frees the slot on every flow
-out of the body, including an early return. [`StackSafety`](../Rust/Correctness/Storage.lean)
-derives `Checker.Safe` for [one spilled local](../Rust/Logic/Storage.lean)
+The [scope rule](../Rust/Proofs/Compatibility/Storage/Scope.lean) frees the slot on every flow
+out of the body, including an early return. [`stack_safety`](../Rust/Proofs/Compatibility/Storage/Scope.lean)
+derives `Checker.Safe` for [one spilled local](../Rust/Proofs/Compatibility/Storage/Spec.lean)
 initialized by a full store and used through a straight-line chain of
 aliases. The entry contract supplies typed parameters. A source borrow of
 a parameter can lower to a copy into the slot. For every nonparameter,
@@ -713,12 +714,13 @@ the caller no permission to dereference a pointer into the released slot.
 
 In the [`two_locals` fixture](../tests/Checks/RustStorage.lean), Rattle
 allocates both stack slots before it stores either parameter. The proof
-opens two [`with_storage` scopes](../Rust/Proofs/Scope.lean), then applies
+opens two [`with_storage` scopes](../Rust/Proofs/Compatibility/Storage/Scope.lean), then applies
 `initialize_slot` to each store. It tracks both allocation tokens and both
 sets of writable bytes through the alias reads. The slots are freed in
 reverse allocation order. Lean derives `Checker.Safe` under the typed entry
-contract and checks borrow coverage on all 18 locals. Reuse at arbitrary
-`StorageDead` points still needs a lifetime and storage analysis.
+contract and checks borrow coverage on all 18 locals. The machine proof covers lexical scopes. The
+[static checks](#storage-boundaries-and-tail-calls) track explicit storage boundaries
+separately.
 
 #### Projections and reborrows
 
@@ -731,17 +733,48 @@ entire selected subtree. A write stops at reference boundaries and can
 initialize a moved-out field.
 
 The Rust side stores initialization and active loans in a map indexed by
-paths. The [proof](../Rust/Proofs/Places.lean) relates every path to the
+paths. The [proof](../Rust/Proofs/BorrowSafety/Places.lean) relates every path to the
 corresponding tree marks and shows that each update preserves the relation.
-[`SplitBorrow`](../Rust/Correctness/Places.lean) characterizes two consecutive
+[`split_borrow`](../Rust/Proofs/BorrowSafety/Places.lean) characterizes two consecutive
 exclusive loans on mutable places of a clean local. They can coexist exactly
 when neither path is a prefix of the other. Ending a loan clears its key
 throughout the tree. These rules concern accesses through the owner. An
 access through the newly issued reference belongs to another local.
 
-The [whole-local proofs](../Rust/Proofs/WholeLocal.lean) also give a
+The [whole-local proofs](../Rust/Proofs/BorrowSafety/WholeLocal.lean) also give a
 one-way result from arbitrary initial loan trees and show that a live
 loan excludes incompatible owner accesses until its end.
+
+##### Wrapper reborrows
+
+Rustc 1.100.1 has an experimental `Reborrow` rvalue. The [MIR fixture](../tests/rust/scopes.mir)
+includes `as_shared`, `as_exclusive` and `read_wrapped` compiled with
+the `reborrow` feature enabled. The [reader](../tools/rust_mir.py)
+recognizes both `reborrow` and `coerce shared`.
+
+The [executable translation](../Rust/Translation/Emit/Assignments.lean) follows
+`rustc_const_eval/src/interpret/step.rs`. It copies a value for a mutable
+reborrow. A shared coercion to a different ADT uses Rattle’s `reread`
+intrinsic. The source and target must have the same size and the copied
+bytes must decode as the target. The translator trusts rustc’s trait
+selection and assumes compatible field layouts under Rattle’s layout
+rules. The hand-written `paired` example exercises two reference fields
+and verifies their order and provenance through a shared coercion.
+
+The [borrow projection](../Rust/Translation/Projection/Reborrow.lean) can expand a
+single thin reference between distinct whole locals. It borrows through
+the original field into a fresh temporary and moves the new reference
+into a constructor. These extra locals and statement positions exist
+only in the static projection. The `paired` example executes but has no
+such projection. `PhantomDeref` is symbolic in rustc's borrow analysis.
+
+The [linked proof](../tests/Checks/RustRoutes.lean) establishes
+`LinkedCrateCoverage` for `as_shared` with neither Copy nor mutation permission
+on the owner. The returned field depends on the original input field and
+on the new shared loan. For `as_exclusive`, the test checks the source
+events and transfers for two successive unique reborrows.
+[Execution](../tests/rust/Scopes.lean.in) passes a byte through both
+functions and reads it through the shared result.
 
 #### First assignments and control flow
 
@@ -753,7 +786,7 @@ A move makes the place empty again without restoring the right to assign
 an immutable variable. Rattle's loan guards see the same `moved_out` marks
 in both situations. Source permissions distinguish them.
 
-After initialization, the [join proof](../Rust/Proofs/Join.lean) shows that
+After initialization, the [join proof](../Rust/Proofs/BorrowSafety/Join.lean) shows that
 checking a common sequence after merging loan facts is equivalent to checking
 it separately on both incoming paths. A place is definitely initialized
 only if both paths initialize it. A loan from either side remains possible.
@@ -766,7 +799,7 @@ contexts also carry lifetimes, guards and proof obligations. Branch
 correlations such as two tests of the same boolean still need evidence
 about which paths are feasible.
 
-The [MIR path extractor](../Rust/Translation/Paths.lean) follows switches,
+The [MIR path extractor](../Rust/Translation/Projection/Paths.lean) follows switches,
 jumps, returns, assertions, drops and direct scalar calls. It checks that
 normal edges preserve the cleanup flag and that unwind edges enter a
 handler. A call with both a normal and a cleanup target splits after its
@@ -787,9 +820,9 @@ judgment reasons over graphs directly and includes cyclic control flow.
 
 #### The dispatch loop
 
-[`branch_safety`](../Rust/Proofs/Branches.lean) derives `Checker.Safe`
+[`branch_safety`](../Rust/Proofs/Compatibility/Control/Branches.lean) derives `Checker.Safe`
 for an acyclic graph of local transfers, jumps and Boolean branches.
-The [typing relation](../Rust/Logic/Branches.lean) checks the encoded
+The [typing relation](../Rust/Proofs/Compatibility/Control/Spec.lean) checks the encoded
 target and selected switch arm at every jump, including the initial
 dispatch. It includes the program counter's writes and reads in every
 path. The proof derives operand initialization from coverage on those
@@ -805,21 +838,21 @@ dispatch with memory effects.
 
 There are two independent invariants. The [static invariant](../Rust/BorrowSafety/Places.lean)
 tracks a local's initialization, moves and outstanding loans at block
-entry. [`loop_coverage`](../Rust/Proofs/Join.lean) proves that checking
+entry. [`loop_coverage`](../Rust/Proofs/BorrowSafety/Join.lean) proves that checking
 each reachable block and every outgoing edge suffices for all finite
 prefixes. This includes paths around a cycle any number of times,
 even if the program never returns. Missing block evidence fails the
 invariant. The proof keeps a never-initialized binding distinct from
 a moved-out one across empty blocks and loan ends.
 
-The converse holds too. [`invariant_characterization`](../Rust/Proofs/Join.lean)
+The converse holds too. [`invariant_characterization`](../Rust/Proofs/BorrowSafety/Join.lean)
 proves that an invariant exists exactly when every reachable block has
 a description and every finite prefix satisfies the trace conditions below.
 At each live block the proof takes all states that admit every continuation
 prefix. The separate [`CompleteBlocks`](../Rust/BorrowSafety/Places.lean)
 condition matters because a missing successor has no prefixes to check.
 
-The [execution rules](../Rust/Proofs/Control.lean) use Rattle's own
+The [execution rules](../Rust/Proofs/Compatibility/Control/Loops.lean) use Rattle's own
 `iterate` tree and separation logic. Each iteration may perform effects.
 `loop_wf` requires a decrease in a well-founded relation on every back
 edge. `loop_partial` requires a non-total claim and the thread's empty
@@ -828,8 +861,8 @@ places a fuel bound on the loop. In [`repeat_if`](../tests/Checks/RustControl.le
 `while c {}` can repeat forever. Lean proves `Checker.Safe` with the
 empty ledger. There is no termination claim for `c = true`.
 
-The [dispatch theorem](../Rust/Proofs/Dispatch.lean) consumes a typed
-[`Segment`](../Rust/Logic/Branches.lean) for each live switch arm.
+The [dispatch theorem](../Rust/Proofs/Compatibility/Control/Dispatch.lean) consumes a typed
+[`Segment`](../Rust/Proofs/Compatibility/Control/Spec.lean) for each live switch arm.
 A segment stops at the next jump or return. It can contain assignments
 from constants, reads and field projections, and Boolean branches. Each
 exit must match the source accesses and any successor must be live.
@@ -841,7 +874,7 @@ cycles without enumerating paths or assuming an execution invariant.
 compare the source events, successors and lowered body with rustc's
 output. Calls, memory operations and total correctness need separate rules.
 
-[`call_statement`](../Rust/Proofs/Control.lean) checks callee resolution,
+[`call_statement`](../Rust/Proofs/Compatibility/Control/Loops.lean) checks callee resolution,
 argument reads, the selected contract's `CanCall` condition and the type
 of the returned value before writing the destination. The call uses the
 callee's precondition and preserves the caller's other resources. An
@@ -855,30 +888,43 @@ captured crate, including the function ID used by the call.
 
 #### What safe Rust coverage requires
 
-[`RustCoverage`](../Rust/Correctness/RustCoverage.lean) fixes a predicate
+[`LinkedProgramCoverage`](../Rust/Correctness/Coverage.lean) fixes a predicate
 on original programs, an importer returning an optional MIR crate, and
 source facts indexed by program and function. The importer can fail.
 An accepted input that fails import refutes coverage. After import,
-`CrateCoverage` requires successful linking and `Rust.BorrowSafe` for
-every original function, including uncalled functions. Lookup checks
+[`LinkedCrateCoverage`](../Rust/Correctness/Coverage.lean) requires successful
+linking and `Rust.BorrowSafe` for every original function, including
+uncalled functions. Lookup checks
 the linked ID. A generated helper cannot stand in for a missing function.
 
-[`universal_rust_coverage`](../Rust/Proofs/RustCoverage.lean) proves that
+With parameterized library calls, [`OpenCrateCoverage`](../Rust/Correctness/Coverage.lean)
+checks each original function through the structural embedding for a given
+external interface. [`OpenProgramCoverage`](../Rust/Proofs/Coverage/Diagnostics.lean)
+requires every accepted program to import successfully and the imported
+crate to satisfy `OpenCrateCoverage` for every external interface. See the
+[conditions for reusing a linked proof](rust-compatibility.md#reusing-a-borrow-proof).
+Both forms of coverage are relative to the supplied source facts.
+The [source criterion](rust-coverage.md#what-lean-proves-for-all-source-checked-programs)
+lets callers establish the borrow obligations before choosing a lowering.
+It covers [conditional moves](../tests/Checks/RustFlags.lean) by tracking
+the Boolean that guards an elaborated drop.
+
+[`coverage_criterion`](../Rust/Proofs/Coverage/LinkedCrate.lean) proves that
 coverage holds exactly when import succeeds on every accepted program,
 the crate translates, and each source function has a matching graph
-with an [inductive block invariant](../Rust/BorrowSafety/Blocks.lean).
+with an [inductive block invariant](../Rust/BorrowSafety/Analysis/Blocks.lean).
 The invariant tracks the reference environment and every local together.
 It must hold at entry, justify the accesses in each block and hold again
 on every successor. It can distinguish multiple states at the same block.
 `block_characterization` proves both directions for any graph. The proof
 uses every finite prefix, without a fuel limit or an assumption of termination.
 
-For [value operations](../Rust/Correctness/Values.lean) the caller can
+For [value operations](../Rust/Proofs/Coverage/Traces.lean) the caller can
 omit the annotated graph entirely. The result and accessed places must
-contain no references. Each event must copy, move or write a declared
-local or field without a dereference. The source graph must describe all
+contain no references. Events can inspect, copy, move or write a declared
+local or field without a dereference, or release a whole local. The source graph must describe all
 reachable blocks with no reference transfers. Under these hypotheses,
-[`value_characterization`](../Rust/Proofs/Values.lean) reduces function-wide
+[`value_characterization`](../Rust/Proofs/Coverage/Values.lean) reduces function-wide
 borrow safety exactly to initialization, permissions and absence of
 conflicting pairs on each local's raw traces. The forward proof shows
 that no synthetic loan end can change those traces. The reverse proof
@@ -918,16 +964,17 @@ call summary makes coverage fail in `missing_summary`.
   designates immutable storage that outlives every named region. A loan on
   a stack local has neither root. A route introducing a static must identify
   a shared destination with no competing source or absence marker.
-* The [projection](../Rust/Translation/Routes.lean) recognizes a shared
+* The [projection](../Rust/Translation/Projection/Routes.lean) recognizes a shared
   pointer to a known immutable promotion at offset zero. A literal slice
   also has to match the static array's element type and length. The tests
   derive `Analyzed` for the UTF-8 literal returned by `hello`. Calls may name
   independent static result paths in `CallSummary.statics`. Moves, copies
   and reborrows propagate origins. Expiring a parent still invalidates
   dependent loans, including loans on static data.
-* [`no_input_reference`](../Rust/Proofs/Function.lean) proves that a
-  zero-argument function returning a reference must return a shared
-  reference and have a reachable static transfer in the source graph.
+* [`no_input_reference`](../Rust/Proofs/BorrowSafety/Origins.lean) proves that a
+  zero-argument function returning a reference needs a reachable source
+  of the appropriate lifetime and mutability. A mutable result needs a
+  fresh allocation. A shared result can also use an immutable promotion.
   Loan annotations cannot introduce this transfer. `static_summary`
   proves the live static origin on every returning path when no input can
   escape. `promoted_summary` applies it to the exact path the caller uses.
@@ -936,12 +983,48 @@ call summary makes coverage fail in `missing_summary`.
   256 promoted byte values. This finite family starts at the MIR interface.
   The compiler comparison also checks the generated inputs for 0 and 255.
 
+**Fresh exclusive results.** Rust 1.100.1 accepts
+[`Box::leak(Box::new(0))`](../tests/rust/fresh.rs) as a way to return
+`&'static mut u8` without an input reference. The
+[coverage proof](../tests/Checks/RustFresh.lean) consumes the box and
+introduces a `Root.fresh` for its allocation. Any nested reference
+components keep their original lifetime obligations. A copied box fails
+projection. An external call can specify independent exclusive allocations
+in `CallSummary.fresh`. Its implementation owes freshness and lifetime
+proofs. An immutable promotion cannot satisfy this contract.
+
+##### Thread-local storage
+
+Rustc’s `&/*tls*/` operand identifies a thread-local definition. The
+[reader](../tools/rust_mir.py) records an [initializer tree](../Rust/Translation/Emit/Initializers.lean),
+definition ID, type and mutability. The [linker](../Rust/Translation/Link.lean)
+checks the constant and requires agreement across functions. It emits
+one thread-local declaration per definition. For nonzero scalars, nonzero arrays and constructed aggregates,
+a second private thread-local Boolean records whether the initial write
+has occurred. A later store of zero leaves that Boolean set.
+Rattle’s [memory operation](../Rattle/Logic/Semantics/Memory/ThreadLocals.lean)
+allocates zero-filled storage on first access, reuses the same block on
+the same thread, and releases it at thread exit.
+
+A shared reference has origin `Root.thread`. It can be read and passed
+across a tail call, but cannot supply a named region bound, a store
+through an incoming reference, or a returned reference. The model is
+conservative for shorter named lifetimes. The
+[proofs](../tests/Checks/RustStorage.lean) establish coverage for reading
+a thread-local Boolean and reject returning its address for all choices
+of binding permissions and parameter outlives facts. Mutable access uses
+a raw pointer and still needs a separate safety argument. The
+[hand-authored runtime MIR](../tests/rust/scopes.mir) tests both zero and nonzero initializers
+including lists, repeats, an enum nested in a tuple and a write of zero followed by a read in another function. This case exercises
+the MIR operation directly. It does not model the standard library’s
+lazy initialization or thread-local destructors.
+
 ##### Owners and borrowed payloads
 
-[BoxBorrow](../tests/rust/BoxBorrow.lean.in) proves `CrateCoverage` for
+[BoxBorrow](../tests/rust/BoxBorrow.lean.in) proves `LinkedCrateCoverage` for
 the one-function crate extracted from `boxed` in [memory.rs](../tests/rust/memory.rs).
 Rustc loads the heap value through a raw pointer temporary. The
-[projection](../Rust/Translation/Routes.lean) accepts this pattern when
+[projection](../Rust/Translation/Projection/Routes.lean) accepts this pattern when
 the temporary has a unique definition by `BoxDerefTransmute` and the
 owner is an argument, a single allocation or a move into the binding at
 entry. The projection checks for rebinding, address-taking and edges back
@@ -950,11 +1033,12 @@ temporary and charges the access to the owner. Field zero represents the
 pointer and field one represents the payload in the loan tree. These
 paths describe ownership independently of the machine layout.
 
-[`after_move`](../Rust/Proofs/Function.lean) applies to any function
+[`after_move`](../Rust/Proofs/BorrowSafety/Initialization.lean) applies to any function
 satisfying `BorrowSafe` and any corresponding source path. After a move of
-the entire local, its next source access, if any, must initialize the
+the entire local, the next value access, if any, must initialize the
 entire local. This also applies when a `Drop` consumes the owner. The proof
-accounts for all loan ends the witness could insert between accesses.
+accounts for intervening storage boundaries and all loan ends the witness
+could insert between accesses.
 
 [BoxLifetime](../tests/rust/BoxLifetime.lean.in) extracts `keep` from
 [owned.rs](../tests/rust/owned.rs) as a one-function crate. The return
@@ -979,29 +1063,36 @@ a scalar and a nonempty product of boxed subtrees. Each
 box summarizes its leaves with one shared origin. The transfer links
 **every** possible source to that destination. `CanRoute` requires the
 same loan dependencies, root parameter and region before choosing a
-representative. The general [`first_route` theorem](../Rust/Proofs/Function.lean)
+representative. The general [`first_route` theorem](../Rust/Proofs/BorrowSafety/Routes.lean)
 recovers this obligation from any successful witness at the beginning
 of the function. Changing only the last branch's region rules out every
-witness in `conflicting_regions`. The summary does not support mutable
-leaves or dereferencing the summarized payload. Recursive traversal by
-`sum` is an execution test.
+witness in `conflicting_regions`. Recursive traversal by `sum` is an
+execution test.
 
-**Unrestricted coverage remains open.** The theorem
-`universal_rust_coverage` characterizes the obligations for a given domain.
-The reader can reject a safe program. Even successful execution can use
-features outside the static proof, including arbitrary raw pointer
-aliases and [pinning across calls](#post-transform-async-bodies).
-Source moves, permissions, regions and call contracts still need
-justification. The specific static summary proof does not validate
-arbitrary external contracts. Deriving Rattle's `Checker.Safe` additionally
-needs a resource proof.
+For [exclusive leaves](rust-coverage.md#moving-recursive-owners), each
+boxed subtree owns a family of paths for each reference declaration. Moving a family
+preserves every suffix and consumes its old binding. The
+[Lean proofs](../tests/Checks/RustExclusiveTree.lean) cover the original
+tree identity function, both constructors, packing into a new box and a
+linked list with the reference field after the recursive edge. The
+[whole transfer proof](rust-coverage.md#a-finite-proof-for-whole-transfers)
+also covers mutually recursive enums and a list with two region bounds.
+
+**Unrestricted coverage is still unproved.** Limits include
+[raw access to an opaque recursive box payload](rust-coverage.md#scope),
+the reader's domain, arbitrary raw pointer aliases and
+[pinning across calls](#post-transform-async-bodies). Source moves,
+permissions, regions and call contracts still need justification.
+Deriving Rattle's `Checker.Safe` additionally needs a resource proof.
 
 ##### Per-local coverage
 
-[`SafeRustCoverage`](../Rust/Correctness/Coverage.lean) is the earlier
-per-local goal. It fixes lowering, source descriptions and permissions.
-Every accepted function must translate and satisfy `Places.BorrowSafe`
-at every translated local, including temporaries.
+[`PerLocalCoverage`](../Rust/BorrowSafety/Analysis/LocalCoverage.lean) fixes
+lowering, source descriptions and permissions. Every accepted function
+must translate and satisfy `Places.BorrowSafe` at every translated local,
+including temporaries. This allows a separate description for each local.
+Function-wide `Rust.BorrowSafe` requires a single graph that also accounts
+for references moving between locals.
 
 Rust 1.100.1 accepts both of these functions with unsafe code forbidden.
 
@@ -1024,24 +1115,24 @@ field orders by their observable outcomes. Compiler acceptance, the
 printed MIR reader and the supplied implementation of drop remain
 external inputs.
 
-[The per-local theorem](../Rust/Proofs/Coverage.lean) fixes any acceptance
-predicate, lowering, descriptions and permissions. `universal_coverage`
-proves that `SafeRustCoverage` holds **if and only if** all three conditions hold.
+[The per-local theorem](../Rust/Proofs/Coverage/Local.lean) fixes any acceptance
+predicate, lowering, descriptions and permissions. `per_local_coverage_iff`
+proves that `PerLocalCoverage` holds **if and only if** all three conditions hold.
 
 1. Lowering succeeds on every accepted input.
 2. Each translated local has at least one described trace.
 3. On every such trace, the local starts initialized or follows the first
    assignment rule. Subsequent events have the required permissions and
-   contain no [conflicting pair](../Rust/BorrowSafety/Conflicts.lean).
+   contain no [conflicting pair](../Rust/BorrowSafety/Analysis/Conflicts.lean).
 
 The conflict test examines an earlier move or loan, the intervening
 events that could clear it, and a later incompatible access. For example,
 a shared loan of a pair blocks a write to a field until the loan ends.
-[`trace_characterization`](../Rust/Proofs/Coverage.lean) proves that
+[`trace_characterization`](../Rust/Proofs/Coverage/Local.lean) proves that
 checking only places named by events up to the later access suffices,
 even though the state specification ranges over all projection paths.
 
-Use `safe_rust_coverage` to prove the forward guarantee from total
+Use `per_local_coverage_of_traces` to prove the forward guarantee from total
 lowering and `SourceTraces`. The [`copy_coverage` proof](../tests/Checks/RustCoverage.lean)
 allows any number of copies from one `Copy` argument and an assignment
 and move of the result. The [compiler test](../tests/rust/Borrow.lean.in)
@@ -1054,7 +1145,7 @@ The compiler interface must still account for every relevant path and
 access. The theorem checks the supplied descriptions and cannot establish
 their fidelity to the source by itself.
 
-The [assignment projection](../Rust/Translation/Access.lean) reads typed
+The [assignment projection](../Rust/Translation/Projection/Access.lean) reads typed
 MIR operands, product fields and reference dereferences. A normal
 reference reborrow is a `Ref` on a place containing `Deref`. Statement
 positions supply loan keys. Outside the [supported loan chains](#nested-field-reborrows),
@@ -1068,7 +1159,7 @@ both explicit two-phase MIR and recovery from an erased borrow kind.
 For the same linked caller, `Receiver.two_phase_safe` constructs one
 witness through the call and `Receiver.immediate_rejected` rules out
 every witness when the loan starts exclusively. The general theorem
-[`read_during_exclusive`](../Rust/Proofs/Overlap.lean) covers an entry
+[`read_during_exclusive`](../Rust/Proofs/BorrowSafety/Overlap.lean) covers an entry
 loan, a read of that place into a different temporary and a transfer
 that moves the loan's child. An early loan end makes the child invalid.
 Keeping the loan live prevents the argument read.
@@ -1701,40 +1792,6 @@ variant with a 16-bit tag.
 The reader accepts a repeated constructor for constant evaluation only
 when rustc marks it as such and both parsed bodies agree.
 
-#### Wrapper reborrows
-
-Rustc 1.100.1 has an experimental `Reborrow` rvalue. The [MIR fixture](../tests/rust/scopes.mir)
-includes `as_shared`, `as_exclusive` and `read_wrapped` compiled with
-the `reborrow` feature enabled. The [reader](../tools/rust_mir.py)
-recognizes both `reborrow` and `coerce shared`.
-
-The [executable translation](../Rust/Translation/Emit/Assignments.lean) follows
-`rustc_const_eval/src/interpret/step.rs`. It copies a value for a mutable
-reborrow. A shared coercion to a different ADT uses Rattle’s `reread`
-intrinsic. The source and target must have the same size and the copied
-bytes must decode as the target. The translator trusts rustc’s trait
-selection and assumes compatible field layouts under Rattle’s layout
-rules. The hand-written `paired` example exercises two reference fields
-and verifies their order and provenance through a shared coercion.
-
-#### Thread-local storage
-
-Rustc’s `&/*tls*/` operand identifies a thread-local definition. The
-[reader](../tools/rust_mir.py) records an [initializer tree](../Rust/Translation/Emit/Initializers.lean),
-definition ID, type and mutability. The [linker](../Rust/Translation/Link.lean)
-checks the constant and requires agreement across functions. It emits
-one thread-local declaration per definition. For nonzero scalars, nonzero arrays and constructed aggregates,
-a second private thread-local Boolean records whether the initial write
-has occurred. A later store of zero leaves that Boolean set.
-Rattle’s [memory operation](../Rattle/Logic/Semantics/Memory/ThreadLocals.lean)
-allocates zero-filled storage on first access, reuses the same block on
-the same thread, and releases it at thread exit.
-
-The [hand-authored runtime MIR](../tests/rust/scopes.mir) tests both zero and nonzero initializers
-including lists, repeats, an enum nested in a tuple and a write of zero followed by a read in another function. This case exercises
-the MIR operation directly. It does not model the standard library’s
-lazy initialization or thread-local destructors.
-
 #### Storage boundaries and tail calls
 
 The [runtime MIR checks](../tests/Checks/RustTranslation.lean) exercise
@@ -1745,8 +1802,9 @@ typed scope and `StorageDead` exits the inner loop and frees the slot.
 Returning releases all remaining scopes. Two arms can enter the same
 scope, and each visit allocates fresh storage. Following rustc's
 `StatementKind::StorageLive` specification, a repeated live marker
-first releases the old allocation. A dead marker for an already dead
-slot has no effect.
+first releases the old allocation. The static projection records a
+deinitialization at that same statement. A dead marker for an already
+dead slot has no effect on either projection.
 `PlaceMention` computes the address without a load. Reading the saved
 pointer after the scope ends faults.
 
@@ -1755,7 +1813,8 @@ executable translation gives each reachable pair of block and incoming
 stack a distinct dispatch label. It reuses labels on back edges. Only
 the first visit keeps the source block number. The [runtime cases](../tests/rust/scopes.mir)
 exercise a loop with an optional allocation and a join reached with
-opposite storage orders. This can increase code size.
+opposite storage orders. This can increase code size. The static projection
+still needs a unique entry state so each marker has a single effect.
 
 For crossing lifetimes the pass first tries private frame storage for
 locals whose addresses cannot escape. Each live marker resets the bytes
@@ -1770,13 +1829,32 @@ operations with the exact type size. A fresh mapping is reset with a
 returns, tail transfers and propagated panics release the mapping.
 Cleanup blocks in that frame can still access live locals. The
 [execution cases](../tests/rust/scopes.mir) exercise these boundaries,
-including a stale pointer read in the caller's cleanup.
+including a stale pointer read in the caller's cleanup. The
+[static projection](../Rust/Translation/Emit/Storage.lean) still requires
+nested observable releases.
 
 This choice preserves independent lifetimes in the translation. It can
 change allocation kind, alignment, addresses and allocation traffic.
 Refusal records `map_refused` and aborts. The comparison assumes successful
 allocation, sufficient page alignment and programs that do not rely on
 distinguishing page mappings from stack storage.
+
+The [function-wide projection](../Rust/Translation/Projection/Paths.lean) checks
+each access against the live stack, including index temporaries and
+cleanup edges. `PlaceMention` reads the pointers and indices needed for
+address formation. `FakeRead` inspects a value without consuming it or
+requiring Copy. Both require live storage. `StorageDead` can release
+even an uninitialized or moved-out local. It checks outstanding loans
+and clears component origins and variant information. A reborrow of
+an external pointee can survive the end of the reference slot itself.
+[`storage_end` and `after_storage`](../Rust/Proofs/BorrowSafety/Initialization.lean) establish
+the loan and initialization conditions for every witness. In the
+[linked examples](../tests/Checks/RustStorage.lean), a non-consuming read
+followed by a move and release succeeds. Reallocating the same local
+before the read without initializing it makes coverage impossible.
+Permissions still belong to a local number, so a second initialization
+after reuse needs write permission. The older per-register projection
+rejects explicit scopes because they introduce extra dispatches.
 
 For concrete enum layouts the translator uses Rattle's `erase_table` and
 `shape_of` with the linked type declarations and the interpreter's x86-64
@@ -1798,6 +1876,17 @@ field writes, then returns the value to a caller using a reference
 payload. Neither the tag write nor the read decodes that reference.
 The [pattern tests](../tests/rust/TypedPatterns.lean.in) separately check
 that moving a generic array range drops just its excluded elements.
+
+For a tail call, the static graph uses an ordinary call and a shared
+synthetic return. The [route projection](../Rust/Translation/Projection/Routes.lean)
+also requires every present reference argument, including each nested
+component, to survive release of the caller’s frame. This applies even
+when a call summary mentions no references in its result.
+[`tail_argument`](../Rust/Proofs/BorrowSafety/Origins.lean) proves the external origin
+condition. [`local_tail`](../Rust/Proofs/BorrowSafety/Overlap.lean) rules out borrowing
+a local at entry and passing that borrow directly to the tail call,
+regardless of where loan ends are inserted. The [linked caller proofs](../tests/Checks/RustRoutes.lean)
+contrast this with forwarding an incoming reference to the same callee.
 
 When the caller has stack storage the executable body
 saves the callee and arguments in registers, exits every storage scope,
@@ -1826,7 +1915,9 @@ no borrow contract. Reinterpretation uses Rattle’s layout and validity
 rules. Bytewise layout equivalence to rustc is outside this comparison.
 
 For `?`, the adapter represents `ControlFlow<B,C>` with the existing
-two-variant layout in the order `Continue(C)`, `Break(B)`.
+two-variant layout in the order `Continue(C)`, `Break(B)`. The static
+projection maps each input component to that path. On an early return
+it marks success fields inactive and preserves the error's origins.
 The [pinned example](../tests/rust/memory.rs) combines an optional
 borrow with a fallible integer conversion. Custom `Try` and user-defined
 `From` implementations need their own bodies.
@@ -1919,7 +2010,7 @@ The `pin!` helper borrows a stack slot, and the supported `Pin` operations
 pass its pointer. The task context remains opaque. These tests manually
 poll the future. They supply no pinning proof, scheduler or wakeup model.
 
-[PollBorrow](../tests/rust/PollBorrow.lean.in) proves `CrateCoverage` for
+[PollBorrow](../tests/rust/PollBorrow.lean.in) proves `LinkedCrateCoverage` for
 the generated poll body of `async fn empty()` in isolation. The proof
 covers every finite path, including the silent loop after completion.
 The projection tracks the exclusive task context through rustc's
@@ -1940,7 +2031,7 @@ unfolding leaves the event lists unchanged at every reachable block.
 The two self-loops add no events.
 
 Rustc destroys the child in place on completion and in cleanup. The
-[projection](../Rust/Translation/Paths.lean) recognizes this operation
+[projection](../Rust/Translation/Projection/Paths.lean) recognizes this operation
 only for a `Drop` of the saved field through a mutable frame pointer.
 It checks the variant, field and saved type. The Rust access `destroy`
 uses Rattle's existing `IsFree` guard and leaves the same uninitialized
@@ -2212,7 +2303,7 @@ The pinned stable comparison reads that MIR without enabling the feature.
 
 The printed reader can fail earlier. A successfully translated body can
 also lack the places, reference origins or call summaries needed by the
-[borrow projection](../Rust/Translation/Routes.lean).
+[borrow projection](../Rust/Translation/Projection/Routes.lean).
 
 The [executable adapter](rust-layout.md#typed-body-emission) matches
 each operand, projection, rvalue, statement and terminator constructor
@@ -2224,7 +2315,7 @@ The table distinguishes unsupported forms from
 |---|---|
 | [Places and operands](../Rust/Translation/Emit/Places.lean) | `PhantomDeref` and representation-changing `OpaqueCast` or `UnwrapUnsafeBinder`. `RuntimeChecks` requires explicit session flags. An unsized slice range retains its pointer and length. Loading it by value still needs a sized result. |
 | [Rvalues](../Rust/Translation/Emit/Assignments.lean) | `ThreadLocalRef` beyond [closed scalar and aggregate initializers](#thread-local-storage), representation-changing binder adjustments and [shared coercions](#wrapper-reborrows) between incompatible Rattle layouts. Ordinary reference reborrows use `Ref` on a dereferenced place. Pointer coercions, transmutes and aggregates have restricted cases. |
-| [Statements](../Rust/Translation/Emit/Blocks.lean) | Crossing observable lifetimes can require page storage. Generic discriminant writes may force a fixed-width tag throughout the crate. The executable projection erases fake reads, type ascriptions, coverage, constant evaluation counters and drop hints. |
+| [Statements](../Rust/Translation/Emit/Blocks.lean) | Crossing observable lifetimes can require page storage. Generic discriminant writes may force a fixed-width tag throughout the crate. The executable projection erases fake reads, type ascriptions, coverage, constant evaluation counters and drop hints. The static projection records fake reads as inspections. |
 | [Terminators](../Rust/Translation/Emit/Terminators.lean) | `Yield`, `CoroutineDrop`, unbound `InlineAsm` and async drop. Calls still require a known target, body or supported intrinsic and the appropriate unwind behavior. |
 
 This is a list of translation limits. For `FalseEdge` and

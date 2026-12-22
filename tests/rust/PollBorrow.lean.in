@@ -1,6 +1,6 @@
 -- Local: Borrow safety of Rust 1.100.1's generated poll body for async fn empty.
 namespace PollBorrow
-open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 4000000
 private def tag : Path := .behind :: field 0
 def crate := #[RustMir.input_4]
@@ -48,7 +48,7 @@ private theorem can (env : Environment) (a root : Slot) (i : Nat) (p : Path)
     (input : src.components a = [(a,true)])
     (output : src.components (i,[]) = [((i,p),true)])
     (present : src.contains a.1 a.2 = true)
-    (base : through src env a.1 false [] a.2)
+    (base : Through src env a.1 false [] a.2)
     (live : env.absent a = false)
     (ka : src.kind a = some true) (kd : src.kind (i,p) = some true)
     : CanRoute src env (transfer a i p) := by
@@ -106,7 +106,7 @@ private theorem paths (xs) (walk : PrefixOf graph 0 xs) : xs <+: start ++ done :
         | stop row sub => cases row; exact sub.trans (by simp)
         | edge row mem => cases row; contradiction
 
-theorem covered : CrateCoverage crate facts := by
+theorem covered : LinkedCrateCoverage crate facts := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)

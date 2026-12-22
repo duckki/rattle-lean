@@ -37,7 +37,7 @@ verify: audit coverage reference-tests differential
 
 .PHONY: rust-check
 rust-check:
-	lake build Rust Checks.Lowering Checks.Rust Checks.RustBorrow Checks.RustPlaces Checks.RustRoutes Checks.RustComponents Checks.RustEntry Checks.RustStorage Checks.RustControl Checks.RustEdges Checks.RustCoverage Checks.RustUniversal Checks.RustStoreLoop Checks.RustIndex Checks.RustAnTT Checks.RustStructural Checks.Resources
+	lake build Rust Checks.Lowering Checks.Rust Checks.RustBorrow Checks.RustPlaces Checks.RustRoutes Checks.RustComponents Checks.RustEntry Checks.RustStorage Checks.RustControl Checks.RustEdges Checks.RustCoverage Checks.RustUniversal Checks.RustFresh Checks.RustFlags Checks.RustExclusiveTree Checks.RustStoreLoop Checks.RustIndex Checks.RustAnTT Checks.RustStructural Checks.RustCompatibility Checks.Resources
 	python3 tools/check_rust_mir.py
 
 .PHONY: rust-typed-check

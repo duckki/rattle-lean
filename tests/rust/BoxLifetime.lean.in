@@ -1,6 +1,6 @@
 -- Local: The boxed mutable reference in owned.rs keeps its input lifetime.
 namespace BoxLifetime
-open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 3000000
 
 def crate := #[RustMir.input_6]
@@ -54,7 +54,7 @@ private theorem canPack : CanRoute src (Flow.initial src fn) pack := by
     exact ⟨⟨_,.head _,by decide⟩,by decide,original,true,rfl,ready _,rfl,rfl,
       ⟨0,rfl,.refl _⟩,fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
 
-theorem covered : CrateCoverage crate (facts True) := by
+theorem covered : LinkedCrateCoverage crate (facts True) := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
@@ -87,7 +87,7 @@ theorem covered : CrateCoverage crate (facts True) := by
         | stop row sub => cases row; exact sub
         | edge row step => cases row; contradiction
 
-theorem missing_bound : ¬ CrateCoverage crate (facts False) := by
+theorem missing_bound : ¬ LinkedCrateCoverage crate (facts False) := by
   intro h
   obtain ⟨f,linked,safe⟩ := h.2 0 (by decide)
   have same : f = fn := Option.some.inj (linked.symm.trans (by decide +kernel))
@@ -97,8 +97,28 @@ theorem missing_bound : ¬ CrateCoverage crate (facts False) := by
     .next (xs := pack.events) (edges := [1]) (by decide +kernel) (.head _)
       (.here (xs := [(1,⟨[],.move⟩)]) (by decide +kernel) rfl)
   rcases component_lifetime s fn safe path (field 1) true rfl rfl with
-    ⟨_,_,⟨_,bad⟩,_⟩|⟨bad,_⟩
+    ⟨_,_,⟨_,bad⟩,_⟩|seen
   · exact bad
-  · contradiction
+  obtain ⟨b,prior,table,n,r,reach,found,mem,lasting⟩ := seen
+  have rows : ∀ b xs, Reaches (s.accesses fn) b xs → b = 0 ∨ b = 1 := by
+    intro j xs h
+    induction h with
+    | entry => exact .inl rfl
+    | edge _ row step ih =>
+        rcases ih with rfl|rfl
+        · have first : s.accesses fn 0 = some (pack.events,[1]) := by decide +kernel
+          cases Option.some.inj (first.symm.trans row)
+          exact .inr (List.mem_singleton.mp step)
+        · have last : s.accesses fn 1 = some ([(1,⟨[],.move⟩)],[]) := by decide +kernel
+          cases Option.some.inj (last.symm.trans row)
+          contradiction
+  rcases rows _ _ reach with rfl|rfl
+  · have row : s.routes 0 = some [(0,pack)] := by decide +kernel
+    cases Option.some.inj (found.symm.trans row)
+    cases List.mem_singleton.mp mem
+    exact lasting rfl
+  · have row : s.routes 1 = some [] := rfl
+    cases Option.some.inj (found.symm.trans row)
+    contradiction
 
 end BoxLifetime

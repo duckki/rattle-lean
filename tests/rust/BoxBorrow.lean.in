@@ -1,6 +1,6 @@
 -- Local: Borrow safety for the boxed function in fresh Rust 1.100.1 MIR.
 namespace BoxBorrow
-open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Correctness
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 4000000
 -- The temporary _3 points into _2. Even a competing definition in a
 -- different block rules out this simple syntactic ownership argument.
@@ -73,7 +73,7 @@ private theorem isPrefix (ys) (h : PrefixOf path 0 ys) : ys <+: start ++ (checks
         | stop row pref => cases row; exact pref
         | edge row mem => cases row; contradiction
 
-theorem covered : CrateCoverage crate facts := by
+theorem covered : LinkedCrateCoverage crate facts := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
