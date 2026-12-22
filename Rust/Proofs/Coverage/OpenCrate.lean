@@ -24,23 +24,16 @@ theorem embedded_frame
   let e := {env i with first := crate.size}
   let s := Structural.frame e b
   let bs := b.basicBlocks.toList
-  obtain ⟨f,h⟩ := s.lowers bs
-  refine ⟨f,?_,?_⟩
+  obtain ⟨f,_,h,_,arity,locals⟩ := s.lowers_frame bs
+  refine ⟨f,?_,arity,?_⟩
   · simp only [embeddedFunction,atIndex,Option.bind_eq_bind,Option.bind_some,
        Structural.embed,good,↓reduceIte]
     exact h
-  · let locals := (s.ctx bs).local_types
-    have size : locals.length ≥ s.arity + s.localTypes.size := by
-      simp [locals,Structural.Frame.ctx,Rattle.Typed.Lowering.local_types,
-        Structural.Frame.function,Structural.Frame.vars,Structural.Frame.params,
-        Structural.Frame.temps,Structural.Frame.homes,Structural.Frame.locals]
-      omega
-    unfold Rattle.Typed.lower_function at h
-    obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp h
-    cases eq
-    change (locals.take s.arity).length = s.arity ∧
-      s.localTypes.size ≤ (locals.take s.arity ++ locals.drop s.arity).length
-    rw [List.take_append_drop,List.length_take]
+  · rw [locals]
+    change s.localTypes.size ≤ (s.ctx bs).local_types.length
+    simp [Structural.Frame.ctx,Rattle.Typed.Lowering.local_types,
+      Structural.Frame.function,Structural.Frame.vars,Structural.Frame.params,
+      Structural.Frame.temps,Structural.Frame.homes,Structural.Frame.locals]
     omega
 
 /-- In the structural domain the lowering premise is discharged. Every
@@ -51,28 +44,31 @@ theorem open_characterization
         (facts : Nat → BorrowEvidence),
         (∀ src ∈ crate, Structural.runtime src.body = true)
         → ∃ m : TypedBody.Module,
-            Structural.embedCrate crate env = some m
+            Structural.embedCrate (crate.map MIR.Function.body) env = some m
             ∧ (∀ i, m.lower[i]?.join = embeddedFunction crate env i)
             ∧ (OpenCrateCoverage crate env facts
                 ↔ ∀ i f,
                     m.lower[i]? = some (some f)
                     → Certified ((facts i).openSource crate env i) f) := by
   intro crate env facts valid
-  obtain ⟨m,ms,ok,_,len,_,lower,_⟩ := Structural.crate_embedding crate env valid
-  have point (i : Nat) : m.lower[i]?.join = embeddedFunction crate env i := by
-    have yes : crate.all (fun f => Structural.runtime f.body) = true :=
-      Array.all_eq_true.mpr fun i hi => valid _ (Array.getElem_mem hi)
-    rw [Structural.embedCrate,ite_eq_left yes] at ok
-    cases ok
-    cases h : crate[i]? with
-    | none => simp [TypedBody.Module.lower,TypedBody.Module.functions,Structural.moduleOf,
-          List.getElem?_zipIdx,h,embeddedFunction]
-    | some src =>
-        have good := valid src (Array.mem_of_getElem? h)
-        simp [TypedBody.Module.lower,TypedBody.Module.functions,Structural.moduleOf,
-          List.getElem?_zipIdx,h,embeddedFunction,Structural.embed,good,Structural.item]
+  have runtime : ∀ b ∈ crate.map MIR.Function.body, Structural.runtime b = true := by
+    intro b hb
+    obtain ⟨src,h,rfl⟩ := Array.mem_map.mp hb
+    exact valid src h
+  obtain ⟨m,ms,ok,first,len,_,lower,items⟩ :=
+    Structural.crate_embedding (crate.map MIR.Function.body) env runtime
+  simp only [Array.size_map] at first len items
   have size : m.lower.length = crate.size := by
     simp [TypedBody.Module.lower,TypedBody.Module.functions,len]
+  have point (i : Nat) : m.lower[i]?.join = embeddedFunction crate env i := by
+    cases h : crate[i]? with
+    | none =>
+        have beyond : m.lower.length ≤ i := by rw [size]; exact Array.getElem?_eq_none_iff.mp h
+        simp [List.getElem?_eq_none beyond,embeddedFunction,h]
+    | some src =>
+        obtain ⟨item,found,_,embedded,_⟩ := items i src.body (by simp [h])
+        simp [TypedBody.Module.lower,TypedBody.Module.functions,found,first,
+          embeddedFunction,h,embedded]
   refine ⟨m,ok,point,?_⟩
   constructor
   · intro covered i f atIndex

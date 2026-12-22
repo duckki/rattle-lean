@@ -1,9 +1,0 @@
-{
-  "adts": {
-    "Vec": {"types": ["T"], "fields": {"buf": "alloc::raw_vec::RawVec<T>", "len": "usize"}},
-    "alloc::raw_vec::RawVec": {"types": ["T"], "fields": {"inner": "alloc::raw_vec::RawVecInner", "marker": "()"}},
-    "alloc::raw_vec::RawVecInner": {"fields": {"ptr": "std::ptr::NonNull<u8>", "cap": "core::num::niche_types::UsizeNoHighBit", "alloc": "()"}},
-    "std::ptr::NonNull": {"types": ["T"], "fields": {"pointer": "*const T"}},
-    "core::num::niche_types::UsizeNoHighBit": {"fields": {"value": "usize"}}
-  }
-}

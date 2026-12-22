@@ -1,7 +1,7 @@
 -- Local: Rust proofs grouped by the corresponding correctness statements.
 module
 
-public import Rust.Proofs.Embedding.Structural
+public import Rust.Proofs.Embedding.Import
 public import Rust.Proofs.BorrowSafety.WholeLocal
 public import Rust.Proofs.BorrowSafety.Places
 public import Rust.Proofs.BorrowSafety.Join

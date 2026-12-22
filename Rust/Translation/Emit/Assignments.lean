@@ -243,7 +243,8 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       put (.to_pointer (.function target (args (← substitution id ts))))
   | .Cast (.PointerCoercion (.ClosureFnPointer _) _)
       (.Constant ⟨_,_,.Val .ZeroSized t⟩) _ =>
-      let .aggregate (.closure id 0) [] ← srcTy t | throw "expected captureless closure"
+      let .aggregate (.closure id 0 ts) [] ← srcTy t
+      | throw "expected captureless closure"
       let .fnPtr ps _ ← srcTy dest | throw "expected function pointer"
       let fs := (← read).functions
       let f ← getAt fs id
@@ -254,7 +255,7 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       let s ← get
       let target :=
         Translation.workerBase fs + s.workers.length + 2 * s.instances.length + k
-      put (.to_pointer (.function target (args [])))
+      put (.to_pointer (.function target (args (← substitution id ts))))
   | .Cast .BoxDerefTransmute (.Copy ⟨i,#[.Field 0 _]⟩) _ =>
       -- rustc projects Unique<T> from Box<T>. Both carry the same pointer.
       let .boxed e ← srcTy (← slotTy i) | throw "expected a Box"

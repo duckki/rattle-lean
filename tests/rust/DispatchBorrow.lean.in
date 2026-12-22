@@ -6,8 +6,8 @@ private def info : BorrowInfo where
     if trait == 1002 && ((b == 0 && slot == 1) || (b == 1 && slot == 0)) then
       some {returns := []}
     else none
-example : (routesAt RustMir.input_4 {} 0).isNone := by decide +kernel
+example : (routesAt RustMir.source[4] {} 0).isNone := by decide +kernel
 example : [0,1].all (fun i =>
-    (sourceEvents RustMir.input_4 info i).isSome &&
-    (routesAt RustMir.input_4 info i).isSome) := by decide +kernel
+    (sourceEvents RustMir.source[4] info i).isSome &&
+    (routesAt RustMir.source[4] info i).isSome) := by decide +kernel
 end DispatchBorrow

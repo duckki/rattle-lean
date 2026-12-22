@@ -3,7 +3,7 @@ namespace PollBorrow
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 4000000
 private def tag : Path := .behind :: field 0
-def crate := #[RustMir.input_4]
+def crate := #[RustMir.source[4]]
 def facts (_ : Nat) : BorrowEvidence where
   permissions i p := ⟨i = 4 ∧ p = tag,i = 4 ∧ p = tag⟩
   outlives _ := False

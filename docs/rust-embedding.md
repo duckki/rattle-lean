@@ -30,9 +30,31 @@ example (e : Interface) (b : Miri.MIR.Body) (h : runtime b = true) :
   read_embedding e b h
 ```
 
-The [crate statement](../Rust/Correctness/Embedding.lean) quantifies over
-[lean-miri syntax](../vendor/lean-miri/Miri/MIR/Syntax.lean). The
-[readback functions](../Rust/Translation/Readback.lean) inspect the source
+The [crate statement](../Rust/Correctness/Embedding.lean) takes an
+`Array Miri.MIR.Body` in source order and an interface per index. These
+[lean-miri bodies](../vendor/lean-miri/Miri/MIR/Syntax.lean) can come from
+any producer. The theorem needs no function names, generic parameter
+counts, promotion tables or particular loader.
+
+For [open input](rust.md#structured-mir-import), the
+[import theorem](../Rust/Proofs/Embedding/Import.lean)
+`Rust.Structural.imported_embedding` starts with
+`Rust.Translation.Import.parseOpen text = .ok d`. For every interface
+`env` it produces a typed module for `d.mir` and a list of lowered
+functions. The number of functions equals the number of input bodies,
+and each typed item has the control graph of the body at the same index.
+`Rust.Structural.runtime_of_parseOpen` supplies the premise for the
+stronger per-item properties in `crate_embedding`.
+
+
+For linked input, use
+`Rust.Structural.embedCrate (c.map Rust.MIR.Function.body) env`.
+The [coverage proof](../Rust/Proofs/Coverage/OpenCrate.lean) shows that
+each item lowers to the same function used by the borrow judgment on
+the original crate. The projection preserves the indices, including those
+of uncalled functions.
+
+The [readback functions](../Rust/Translation/Readback.lean) inspect the source
 and target independently. The statement requires their control graphs to
 agree and specifies the local slots, blocks, call sites and return reports
 that translation preserves. The [single-body theorem](../Rust/Proofs/Embedding/Structural.lean)
@@ -50,9 +72,12 @@ following conditions in `Rust.Structural.runtime` before emitting code.
   `PhantomDeref` and executable borrows contain no fake borrow.
 
 This is a shape check. It assumes neither successful translation nor
-borrow checking. It can admit ill-typed input. The theorem starts with a
-Lean body and makes no claim that the printed MIR reader accepts every
-rustc dump.
+borrow checking. It can admit ill-typed input. The Rust visitor matches
+the pinned runtime statement, rvalue and terminator variants. It targets
+post-transform executable bodies. Compile-time evaluation, generating
+monomorphized shims and running a Cargo build are outside that scope.
+The proof covers every successful open decode. Totality and fidelity
+of rustc export remain trusted.
 
 ## What Lean recovers
 
@@ -60,7 +85,7 @@ The [body proof](../Rust/Proofs/Embedding/Structural.lean) assigns a separate st
 home to each local, copies parameters into their homes and dispatches on
 a program counter initialized to zero. Each block becomes one switch arm.
 The decoder reads the loop, the switch and assignments to that same
-counter. It visits nested branches in order. No auxiliary copy of the
+counter that store constant block numbers. It visits nested branches in order. No auxiliary copy of the
 source graph travels with the function.
 
 | Property | Guarantee |
@@ -70,7 +95,7 @@ source graph travels with the function.
 | `PreservesSites` and `CallSlots` | The actual final call has the resolved callee or an indirect register, the reporting destination and the argument registers in order. Different argument positions use different declared registers. Switch keys retain their order. |
 | `PreservesReports` | The producer of the returned register distinguishes success, resumed unwind and a forwarded tail call. |
 | `read_embedding` | The recovered graph retains block IDs, back edges, disconnected blocks, repeated targets, branch structure, switch keys, defaults, cleanup edges, reports, aborts and unreachable exits. |
-| [`Frame.lowers`](../Rust/Proofs/Embedding/Lowering.lean) | The existing `Rattle.Typed.lower_function` produces a MIR function for each constructed body. `Frame.scalar_dispatch` proves that the generated loop tests the scalar program counter directly. |
+| [`Frame.lowers_frame`](../Rust/Proofs/Embedding/Lowering.lean) | `Rattle.Typed.lower_function` produces the precise parameter count, local types, stack scopes, argument stores and dispatch computed by the [frame plan](../Rust/Translation/Frame.lean). `Frame.scalar_dispatch` proves that the generated loop tests the scalar program counter directly. |
 | `crate_embedding` | `embedCrate` builds a `Rust.TypedBody.Module` in source order. Every entry lowers successfully, with the same number of functions and the body properties at every original index. |
 
 `reflects_graph` proves that identical embeddings of accepted inputs
@@ -110,6 +135,9 @@ the implementation of a call.
 | Moves and borrows | The typed syntax distinguishes reads from takes and borrows from raw addresses. Lean proves in [`lowering_erasures`](../Rust/Proofs/Embedding/Lowering.lean) that copy and move operands lower identically, read and take lower identically, and every borrow lowers like an address at the same destination and type. Lifetimes, mutability checks, two-phase activation and loan validity require separate evidence. |
 | Storage and provenance | Homes live for the entire invocation. A storage helper receives an address. This alone cannot establish fresh allocation identity on reuse, invalidation of stale pointers, Rust aliasing rules or equivalence of undefined behavior. |
 | Layout and values | Rattle variants use indices. Rust can expose explicit discriminants, niches and layout-dependent byte representations. Constants, promotions, padding, raw pointers, slice metadata, casts, arithmetic and floating-point behavior need representation arguments. |
+| Boolean switches | [`switch_on`](../Rattle/Compiler/Body/Lowering.lean) lowers a scalar selector to a direct switch. [`as_bits`](../Rattle/Logic/Semantics/Denotation/Context.lean) accepts integer values only. For a selector declared as Boolean, [`Frame.selectCases`](../Rust/Translation/Structural.lean) casts to `u32` in the now unused program counter before switching. The interface must identify the Boolean type of the selector. |
+| Unit returns | When the result temporary has unit type, structural lowering emits the unit constant. Rustc can omit the final assignment to slot zero. An ordinary return still needs an initialized result. |
+| Slice indexing | When the interface identifies a slice, the indexed place keeps the fat reference for Rattle's two-word lowering. The temporary used by rustc's `FakeForPtrMetadata` needs the same two-word representation as the slice. This case does not justify arbitrary raw pointer dereferences. |
 | Control and diagnostics | Imaginary edges, source spans, loop hints, fake reads, type ascriptions, coverage, constant-evaluation counters and drop hints carry no executable effect here. Assertion messages, panic payloads and termination reasons are erased. Forwarding a tail call's report keeps an ordinary call frame. |
 | Assembly and foreign code | The assembly import receives inputs and output addresses in operand order. Its selector chooses a normal target by index or unwinds on an out-of-range value. The model must justify clobbers, when output addresses are evaluated and which writes happen on each exit. A foreign callee needs a wrapper for the reporting convention. |
 | Scope and suspension | The uniform frame matches the executable emitter's single-scope dispatch by `dispatch_agrees`. Nested storage scopes, the production translator's specialized operations and the correctness of coroutine and async drop elaboration are outside this proof. |
@@ -127,6 +155,8 @@ Run `lake build Rust.Proofs.Embedding.Structural Checks.RustStructural`.
 The [tests](../tests/Checks/RustStructural.lean) execute a linked caller
 and callee in Rattle on normal and unwinding paths. They also check
 rebinding, indirect calls, assembly successors, malformed references,
-a shared switch target and a disconnected self-loop. The
-[compiler comparisons](rust.md#running-the-checks) exercise the separate
-executable adapter.
+a shared switch target and a disconnected self-loop. In `make rust-check`,
+the [compiler comparison](../tools/check_rust_mir.py) checks the runtime
+condition on every body from [core.rs](../tests/rust/core.rs) and applies
+`crate_embedding` for arbitrary interfaces, with overflow checks both on
+and off. It also exercises the separate [executable adapter](rust.md#running-the-checks).

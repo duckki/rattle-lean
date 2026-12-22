@@ -2,17 +2,30 @@
 module
 
 public import Rust.Correctness.Embedding
+public import Rust.Translation.Frame
 
 @[expose] public section
+namespace Rust.MIR
+
+theorem source_logical (arity i : Nat)
+    : sourceLocal arity (logicalLocal arity i) = i := by
+  simp only [sourceLocal,logicalLocal,beq_iff_eq]
+  (repeat' split) <;> omega
+
+theorem logical_source (arity i : Nat)
+    : logicalLocal arity (sourceLocal arity i) = i := by
+  simp only [sourceLocal,logicalLocal,beq_iff_eq]
+  (repeat' split) <;> omega
+
+end Rust.MIR
+
 namespace Rust.Structural.Frame
 open Rattle Typed
+open Rust.Embedding (Dispatch)
 open Miri.MIR (BasicBlock)
 open Rust.TypedBody.Emit (site seq arms)
 
 variable (s : Frame) (bbs : List BasicBlock)
-
-def ctx : Typed.Lowering :=
-  {lang := TypedBody.languageItems s.env.first, f := s.function bbs, convention := plain}
 
 private abbrev Has {α : Type} (x : Option α) := ∃ v, x = some v
 
@@ -56,7 +69,7 @@ private theorem register {i : Nat} (lt : i < s.base)
     simp [hp,ht,show i - (s.arity + (s.keys.length + 1)) = 0 by omega]
     exact ⟨_,rfl⟩
 
-private theorem pc_lt : s.pc < s.base := by unfold pc base result; omega
+theorem pc_lt : s.pc < s.base := by unfold pc base result; omega
 private theorem result_lt : s.result < s.base := Nat.lt_succ_self _
 
 private theorem tmp_lt (k : Key) : s.tmp k < s.base := by
@@ -238,12 +251,22 @@ private theorem finish_ok (last : End)
       rw [Lowering.lower_statement,hy,hn]
       exact ⟨_,rfl⟩
   | cases k ts d hd =>
-      rw [finish]
-      apply s.switch_ok bbs (s.tmp_lt k)
-      apply s.arms_ok bbs _ _ _ hd
-      intro p h
-      obtain ⟨⟨key,j⟩,_,rfl⟩ := List.mem_map.mp h
-      exact s.jump_ok bbs j
+      have ok : Has ((s.ctx bbs).lower_arms (s.choices ts (s.finish d))) := by
+        apply s.arms_ok bbs _ _ _ hd
+        intro p h
+        obtain ⟨⟨key,j⟩,_,rfl⟩ := List.mem_map.mp h
+        exact s.jump_ok bbs j
+      rw [finish,selectCases]
+      split
+      · refine s.seq_ok bbs (st := .assign s.pc (.cast (s.move k))) ?_
+          (s.switch_ok bbs s.pc_lt ok)
+        obtain ⟨_,dest⟩ := s.reg_type bbs s.pc_lt
+        obtain ⟨_,src⟩ := s.reg_type bbs (s.tmp_lt k)
+        rw [Lowering.lower_statement,dest]
+        simp only [Option.bind_eq_bind,Option.bind_some]
+        rw [Lowering.lower_rvalue,Lowering.with_type,move,operand_type,src]
+        exact ⟨_,rfl⟩
+      · exact s.switch_ok bbs (s.tmp_lt k) ok
   | report k commit next u hu =>
       obtain ⟨_,hu⟩ := hu
       cases next with
@@ -287,73 +310,149 @@ theorem scalar_dispatch (arms : Language.Arms)
   rw [Lowering.switch_on,word]
   rfl
 
-private theorem dispatch_ok : Has ((s.ctx bbs).lower_body (s.dispatch bbs)) := by
+private theorem append_skip (b : Language.Body) : Denotation.append b .skip = b := by
+  cases b with
+  | skip => rfl
+  | seq st rest => rw [Denotation.append,append_skip rest]
+
+theorem word_ty : (s.ctx bbs).mir_ty s.env.word = .int .u32 := by
+  unfold Lowering.mir_ty erase_by
+  have h : term_at (s.ctx bbs).f.table s.env.word = _ := s.env.wordType
+  rw [h]
+  rfl
+
+private theorem dispatch_ok
+    : ∃ arms,
+        (s.ctx bbs).lower_body (s.dispatch bbs)
+        = some (Dispatch.start ((s.ctx bbs).local_of s.pc) arms).body := by
   have ha : Has ((s.ctx bbs).lower_arms (s.branches bbs)) := by
     apply s.arms_ok bbs _ _ _ (s.single_ok bbs (st := .unreachable) ⟨_,rfl⟩)
     intro p h
     obtain ⟨⟨bb,i⟩,_,rfl⟩ := List.mem_map.mp h
     exact s.prepend_ok bbs _ (s.finish_ok bbs _)
-  have hs : Has ((s.ctx bbs).lower_body (seq [.switch (.variable s.pc) (s.branches bbs)])) := by
-    obtain ⟨arms,h⟩ := ha
-    apply s.single_ok
-    rw [Lowering.lower_statement,h]
-    exact ⟨_,s.scalar_dispatch bbs arms⟩
-  obtain ⟨_,h⟩ := hs
-  apply s.seq_ok bbs (s.set_pc bbs 0)
-  apply s.single_ok
-  rw [Lowering.lower_statement,h]
-  exact ⟨_,rfl⟩
+  obtain ⟨arms,h⟩ := ha
+  obtain ⟨_,ty⟩ := s.reg_type bbs s.pc_lt
+  refine ⟨arms,?_⟩
+  unfold dispatch seq
+  simp only [List.foldr_cons,List.foldr_nil,Lowering.lower_body,Lowering.lower_statement,
+    h,ty,Option.bind_eq_bind,Option.bind_some,s.scalar_dispatch]
+  change some (Language.Body.seq (.assign _ (.operand (.constant ((s.ctx bbs).mir_ty s.env.word) 0))) _) = _
+  rw [word_ty]
+  rfl
 
 private theorem copy_ok (xs : List Nat)
-    : Has ((s.ctx bbs).lower_body (s.copyIn xs (s.dispatch bbs))) := by
+    : ∃ arms,
+        (s.ctx bbs).lower_body (s.copyIn xs (s.dispatch bbs))
+        = some (s.spills bbs xs arms).body := by
   induction xs with
-  | nil => exact s.dispatch_ok bbs
+  | nil =>
+      obtain ⟨arms,h⟩ := s.dispatch_ok bbs
+      refine ⟨arms,?_⟩
+      simpa only [copyIn,spills,List.foldr_nil,Lowering.local_of,ctx,plain,Nat.zero_add] using h
   | cons i is ih =>
-      refine s.seq_ok bbs (st := .write (.variable (s.home (i+1))) (.move i)) ?_ ih
-      rw [Lowering.lower_statement,Lowering.with_place,Lowering.locate,home_at]
-      exact ⟨_,rfl⟩
+      obtain ⟨arms,h⟩ := ih
+      refine ⟨arms,?_⟩
+      change (s.ctx bbs).lower_body (.seq site
+        (.write (.variable (s.home (i+1))) (.move i)) (s.copyIn is (s.dispatch bbs))) = _
+      rw [Lowering.lower_body,Lowering.lower_statement,Lowering.with_place,
+        Lowering.locate,home_at,h]
+      change some (Language.Body.seq _ (Denotation.append (s.spills bbs is arms).body .skip)) = _
+      rw [append_skip]
+      simp only [Lowering.lower_operand,Lowering.local_of,ctx,plain,Nat.zero_add]
+      rfl
 
-private theorem scope_ok (xs : List Nat) (bound : ∀ i ∈ xs, i < s.vars.length)
-    (b : Language.Body)
-    : Has ((s.ctx bbs).enter_all xs b) := by
+private theorem registers_skip (xs : List Nat) (lt : ∀ i ∈ xs, i < s.base)
+    (body : Language.Body)
+    : (s.ctx bbs).enter_all xs body = some body := by
   induction xs with
-  | nil => exact ⟨_,rfl⟩
+  | nil => rfl
   | cons i is ih =>
-      obtain ⟨u,hu⟩ := ih (fun k hk => bound k (List.mem_cons_of_mem _ hk))
-      have lt := bound i (by simp)
-      rw [sized] at lt
-      rw [Lowering.enter_all,List.foldrM_cons]
-      unfold Lowering.enter_all at hu
-      rw [hu]
-      change Has ((s.ctx bbs).enter i u)
-      rw [Lowering.enter]
-      by_cases hi : i < s.base
-      · obtain ⟨_,h⟩ := s.register bbs hi
-        rw [h]
-        exact ⟨_,rfl⟩
-      · have eq : i = s.home (i - s.base) := by
-          unfold home
-          omega
-        rw [eq,s.home_at]
-        exact ⟨_,rfl⟩
+      have rest := ih (fun k hk => lt k (List.mem_cons_of_mem _ hk))
+      obtain ⟨_,h⟩ := s.register bbs (lt i (by simp))
+      unfold Lowering.enter_all at *
+      rw [List.foldrM_cons,rest]
+      change (s.ctx bbs).enter i body = _
+      rw [Lowering.enter,h]
+      rfl
+
+private theorem stack_scopes (xs : List Nat) (lt : ∀ i ∈ xs, i < max 1 s.locals)
+    (p : Dispatch)
+    : (s.ctx bbs).enter_all (xs.map (fun i => s.base + i)) p.body
+      = some (s.scopes bbs xs p).body := by
+  induction xs with
+  | nil => rfl
+  | cons i is ih =>
+      have rest := ih (fun k hk => lt k (List.mem_cons_of_mem _ hk))
+      have bound := lt i (by simp)
+      have eq : s.base + i = s.home i := by unfold home; omega
+      unfold Lowering.enter_all at *
+      rw [List.map_cons,List.foldrM_cons,rest]
+      change (s.ctx bbs).enter (s.base + i) (s.scopes bbs is p).body = _
+      rw [eq,Lowering.enter,s.home_at]
+      simp only [Lowering.local_of,ctx,plain,Nat.zero_add]
+      rfl
+
+private theorem scope_ok (p : Dispatch)
+    : (s.ctx bbs).enter_all s.scopeVars p.body
+      = some (s.scopes bbs (List.range (max 1 s.locals)) p).body := by
+  have first := s.registers_skip bbs ((List.range s.base).drop s.arity)
+    (fun _ h => List.mem_range.mp (List.mem_of_mem_drop h))
+  have last := s.stack_scopes bbs _ (fun _ h => List.mem_range.mp h) p
+  have bound : s.arity ≤ (List.range s.base).length := by
+    rw [List.length_range]; unfold base result; omega
+  rw [scopeVars,sized,List.range_add,List.drop_append_of_le_length bound]
+  unfold Lowering.enter_all at *
+  rw [List.foldrM_append,last]
+  exact first _
+
+/-- Recover every allocation, parameter copy, and local type of the actual
+    lowering, including when no typing evidence is available for the arms. -/
+theorem lowers_frame
+    : ∃ m arms,
+        lower_function (TypedBody.languageItems s.env.first) (s.function bbs) = some m
+        ∧ m.body = (s.plan bbs arms).body
+        ∧ m.parameters.length = s.arity
+        ∧ Language.local_types m = (s.ctx bbs).local_types := by
+  obtain ⟨arms,inner⟩ := s.copy_ok bbs (List.range s.arity)
+  let p := s.spills bbs (List.range s.arity) arms
+  let q := s.plan bbs arms
+  have enter : (s.ctx bbs).enter_all s.scopeVars p.body = some q.body :=
+    s.scope_ok bbs p
+  have h : (s.ctx bbs).lower_body (s.function bbs).body = some q.body := by
+    change (s.ctx bbs).lower_body (.seq site (.scope s.scopeVars
+      (s.copyIn (List.range s.arity) (s.dispatch bbs))) .skip) = _
+    rw [Lowering.lower_body,Lowering.lower_statement,inner]
+    have scope : in_order [(s.ctx bbs).set_flags 0 ((s.ctx bbs).flags_of s.scopeVars),
+        some p.body] = some p.body := by
+      change some (Denotation.append p.body .skip) = _
+      rw [append_skip]
+    rw [scope,Option.bind_eq_bind,Option.bind_some,enter]
+    change some (Denotation.append q.body .skip) = _
+    rw [append_skip]
+  unfold ctx at h
+  unfold lower_function
+  dsimp only
+  rw [h]
+  refine ⟨_,arms,rfl,append_skip _,?_,List.take_append_drop _ _⟩
+  change ((s.ctx bbs).local_types.take s.arity).length = s.arity
+  rw [List.length_take,Nat.min_eq_left]
+  simp only [Lowering.local_types, List.length_append,List.length_map]
+  change s.arity ≤ s.vars.length + _ + _
+  rw [sized]; unfold base result; omega
+
+theorem lowers_dispatch
+    : ∃ m p,
+        lower_function (TypedBody.languageItems s.env.first) (s.function bbs) = some m
+        ∧ m.body = Dispatch.body p := by
+  obtain ⟨m,arms,h,shape,_⟩ := s.lowers_frame bbs
+  exact ⟨m,s.plan bbs arms,h,shape⟩
 
 theorem lowers
     : ∃ m,
         lower_function (TypedBody.languageItems s.env.first) (s.function bbs)
         = some m := by
-  obtain ⟨_,inner⟩ := s.copy_ok bbs (List.range s.arity)
-  have h : Has ((s.ctx bbs).lower_body (s.function bbs).body) := by
-    apply s.single_ok
-    rw [Lowering.lower_statement,inner]
-    have inRange : ∀ i ∈ s.scopeVars, i < s.vars.length :=
-      fun i hi => List.mem_range.mp (List.mem_of_mem_drop hi)
-    exact s.scope_ok bbs s.scopeVars inRange _
-  obtain ⟨_,h⟩ := h
-  unfold ctx at h
-  unfold lower_function
-  dsimp only
-  rw [h]
-  exact ⟨_,rfl⟩
+  obtain ⟨m,_,eq,_⟩ := s.lowers_dispatch bbs
+  exact ⟨m,eq⟩
 
 end Rust.Structural.Frame
 

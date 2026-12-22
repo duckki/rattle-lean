@@ -1,52 +1,10 @@
 {
-  "adts": {
-    "Track": {"drop": true, "fields": {"counter": "&mut u8", "n": "u8"}},
-    "Watch": {"types": ["T"], "drop": true, "fields": {"counter": "&mut u8", "value": "T"}},
-    "Wrapper": {"types": ["T"], "fields": {"item": "T", "fee": "u8"}},
-    "Sale": {"fields": {"x": "u8"}},
-    "Double": {"fields": {"n": "u8"}}
-  },
   "traits": {
-    "Price": {
-      "id": 1002,
-      "methods": ["price", "change"],
-      "impls": ["Sale", "Double", "Track", {"type": "Wrapper", "bounds": {"T": ["Price"]}}]
-    },
-    "Quote": {
-      "id": 1005,
-      "methods": ["quote", "keep"],
-      "impls": [{"type": "Wrapper", "bounds": {"T": ["Price"]}}],
-      "generics": {
-        "quote": {"types": ["U", "const N: usize"], "bounds": {"U": ["Price"]}},
-        "keep": {"types": ["U"]}
-      }
-    },
-    "Summary": {
-      "id": 1006,
-      "methods": ["summary"],
-      "impls": [{"type": "A", "types": ["A"], "bounds": {"A": ["Price"]}}]
-    },
-    "Code": {
-      "id": 1007,
-      "methods": ["code"],
-      "impls": ["Wrapper<Sale>", "Wrapper<Double>",
-                {"type": "Wrapper<Wrapper<V>>", "types": ["V"], "bounds": {"V": ["Price"]}}]
-    },
-    "Redeem": {"id": 1004, "methods": ["redeem"], "impls": ["Track"]},
-    "Charge": {"id": 1003, "methods": ["fee", "finish"], "impls": ["Wrapper"]}
-  },
-  "Inherent::Wrapper::new": {},
-  "Inherent::Wrapper::with_fee": {"types": ["U"]},
-  "via_quote": {"types": ["T", "U", "const N: usize"], "bounds": {"T": ["Quote"], "U": ["Price"]}},
-  "summarize": {"types": ["S"], "bounds": {"S": ["Summary"]}},
-  "from_price": {"types": ["P"], "bounds": {"P": ["Price"]}},
-  "read_code": {"types": ["C"], "bounds": {"C": ["Code"]}},
-  "spend": {"types": ["T"], "bounds": {"T": ["Charge"]}},
-  "wrapper_bill": {"types": ["T"], "bounds": {"T": ["Price"]}},
-  "bump": {"types": ["T"], "bounds": {"T": ["Price"]}},
-  "own": {"types": ["T"], "bounds": {"T": ["Price"]}},
-  "dyn_forward": {"types": ["T"], "bounds": {"T": ["Price"]}},
-  "forward": {"types": ["U"], "bounds": {"U": ["Price"]}},
-  "Drop::Watch": {"bounds": {"T": ["Price"]}},
-  "consume": {"types": ["T"], "bounds": {"T": ["Price"]}}
+    "Price": 1002,
+    "Quote": 1005,
+    "Summary": 1006,
+    "Code": 1007,
+    "Redeem": 1004,
+    "Charge": 1003
+  }
 }

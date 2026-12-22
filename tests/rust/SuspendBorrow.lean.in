@@ -1,7 +1,7 @@
 -- Local: Suspension, cleanup edges and the saved child's poll contract.
 namespace SuspendBorrow
 open Rust.Translation Rust.Borrow.Places
-def poll := RustMir.input_3
+def poll := RustMir.source[3]
 private def facts : BorrowInfo where
   -- The local child's Poll<u8> contains no returned reference.
   call b id := if b == 3 && id == 0 then some {returns := []} else none
@@ -116,7 +116,8 @@ private theorem matched : Matches src fn graph := by
   have link : src.accesses fn = sourceEvents poll facts := by
     funext b
     simp only [src,BorrowEvidence.source,Rust.Translation.Projection.bind,linked,Option.bind_some,Option.bind_eq_bind]
-    simp [poll,RustMir.source,evidence,BorrowEvidence.project,guard]
+    simp [poll,evidence,BorrowEvidence.project,guard]
+    rfl
   let row (b : Nat) := (graph b).getD ([],[])
   have all : ∀ b ∈ live,
       (graph b).isSome = true ∧

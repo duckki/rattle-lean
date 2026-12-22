@@ -1,0 +1,217 @@
+# Local: Check deterministic capture, compiler diagnostics and Lean validation.
+"""Run from the repository root with make rust-import-check."""
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+from check_rust_mir import EXPORTER, FIXTURES, ROOT, RUSTC, run
+
+
+def capture(stem, roots, out):
+    path = FIXTURES / f"{stem}.rs"
+    raw = run(EXPORTER, path, *roots)
+    if raw != run(EXPORTER, path, *roots):
+        raise ValueError(f"nondeterministic export for {stem}")
+    (out / f"{stem}.json").write_text(raw)
+    return json.loads(raw)
+
+
+def rejected_exports(out):
+    invalid = out / "invalid.rs"
+    invalid.write_text("pub fn invalid<T>(x: T) -> T { false }\n")
+    empty = out / "empty.rs"
+    empty.write_text("pub const N: usize = 5;\n")
+    core = FIXTURES / "core.rs"
+    cases = [
+        (empty, [], "empty MIR export"),
+        (core, ["missing"], "missing function"),
+        (core, ["identity", "identity"], "duplicate root"),
+        (core, ["use_identity"], "unresolved function"),
+        (core, ["identity", "--library", core], "duplicate function"),
+        (core, ["--model", "absent"], "unknown model"),
+        (FIXTURES / "open.rs", ["first", "apply"], "unbound trait"),
+        (core, ["--open", "--model", "iter"], "does not link"),
+        (FIXTURES / "open.rs", ["format_values"], "unsupported external type"),
+        (invalid, ["invalid"], "E0308"),
+    ]
+    for i, (config, reason) in enumerate([
+        ({"types": []}, "unknown field"),
+        ({"traits": {"A": 19, "B": 19}}, "duplicate trait ID"),
+        ({"traits": {"A": 1010}}, "duplicate trait ID"),
+        ({"imports": {"identity": "twice"}}, "shadows local function"),
+        ({"coroutineDrops": ["missing"]}, "missing coroutine"),
+        ({"cancelOrder": {"carry::{closure#0}": [[2, 1, 1], [3, 1, 0]]}}, "invalid cancellation order"),
+    ]):
+        binding = out / f"bad-binding-{i}.json"
+        binding.write_text(json.dumps(config))
+        path = FIXTURES / "suspend.rs" if "cancelOrder" in config else core
+        cases.append((path, ["--bindings", binding], reason))
+    for path, roots, reason in cases:
+        p = subprocess.run([EXPORTER, path, *roots],
+                           capture_output=True, text=True, cwd=ROOT)
+        if not p.returncode or p.stdout or reason not in p.stderr:
+            raise ValueError(f"expected atomic failure for {roots}: {p}")
+    return len(cases)
+
+
+def rejected_inputs(out, core, patterns, control, wide):
+    # Mutate one reference or tag at a time in an otherwise genuine document.
+    identity = "functions.0.item."
+    first = identity + "body.basicBlocks.0.statements.0."
+    second = "functions.1.item.body.basicBlocks."
+    call = second + "0.terminator.kind.Call."
+    adt = {"Adt": {"definition": 2, "variant": 0, "arguments": [],
+                   "userType": None, "activeField": None}}
+    cases = [
+        (core, "schema", "v0", "unsupported MIR schema"),
+        (core, "compiler", "unknown", "compiler"),
+        (core, "target", "", "target"),
+        (core, "helpers", [{"lazyNext": ["map", 2]}], "function index"),
+        (core, "functions.0.extra", 0, "unexpected fields"),
+        (core, identity + "body.phase", "Built", "phase"),
+        (core, identity + "name", "twice", "duplicate"),
+        (core, identity + "body.argumentCount", 2, "invalid runtime"),
+        (core, identity + "body.spreadArgument", 0, "spread argument"),
+        (core, identity + "types.0", {"fnPtr": {"parameters": [2], "result": 0}}, "type index"),
+        (core, identity + "types.0", {"fnDef": {"fn": {"closure": {"body": 3, "args": []}}}}, "function index"),
+        (core, identity + "types.0", {"methodParams": {"own": [1]}}, "method parameters"),
+        (core, identity + "types.0", {"aggregate": {"kind": "option", "args": []}}, "aggregate arity"),
+        (core, identity + "types.0", {"aggregate": {"kind": "result", "args": [0]}}, "aggregate arity"),
+        (core, identity + "types.0", {"aggregate": {"kind": "never", "args": [0]}}, "aggregate arity"),
+        (core, identity + "types.0", "borrowFamily", "borrow metadata"),
+        (core, identity + "types.0", {"repeatLengths": {"counts": [2]}}, "borrow metadata"),
+        (core, identity + "types.0", {"associated": {"witness": 1, "slot": 0}}, "associated type"),
+        (core, identity + "types.0.param.index", 8, "binder"),
+        (core, identity + "body.locals.0", 9, "type index"),
+        (core, first + "kind.Assign.destination.localId", 9, "runtime"),
+        (core, first + "sourceInfo.span.id", 99, "span index"),
+        (core, first + "sourceInfo.scope", 5, "scope"),
+        (core, first + "kind.Assign.value", {"unknown": 0}, ""),
+        (core | {"helpers": ["dropValue"]}, first + "kind.Assign.value",
+         {"Aggregate": {"kind": adt, "operands": []}}, "overlaps function index"),
+        (core, "functions.1.bounds.3", {"copy": 0}, "Add"),
+        (core, call + "target", 2, "target"),
+        (core, second + "1.cleanup", True, "cleanup"),
+        (core, call + "arguments", [], "signature"),
+        (core, "functions.1.item.types.2.fnDef.fn.method.witness", 5, "witness"),
+        (core, "functions.1.item.types.2.fnDef.fn.method.slot", 1, "witness"),
+        (core, "functions.1.item.types.2.fnDef.fn.method.own", [15], "type index"),
+        (core, call + "unwind", "abort", ""),
+        (wide, "functions.0.binders.1.kind", "scalar", "invalid binder"),
+        (wide, identity + "types.3", "bool", "missing high word"),
+        (patterns, identity + "types.3.arrayParam.element", 99, "type index"),
+        (patterns, identity + "types.3.arrayParam.length", 0, "const binder"),
+        (patterns, "functions.0.binders.1.name", "T", "duplicate binder"),
+        (patterns, first + "kind.Assign.value.Repeat.count", 0, "repeat"),
+        (control, identity + "types.1.fnDef.fn.direct.body", 100, "function index"),
+        (control, second + "0.terminator.kind.Assert.target", 999, "target"),
+    ]
+    args = []
+    for i, (original, path, value, reason) in enumerate(cases):
+        data = json.loads(json.dumps(original))
+        *keys, last = [int(k) if k.isdigit() else k for k in path.split(".")]
+        obj = data
+        for k in keys:
+            obj = obj[k]
+        obj[last] = value
+        file = out / f"invalid-{i}.json"
+        file.write_text(json.dumps(data))
+        args.extend([file, reason])
+    return args
+
+
+def check_identities(out):
+    # A dependency can use a standard type's name for an unrelated layout.
+    other = out / "other.rs"
+    other.write_text("pub struct Option<T>(pub T, pub T);\n")
+    lib = out / "libother.rlib"
+    run(*RUSTC, "--crate-type=rlib", other, "-o", lib)
+    client = out / "client.rs"
+    client.write_text("pub fn id(x: other::Option<u32>) -> other::Option<u32> { x }\n")
+    cmd = [EXPORTER, client, "--extern", f"other={lib}"]
+    doc = json.loads(run(*cmd, "--open"))
+    types = doc["bodies"][0]["types"]
+    if not any(t.get("shape", {}).get("aggregate", {}).get("kind") ==
+               {"adt": {"name": "other::Option", "arities": [2]}} for t in types):
+        raise ValueError("lost the two-field dependency layout")
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    if not result.returncode or result.stdout or "unsupported external type other::Option" not in result.stderr:
+        raise ValueError("unbound dependency selected a standard library model")
+
+    # The compiler identity of target coincides with a different linked slot.
+    calls = out / "calls.rs"
+    calls.write_text("""#[inline(never)] pub fn target(x: u32) -> u32 { x }
+pub fn caller(x: u32) -> u32 { target(x) }
+pub fn unused(x: u32) -> u32 { x }
+pub fn decoy(_: u32) -> u32 { 42 }
+""")
+    (out / "calls.json").write_text(run(EXPORTER, calls))
+    (out / "calls-open.json").write_text(run(EXPORTER, calls, "--open"))
+
+
+def open_captures(out):
+    """Use the Lean decoder on all fixtures, including the native comparison drivers."""
+    directory = out / "open"
+    directory.mkdir()
+
+    def export(name, path, *options):
+        raw = run(EXPORTER, path, "--open", *options)
+        (directory / f"{name}.json").write_text(raw)
+
+    for source in sorted(FIXTURES.glob("*.rs")):
+        flags = ["--crate-type=bin"] if source.stem.startswith("Compare") else []
+        export(source.stem, source, *flags)
+    for source in sorted((ROOT / "tools/rust").glob("*.rs")):
+        export("lib_" + source.stem, source)
+    source = FIXTURES / "open.rs"
+    if run(EXPORTER, source, "--open") != (directory / "open.json").read_text():
+        raise ValueError("nondeterministic open capture")
+    export("pair", source, "pair")
+    export("optimized", source, "--edition=2024", "-Cinstrument-coverage", "-O", "-Cpanic=abort")
+    export("empty", out / "empty.rs")
+    # Keep a real upstream crate external, with a generic function reference.
+    generic = FIXTURES / "generic.rs"
+    executable = out / "native"
+    run(*RUSTC, "--edition=2021", "--test", generic, "-o", executable)
+    run(executable)
+    lib = out / "libupstream.rlib"
+    run(*RUSTC, "--edition=2015", "--crate-type=rlib", "--crate-name=upstream", generic, "-o", lib)
+    client = out / "downstream.rs"
+    client.write_text("pub fn call<T>(x: T) -> T { upstream::indirect(x) }\n")
+    dependency = ["--extern", f"upstream={lib}", "-L", out]
+    export("downstream", client, "--edition=2018", *dependency)
+    binding = out / "callable.json"
+    binding.write_text(json.dumps({"traits": {"std::ops::FnOnce": 1007}}))
+    (out / "apply.json").write_text(run(EXPORTER, source, "apply", "--bindings", binding))
+    capture("generic", [], out)
+    capture("assembly", [], out)
+    (out / "recursive.json").write_text(run(EXPORTER, source, "walk", "raw", "count_pair"))
+    test = out / "Open.lean"
+    test.write_text((FIXTURES / "Open.lean.in").read_text())
+    subprocess.run(["lake", "env", "lean", "--run", test, *sorted(directory.glob("*.json"))],
+                   cwd=ROOT, check=True)
+
+
+def main():
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
+        out = Path(temp)
+        core = capture("core", ["identity", "twice"], out)
+        patterns = capture("patterns", ["splat"], out)
+        capture("templates", ["combine", "replicate"], out)
+        control = json.loads(run(EXPORTER, FIXTURES / "core.rs", "use_identity", "add", "identity"))
+        (out / "control.json").write_text(json.dumps(control))
+        invalid = rejected_exports(out)
+        check_identities(out)
+        open_captures(out)
+        wide = json.loads(run(EXPORTER, FIXTURES / "generic.rs", "wide"))
+        args = rejected_inputs(out, core, patterns, control, wide)
+        test = out / "Test.lean"
+        test.write_text((FIXTURES / "Import.lean.in").read_text())
+        subprocess.run(["lake", "env", "lean", "--run", test, *args], cwd=ROOT, check=True)
+        print(f"Checked polymorphic templates and calls against {run(*RUSTC, '--version').strip()}")
+        print(f"Rejected {invalid} invalid requests and {len(args)//2} malformed documents")
+
+
+if __name__ == "__main__":
+    main()

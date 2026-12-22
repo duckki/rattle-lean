@@ -57,7 +57,9 @@ def elementSlot (i : Nat) : Path := .left :: field i
 -- A recursive owner can have infinitely many payload paths. It has no
 -- borrowed slots if the entire reachable type graph contains no references.
 -- Revisiting a node does not settle the other fields waiting to be visited.
-def ownedOnly (src : Rust.MIR.Function) (root : TyId) : Bool :=
+def ownedOnly (src : Rust.MIR.Function) (root : TyId)
+    (hidden : TyId → Option TyId := fun _ => none)
+    : Bool :=
   Id.run do
     let mut pending := [root]
     let mut seen := []
@@ -68,10 +70,12 @@ def ownedOnly (src : Rust.MIR.Function) (root : TyId) : Bool :=
       let children ←
         match kind with
         | .aggregate _ fields => pure fields
-        | .boxed e | .array e _ => pure [e]
-        | .unit | .bool | .int _ | .float _ => pure []
+        | .boxed e | .array e _ | .slice e | .maybeUninit e | .raw _ e => pure [e]
+        | .unit | .bool | .int _ | .float _ | .fnPtr .. => pure []
         | _ => return false
-      pending := (children ++ rest).eraseDups.filter (fun i => !seen.contains i)
+      pending :=
+        ((hidden t).toList ++ children ++ rest).eraseDups.filter
+          (fun i => !seen.contains i)
     return pending.isEmpty
 
 -- Only shared references can use CanRoute's uniform representative.
@@ -145,6 +149,12 @@ def shape (src : Rust.MIR.Function) : Nat → TyId → Option (List Component)
   | 0, _ => none
   | fuel + 1, ty => do
       match ← src.types[ty]? with
+      | .borrowFamily =>
+          -- One exclusive root for every suffix of the hidden payload.
+          -- The type slot distinguishes compiler types even if their
+          -- layouts happen to coincide.
+          return [⟨field 1,true,[],some (ty,ty,[],true)⟩]
+      | .repeatLengths _ => none
       | .ref m t =>
           let inside ← shape src fuel t
           -- Retain nested family slots in borrowed views. Access to a
@@ -210,12 +220,7 @@ def components (src : Rust.MIR.Function) (fuel : Nat) (ty : TyId)
   return (← shape src fuel ty).map fun c => (c.path,c.mutable)
 
 def register (src : Rust.MIR.Function) (i : LocalId) :=
-  if i == 0 then
-    src.body.argumentCount
-  else if i <= src.body.argumentCount then
-    i - 1
-  else
-    i
+  MIR.logicalLocal src.body.argumentCount i
 
 -- The optimized Box path has one owning binding and a fresh
 -- pointer temporary per access. Keep the pointer read and charge the
@@ -285,6 +290,9 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
   let mut selected := false
   for step in p.projection do
     guard (!selected)
+    -- A family supports whole transfers. Its logical root is never a
+    -- physical MIR field and cannot be selected by a place projection.
+    guard (src.types[ty]? != some .borrowFamily)
     match step with
     | .Downcast _ tag =>
         guard variant.isNone
@@ -374,7 +382,7 @@ def localShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
 
 def registerShape (src : Rust.MIR.Function) (i : Nat) : Option (List Component) := do
   let n := src.body.argumentCount
-  let slot := if i < n then i + 1 else if i = n then 0 else i
+  let slot := MIR.sourceLocal n i
   localShape src slot (← src.body.locals[slot]?)
 
 def fieldsOf (src : Rust.MIR.Function) (i : Nat) : Option (List (Path × Bool)) := do
@@ -461,7 +469,9 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     | .Repeat op count => do
         let (destTy,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
         let .array _ n ← src.types[destTy]? | none
-        guard (count == n)
+        match src.types.back? with
+        | some (.repeatLengths counts) => guard (counts[count]? == some (some n))
+        | _ => guard (count == n)
         let pairs ←
           (List.range n).mapM fun i => linksFrom src op (extendSlot dest (elementSlot i))
         pure ([op],pairs,[])
@@ -726,7 +736,7 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
       return ← complete call
     let evidence ←
       match target with
-      | .direct id _ | .closure id => pure (info.call parent id)
+      | .direct id _ | .closure id _ => pure (info.call parent id)
       | .method _ trait slot _ => pure (info.method parent trait slot)
       | .memory "mem_forget" => pure (some {returns := []})
       | .memory "mem_swap" | .memory "mem_replace" => do

@@ -83,8 +83,7 @@ def layout : MIR.Aggregate → Rattle.Language.TypeDefinition
       nominalLayout arities
         {Rattle.Language.default_repr with tag := some (tagType tag), discriminants}
   | .never => ⟨⟨0,[]⟩,[],Rattle.Language.default_repr,false⟩
-  | .frame _ n states => tupleDef (n + 1 + MIR.savedCount states)
-  | .tuple n | .closure _ n => tupleDef n
+  | k@(.frame ..) | k@(.tuple _) | k@(.closure ..) => tupleDef k.arity
   | .option => optionDef
   | .result => resultDef
   | .sliceRef => sliceRefDef
@@ -112,7 +111,7 @@ def slotTy (i : LocalId) : WithContext σ TyId := do
 -- MIR _0 is the result. Rattle numbers the parameters from zero.
 def reg (i : Nat) : WithContext σ Nat := do
   let n := (← read).source.body.argumentCount
-  return if i == 0 then n else if i <= n then i - 1 else i
+  return MIR.logicalLocal n i
 
 def binary (op : BinOp) : WithContext σ Rattle.Language.BinaryOp :=
   match op with
@@ -178,7 +177,8 @@ def placeTy (p : Place) : WithContext σ TyId := do
 def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
     : WithContext σ Nat := do
   match kind, ← srcTy dest with
-  | .Adt _ i _ none none, .aggregate k _ => do
+  -- User ascriptions are indices into rustc debug metadata. Only the active union field affects construction.
+  | .Adt _ i _ _ none, .aggregate k _ => do
       let some fields := (layout k).variants[i]? | throw "unknown variant"
       unless fields.length == count do
         throw "bad variant arity"
@@ -188,8 +188,8 @@ def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
         throw "bad aggregate arity"
       pure 0
   | .Coroutine id #[], .aggregate (.frame body n _) _
-  | .CoroutineClosure id _, .aggregate (.closure body n) _
-  | .Closure id _, .aggregate (.closure body n) _ => do
+  | .CoroutineClosure id _, .aggregate (.closure body n _) _
+  | .Closure id _, .aggregate (.closure body n _) _ => do
       unless id == body && n == count do
         throw "inconsistent closure or coroutine"
       let _ ← getAt (← read).functions id

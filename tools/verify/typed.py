@@ -1,7 +1,6 @@
 # Local: Verification tooling for the Lean port of Rattle.
 """Compare the Lean port of typed-body lowering with the pinned Rattle specification."""
 import argparse
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +12,7 @@ from observations import tokens
 from reference import antt, mounts, project
 
 sys.path.insert(0, str(ROOT / "tools"))
-import rust_mir
+from check_rust_mir import check_execution, dump, run_lean, scope_fixture, source
 
 
 def typed_project(work):
@@ -39,7 +38,7 @@ def typed_project(work):
 
 def emit(data):
     prelude = Path(__file__).with_name("Typed.antt").read_text()
-    module = rust_mir.run_lean(data + """
+    module = run_lean(data + """
 def main : IO Unit := do
   let m ← IO.ofExcept (Rust.TypedBody.ofCrate RustMir.source)
   IO.print (← IO.ofExcept (Rust.Tools.AnTT.emitModule m))
@@ -61,8 +60,8 @@ def lean_term(value):
             .replace(";", ",").replace(" ∷ ", " :: "))
 
 
-def convert(text, metadata, body_only=False):
-    data = "import Rust.Tools.AnTT\n" + rust_mir.source(text, metadata)
+def convert(data, body_only=False):
+    data = "import Rust.Tools.AnTT\n" + data
     module = emit(data)
     if body_only:
         return module
@@ -81,7 +80,7 @@ def lowered : List (Option Rattle.Language.Function) :=
   """ + lean_term(value)
     # Compare all constructors and their grouping before linking, including
     # the results that no execution fixture reaches.
-    printed = rust_mir.run_lean(data + functions + """
+    printed = run_lean(data + functions + """
 def main : IO Unit := do
   let m ← IO.ofExcept (Rust.TypedBody.ofCrate RustMir.source)
   let actual := m.lower
@@ -97,28 +96,23 @@ def main : IO Unit := do
   IO.print (reprStr lowered)
 """)
     require(list(tokens(value)) == list(tokens(printed)), "AnTT to Lean MIR round trip differs")
-    count = len(rust_mir.declarations(text, metadata=metadata))
-    print(f"Lean and AnTT lowering agree for {count} function{'s' if count != 1 else ''}", file=sys.stderr)
-    return rust_mir.dump(data)
+    print("Lean and AnTT lowering agree for the linked module", file=sys.stderr)
+    return dump(data)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mir", type=Path, nargs="?")
+    parser.add_argument("mir", type=Path, nargs="?", help="JSON document from mir-export")
     parser.add_argument("--check", action="store_true", help="run compiler comparisons")
-    parser.add_argument("--metadata", type=Path)
-    parser.add_argument("--library", type=Path, action="append", default=[])
     parser.add_argument("--body", action="store_true", help="only emit the AnTT module")
     args = parser.parse_args()
     if args.check:
-        from check_rust_mir import check_execution, scope_fixture
-        convert(*scope_fixture())
+        convert(scope_fixture())
         check_execution(convert)
         sys.exit()
     if args.mir is None:
-        parser.error("expected a MIR file or --check")
+        parser.error("expected a MIR JSON file or --check")
     try:
-        metadata = json.loads(args.metadata.read_text()) if args.metadata else {}
-        print(convert(rust_mir.link_text(args.mir, args.library), metadata, args.body), end="")
-    except (ValueError, KeyError, IndexError, TypeError, subprocess.CalledProcessError) as e:
+        print(convert(source(args.mir), args.body), end="")
+    except (ValueError, subprocess.CalledProcessError) as e:
         parser.error(str(e))

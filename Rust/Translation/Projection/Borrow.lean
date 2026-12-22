@@ -15,7 +15,7 @@ open Rattle.Language (Local)
     Generic parameters need an instantiation-specific interpretation. -/
 def referenceKind (src : MIR.Function) (i : Local) : Option Bool := do
   let n := src.body.argumentCount
-  let slot := if i < n then i + 1 else if i = n then 0 else i
+  let slot := MIR.sourceLocal n i
   match ← src.types[← src.body.locals[slot]?]? with
   | .ref mutability _ => return (mutability matches .Mut)
   | .raw .Mut t =>

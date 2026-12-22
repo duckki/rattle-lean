@@ -72,20 +72,29 @@ private def parseArgs (args : List String) (options : LauncherArgs := {})
       else
         parseArgs rest { options with hasPaths := true }
 
-private def gitPaths (all : Bool) : IO (List String) := do
-  let args :=
-    if all then
-      #["ls-files", "--cached", "--deduplicate", "-z", "--", "*.lean"]
-    else
-      let diff := #["diff", "--relative", "--name-only", "-z", "--diff-filter=ACMR"]
-      match fileSelection with
-      | .branch base => diff ++ #[s!"{base}...HEAD", "--", "*.lean"]
-      | .staged => diff ++ #["--cached", "--", "*.lean"]
+private def gitLeanFiles (args : Array String) : IO (List String) := do
+  let args := args ++ #["-z", "--", "*.lean"]
   let result ← IO.Process.output { cmd := "git", args }
   unless result.exitCode == 0 do
     throw <| IO.userError s!"Git could not select Lean files:\n{result.stderr.trimAscii}"
+  return result.stdout.splitOn "\x00"
+
+private def gitPaths (all : Bool) : IO (List String) := do
+  let files := #["ls-files", "--others", "--exclude-standard"]
+  let diff := #["diff", "--relative", "--name-only", "--diff-filter=ACMR"]
   let paths ←
-    (result.stdout.splitOn "\x00").filterM
+    if all then
+      gitLeanFiles (files ++ #["--cached", "--deduplicate"])
+    else
+      let staged ← gitLeanFiles (diff.push "--cached")
+      match fileSelection with
+      | .staged => pure staged
+      | .branch base =>
+          let committed ← gitLeanFiles (diff.push s!"{base}...HEAD")
+          let working ← gitLeanFiles (files.push "--modified")
+          pure (committed ++ staged ++ working).eraseDups
+  let paths ←
+    paths.filterM
       fun path => do
         if path.isEmpty then
           return false

@@ -61,12 +61,6 @@ private def callee : Body :=
     ]
   ⟩
 
-private def crate : Rust.MIR.Crate :=
-  #[
-    ⟨"caller",0,#[.int .u8,.bool,.fnDef (.direct 1 [])],caller,#[]⟩,
-    ⟨"callee",0,#[.int .u8,.bool],callee,#[]⟩
-  ]
-
 private def env (i : Nat) : Interface where
   first := 2
   table :=
@@ -119,7 +113,7 @@ private def env (i : Nat) : Interface where
       ]
 
 private def run (n : Nat) : Option Machine.Outcome := do
-  let m ← embedCrate crate env
+  let m ← embedCrate #[caller,callee] env
   let [some f,some g] := m.lower | none
   let mir : Rattle.MIR :=
     ⟨
@@ -193,6 +187,6 @@ private def asmSite : InlineAsmTerminator :=
 #guard (embed (env 0) (one (.SwitchInt (.Copy ⟨1,#[.Index 2]⟩) ⟨#[],0⟩))).isNone
 #guard (embed (env 0) (one .CoroutineDrop)).isNone
 #guard (embed (env 0) (one (.Drop ⟨1,#[]⟩ 0 .Continue false (some 0)))).isNone
-#guard (embedCrate #[⟨"bad",0,#[],one (.Goto 1 #[]),#[]⟩] env).isNone
+#guard (embedCrate #[caller,one (.Goto 1 #[])] env).isNone
 
 end Tests.Rust.Embedding

@@ -3,7 +3,7 @@ namespace BoxLifetime
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 3000000
 
-def crate := #[RustMir.input_6]
+def crate := #[RustMir.source[6]]
 def facts (escapes : Prop) (_ : Nat) : BorrowEvidence where
   permissions _ _ := ⟨False,False⟩
   outlives i := i = 0 ∧ escapes

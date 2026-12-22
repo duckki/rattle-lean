@@ -33,7 +33,7 @@ def ModuleCompatibility : Prop :=
     (∀ src ∈ c, Structural.runtime src.body = true)
     → OpenCrateCoverage c env facts
     → ∃ m : TypedBody.Module,
-        Structural.embedCrate c env = some m
+        Structural.embedCrate (c.map MIR.Function.body) env = some m
         ∧ ∀ i src,
             c[i]? = some src
             → ∃ item f,

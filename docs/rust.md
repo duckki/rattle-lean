@@ -35,8 +35,19 @@ For whole programs use `mir.program`, `Rattle.MIR.invocation` and
 
 ## Rust MIR input
 
+The [structural embedding](rust-embedding.md) accepts an array of lean-miri
+bodies. Linking and borrow projection also need compiler information.
+The [structured importer](#structured-mir-import) offers two paths.
+Open capture gives Lean the bodies before choosing layouts or linking
+calls. Linked capture builds a `Rust.MIR.Crate` for execution and borrow
+projection. Python orchestrates the comparisons. The Rust exporter and
+Lean importer work independently of the test harness.
+
 ```lean
 import Rust
+
+def embed (input : Rust.MIR.Crate) (env : Nat → Rust.Structural.Interface) :=
+  Rust.Structural.embedCrate (input.map Rust.MIR.Function.body) env
 
 def lower (input : Rust.MIR.Crate) : Except String Rattle.MIR :=
   Rust.translate input
@@ -44,15 +55,19 @@ def lower (input : Rust.MIR.Crate) : Except String Rattle.MIR :=
 
 Each [input function](../Rust/Translation/MIR.lean) pairs a `Miri.MIR.Body` with its
 name, generic parameter count, type table and immutable promotions.
-Types are in dependency order except for a possible forward reference
-from a thin `Box` pointer to its payload. A promoted pointer contains a
-function-local allocation ID. The linker gives each allocation a distinct read-only static.
+Types are in dependency order except for thin `Box`, reference and raw
+pointer edges. The exporter reserves a slot for a recursive pointer and
+the typed-body emitter fills in its pointee after constructing the table.
+The [recursive list example](../tests/rust/open.rs) uses a shared reference
+through `Option`. A promoted pointer contains a function-local allocation
+ID. The linker gives each allocation a distinct read-only static.
 For scalar arrays the [Lean wire](../tests/Checks/RustTranslation.lean)
 accepts a byte offset to an aligned, in-bounds element. An indirect
 constant loads that element. A shared reference or const raw pointer
 retains the allocation's provenance. A bare address constant is a
-64-bit raw pointer without provenance. The reader does not reconstruct
-arbitrary allocation graphs from printed dumps.
+64-bit raw pointer without provenance. The [exporter](../tools/mir-export/src/constants.rs)
+supports a smaller set of constant pointers, including references to
+promotions and local statics at offset zero.
 
 Local zero holds the result. Types refer to table entries by index.
 Function items identify resolved callees, including method witnesses.
@@ -66,24 +81,246 @@ execution model. RefinedRust's Radium definitions are in Rocq. rust2lean
 takes Charon's LLBC as input, which already restructures control flow.
 Here the converter receives Rust basic blocks and edges directly.
 
-The [Python reader](../tools/rust_mir.py) reconstructs this input from
-`rustc --emit=mir` and optional metadata. It supplies local IDs for compiler
-items and placeholders for unavailable spans and source scopes. For a
-runtime array repeat the reader puts the evaluated length in the count
-field and checks it against the array type. An exporter using rustc
-constant IDs would have to resolve those IDs first. The reader
-and converter are trusted. Neither proves that the input faithfully
-represents a Rust program. A compiler exporter could supply the same typed
-input without going through the printed format.
+The [exporter](../tools/mir-export/src/main.rs) reads runtime MIR after
+rustc analysis. In linked documents a fixed array repeat carries its
+length and a symbolic repeat refers to its const parameter in the type
+table. Open documents use the compiler constant table for both forms.
 
-The [function metadata](../tests/rust/scopes.json) can mark a final tuple
-local with `"spread_argument": 2` for the `rust-call` ABI. In rustc's
+The exporter reads `body.spread_arg` for the `rust-call` ABI. In rustc's
 `rustc_const_eval/src/interpret/call.rs` the caller splits the tuple and
 a callee with a spread local reconstructs it. Translated calls preserve
 that tuple directly. A generic spread parameter requires a tuple at
 instantiation. Closure bodies with individual argument locals still
 receive the unpacked fields. This convention covers calls between
 translated MIR bodies and makes no claim about a native ABI.
+
+### Structured MIR import
+
+Install the [pinned Rust release](../tests/rust/rust-toolchain) from the
+repository root. Rust 1.100.1 supplies both native execution and the MIR
+that Lean imports. The [build script](../tools/mir-export/build.rs) checks
+the compiler commit and links against its sysroot. The Makefile sets
+`RUSTC_BOOTSTRAP=mir_export` only when building the exporter because it
+uses the unstable `rustc_private` interface. This leaves the default
+toolchain and feature gates for the Rust fixtures unchanged.
+
+```sh
+rustup toolchain install "$(cat tests/rust/rust-toolchain)" --profile minimal --component rustc-dev --component llvm-tools
+make rust-exporter
+lake build Rust Rust.Tools.Import
+build/mir-export/debug/mir-export tests/rust/open.rs --open > build/open.json
+build/mir-export/debug/mir-export tests/rust/core.rs identity twice > build/core.json
+build/mir-export/debug/mir-export tests/rust/patterns.rs splat > build/patterns.json
+```
+
+Save the following as `build/Example.lean` and run `lake env lean build/Example.lean`.
+The [elaborators](../Rust/Tools/Import.lean) resolve paths relative to the
+Lean source file. `rust_open%` runs `parseOpen` and reflects a validated
+open document. For linked input, `rust_mir%` runs `decodeLinked` and
+reflects the `LinkedDocument`, including source locations and binders.
+`rust_crate%` also runs `LinkedDocument.toCrate` to check and resolve
+references before reflecting the crate as Lean constructors.
+
+```lean
+import Rust
+import Rust.Tools.Import
+
+def capture := rust_open% "open.json"
+def bodies : Array Miri.MIR.Body := capture.mir
+
+def pair : Rust.MIR.Crate := rust_crate% "core.json" 1001
+def arrays := rust_mir% "patterns.json"
+
+#guard pair.map (·.name) == #["identity", "twice"]
+#guard arrays.toCrate.isOk
+#guard (Rust.translate pair).isOk
+```
+
+**Incremental Lake builds.** All three elaborators read JSON when Lean
+elaborates the source file. Running `lake env lean build/Example.lean`
+reads the current files each time. By itself, `lake build` can reuse a
+compiled module after only the JSON changes.
+
+For a library, declare each capture as an `input_file` in
+`lakefile.toml` and add its target name to the library's `needs`.
+For example, if `Capture.lean` in the package root uses
+`rust_crate% "build/core.json" 1001`, use these settings.
+
+```toml
+[[input_file]]
+name = "coreMir"
+path = "build/core.json"
+
+[[lean_lib]]
+name = "Capture"
+needs = ["coreMir"]
+```
+
+Lake resolves `path` from the package root. Regenerate the JSON before
+running `lake build Capture`. Lake will recheck the module when the
+capture changes. The input declaration does not run the exporter.
+
+The [driver](../tools/mir-export/src/main.rs) uses `tcx.instance_mir` for
+each selected item before generic substitution. With no roots it visits
+local function, associated function, closure, synthetic coroutine body
+and constructor MIR keys. Explicit roots are crate-relative paths in
+the requested order. Both forms of `rust-mir-1` identify the compiler
+commit and host target. The top-level fields distinguish the forms.
+
+**Open capture** (`--open`, field `bodies`) keeps the runtime bodies of
+the selected items and their coroutine drop bodies. A crate containing
+only constants can have no such bodies. Unselected items, dependencies,
+intrinsics and assembly can stay open. There is no need to select their
+implementations or import models. The exporter rejects a request to mix
+`--open` with link options.
+
+The [compiler tables](../tools/mir-export/src/open.rs) give types and
+constants body-local indices. Definition IDs pair the compiler crate
+number and definition index in this session. Storage slots can identify
+the same allocation across bodies. Type and argument displays are for
+inspection only. They carry no executable representation. Since the
+vendored `MirConst` has only `Val`, a symbolic or unevaluated constant
+uses an indirect operand into a distinguished storage slot. The slot
+records the type-system constant or the definition, arguments and
+optional promotion index. The interface supplies the value and the
+contents of allocations. No memory is fabricated for execution.
+
+The [open decoder](../Rust/Translation/Import/Open.lean) checks indices,
+body identities, drop ownership, source information, control edges and
+`Rust.Structural.runtime`. The [import theorem](../Rust/Proofs/Embedding/Import.lean)
+then applies to the entire array under any structural interface. See
+[the scope of the theorem](rust-embedding.md) for what this proves.
+
+For borrow safety,
+`--open` also records an optional `shape` on each type. The
+[borrow projection](../Rust/Translation/Projection/Import.lean) reads
+field and pointee indices, mutability and array lengths directly.
+It checks indices and field counts and uses the compiler definition ID
+for a function item. Supported shapes include scalars, references, raw
+pointers, tuples, slices, arrays, function pointers, closure captures,
+`Box`, `Option`, `Result` and instantiated structs and enums from the
+current crate and its dependencies. Recursive fields can point back
+into the same table. On a recursive path, the exporter leaves a repeated
+declaration opaque if its generic arguments grow in size.
+
+The caller can supply generic arguments
+for type parameters, `usize` array lengths and associated types. The
+`associated` field identifies the associated declaration. A `hidden`
+field identifies an allocator or marker payload that needs a separate
+check for references. These inputs affect only the static projection.
+
+For opaque or indirect payloads,
+the projection can track a whole family of loans without exposing its
+fields. Compiler-marked opaque types use `borrowFamily`. Missing shapes
+and unresolved parameters still prevent building a borrow view.
+
+The exporter asks rustc to normalize array lengths in instantiated
+fields. For array repeats, the optional
+`repeatLengths` table records a value or const binder at the original
+compiler constant index. Lean checks that the resolved length agrees
+with the destination. The original MIR body and its indices remain
+unchanged. The linked importer rejects both forms of projection-only
+type metadata.
+
+[`OpenDocument.borrowView`](../Rust/Translation/Projection/Import.lean)
+returns a `BorrowView`. Use its `functions` field for source analysis.
+The view supplies no executable promotion data. A compiler definition ID
+can coincide with the linked index of a different function, so the view
+has no implicit conversion to `MIR.Crate`. For execution, start with a
+linked capture.
+
+**Linked capture** (fields `functions` and `helpers`) requires callees,
+closure bodies and implementations. Linking resolves names after all
+compiler sessions finish. A missing reference, duplicate name or
+unsupported operation fails the capture before it writes a document to
+stdout. Each template carries its [binder and bound data](../tools/mir-export/src/traits.rs),
+a span table, scope count and a [function](../Rust/Translation/MIR.lean).
+The function contains [typed blocks](../tools/mir-export/src/syntax.rs),
+[local type indices](../tools/mir-export/src/types.rs) and promotions.
+Function indices refer to the linked array. Requested Lean helper bodies
+follow the compiler-supplied items. Nominal type IDs start after both
+groups of functions. The caller chooses an external `Add`
+trait ID, here `1001`, for a generic `Add<Self, Output = Self>` bound.
+Executing an instantiation also requires an implementation witness.
+
+The [linked exporter](../tools/mir-export/src/types.rs) identifies library
+types through rustc language items and diagnostic items. For other
+supported types it checks the defining crate identity and full module path
+in the pinned standard library. Layouts, iterator adapters and receiver
+models share that lookup. An unbound dependency defining its own
+`Option<T>` keeps its nominal fields in open capture and fails linked
+capture. Only the standard type selects the built-in option representation.
+
+The [Lean codec](../Rust/Translation/Import/Codec.lean) derives the wire
+constructors from the pinned syntax. Its shared decoder checks the schema,
+compiler pin and nonempty target, and rejects unknown fields by round-tripping
+the JSON value. The [linked importer](../Rust/Translation/Import/Linked.lean)
+uses `LinkedDocument.toCrate` to check binder, type, witness, function,
+allocation, scope and span references, runtime shape and cleanup edges.
+
+Linked import, open borrow projection and typed-body emission check type
+argument counts with [`MIR.Aggregate.arity`](../Rust/Translation/MIR.lean).
+For example, a `Range<T>` has two fields but takes just one type argument.
+Translation performs further checks during lowering. These checks do not
+establish Rust type correctness or ABI compatibility. The exporter, import,
+library bindings and translation remain trusted. The kernel checks claims about the reflected data.
+
+The source session defaults to a Rust 2021 library. Use `--edition=2024`
+(or `2015`, `2018`, `2021`), `--crate-type=bin`, `--extern NAME=PATH`,
+`-L PATH`, `--cfg NAME`, `-O`, `-Cinstrument-coverage`,
+`-Coverflow-checks=yes|no` or `-Cpanic=abort|unwind` as needed. See
+[linking](#linking-library-bodies) for `--bindings`, `--library` and `--model`. The comparison harness uses
+`--erase-locations` for proofs that compare exact constructors with
+handwritten fixtures. This sets spans and scope IDs to zero and removes
+user type ascription indices. Normal export keeps these annotations.
+Neither mode imports a borrow analysis.
+
+`make rust-import-check` runs [open capture](../tests/rust/Open.lean.in)
+on every Rust fixture, both comparison binaries and all the library models.
+It checks that the generated typed bodies lower and reads back each control
+graph with a test interface. It also computes borrow components for
+each local using sample substitutions. Those samples exercise the
+importer without checking trait bounds or borrow diagnostics.
+The check also compiles a separate dependency
+and verifies that the downstream document retains the callee's external
+identity. The suite includes [linked examples](../tests/rust/Import.lean.in) and
+[negative tests](../tools/check_rust_import.py) for compiler errors,
+unresolved roots, invalid bindings and malformed documents.
+The [identity regressions](../tools/check_rust_import.py) cover an unrelated
+dependency type named `Option` and a call whose compiler ID coincides with
+another function's linked index. Lean checks that the open view cannot be
+passed directly to the translator and that linked execution calls the
+intended function. The full `make rust-check` target includes these tests.
+
+### Generic bodies and lean-miri's exporter
+
+Upstream [`Miri.Input.ImportDocument`][miri-input] groups bodies with
+instances, types, layouts, allocations and compiler queries. Each
+[`Miri.Input.Body`][miri-body] contains a `Miri.MIR.Body` in its `mir`
+field. A consumer could extract `document.bodies.map (·.mir)` for the
+structural theorem, subject to the runtime check. Its interface would
+still need to resolve the document's indices. This repository vendors
+only the MIR syntax and operators.
+
+The [pinned exporter][miri-export] collects concrete instances. Its
+[`select_roots`][miri-roots] rejects polymorphic roots, and
+[`resolved_mir_body_json`][miri-resolve] substitutes arguments and
+normalizes the template. Even if root selection changed, the serializers
+reject [free type parameters][miri-type] and
+[constants awaiting substitution][miri-const].
+
+The [structured exporter](#structured-mir-import) uses the same rustc
+template query and a separate JSON format for polymorphic bodies.
+Its decoder feeds the existing Rattle translation. The two JSON formats
+are incompatible.
+
+[miri-input]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/Miri/Input/Model.lean#L7-L33
+[miri-body]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/Miri/Input/Model/Types.lean#L791-L815
+[miri-export]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/exporter/README.md
+[miri-roots]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/exporter/src/main.rs#L875-L922
+[miri-resolve]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/exporter/src/main.rs#L2452-L2525
+[miri-type]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/exporter/src/main.rs#L3140-L3142
+[miri-const]: https://github.com/proofs-rs/lean-miri/blob/c8daa2150f9c759efad29741c92e5c53f18e31fd/exporter/src/main.rs#L5231-L5247
 
 ## Meaning and safety
 
@@ -95,13 +332,13 @@ without changing what that body does.
 
 | Layer | Rattle | Rust in Lean today |
 |---|---|---|
-| Type checking and elaboration | Determine types, generic arguments and trait witnesses. Produce a typed body. | rustc supplies typed MIR. [Metadata](../tests/rust/core.json) restores omitted binders and method names. The caller supplies witnesses. |
+| Type checking and elaboration | Determine types, generic arguments and trait witnesses. Produce a typed body. | The exporter reads typed MIR, binders and selected implementations from rustc. The caller supplies external witnesses. |
 | Borrow checking | Analyze moves, initialization, mutability, loans and lifetimes statically. | After source type checking, [rustc checks borrows on MIR][borrow]. The adapter reads no loan table or borrow checker verdict. |
 | MIR semantics | Define calls, control flow, memory accesses and pointer provenance. | Run the translated functions with the same Rattle denotation and machine. |
 | Typing logic | Prove contracts using [typing rules][typing] and a [derivation checker][checker]. | Lean defines [`Checker.Safe`](rattle-safe.md) for a given resource interpretation and scene. The Rust comparison uses the [loan judgments](../Rattle/Logic/Typing/Loans.lean) for local variables, fields and reborrows. |
 
 The inputs differ. Rattle starts with an elaborated body. Our comparison
-starts with `rustc --emit=mir` from a successful compilation. Rustc's
+starts with runtime MIR after successful rustc analysis. Rustc's
 [MIR pipeline][passes] builds MIR before borrow checking and transforms it
 afterward. We depend on rustc and the adapter for the link to Rust source.
 Once the Rattle MIR is fixed, its execution is independent of that history.
@@ -265,7 +502,7 @@ iterations. The following results use the same original source graph.
 [`analysis_coverage`](../Rust/Proofs/Coverage/LinkedCrate.lean) quantifies over
 a supplied acceptance predicate, importer and source evidence. The proof
 does not identify rustc's exit status with this analysis. In particular,
-the printed MIR omits facts about moves, binding permissions, regions and
+runtime MIR omits some facts about moves, binding permissions, regions and
 loan ends. Acceptance by rustc alone does not supply those facts or a
 Rattle ownership contract.
 
@@ -747,10 +984,10 @@ loan excludes incompatible owner accesses until its end.
 
 ##### Wrapper reborrows
 
-Rustc 1.100.1 has an experimental `Reborrow` rvalue. The [MIR fixture](../tests/rust/scopes.mir)
-includes `as_shared`, `as_exclusive` and `read_wrapped` compiled with
-the `reborrow` feature enabled. The [reader](../tools/rust_mir.py)
-recognizes both `reborrow` and `coerce shared`.
+Rustc 1.100.1 has an experimental `Reborrow` rvalue. The
+[Lean fixtures](../tests/rust/ScopeBodies.lean.in) include `as_shared`,
+`as_exclusive` and `read_wrapped` based on examples compiled with the
+`reborrow` feature. The stable test suite exercises them as MIR data.
 
 The [executable translation](../Rust/Translation/Emit/Assignments.lean) follows
 `rustc_const_eval/src/interpret/step.rs`. It copies a value for a mutable
@@ -995,9 +1232,9 @@ proofs. An immutable promotion cannot satisfy this contract.
 
 ##### Thread-local storage
 
-Rustc’s `&/*tls*/` operand identifies a thread-local definition. The
-[reader](../tools/rust_mir.py) records an [initializer tree](../Rust/Translation/Emit/Initializers.lean),
-definition ID, type and mutability. The [linker](../Rust/Translation/Link.lean)
+The [thread-local fixtures](../tests/rust/ScopeBodies.lean.in) supply an
+[initializer tree](../Rust/Translation/Emit/Initializers.lean), definition
+ID, type and mutability. The [linker](../Rust/Translation/Link.lean)
 checks the constant and requires agreement across functions. It emits
 one thread-local declaration per definition. For nonzero scalars, nonzero arrays and constructed aggregates,
 a second private thread-local Boolean records whether the initial write
@@ -1014,7 +1251,7 @@ conservative for shorter named lifetimes. The
 a thread-local Boolean and reject returning its address for all choices
 of binding permissions and parameter outlives facts. Mutable access uses
 a raw pointer and still needs a separate safety argument. The
-[hand-authored runtime MIR](../tests/rust/scopes.mir) tests both zero and nonzero initializers
+[hand-authored runtime MIR](../tests/rust/ScopeBodies.lean.in) tests both zero and nonzero initializers
 including lists, repeats, an enum nested in a tuple and a write of zero followed by a read in another function. This case exercises
 the MIR operation directly. It does not model the standard library’s
 lazy initialization or thread-local destructors.
@@ -1044,7 +1281,7 @@ could insert between accesses.
 [owned.rs](../tests/rust/owned.rs) as a one-function crate. The return
 type is `Box<&mut u8>`. The allocation routes the reference from the
 argument into the owned payload. The proof supplies the last-use move
-that rustc prints as a copy. It proves coverage with the input lifetime
+that rustc emits as a copy. It proves coverage with the input lifetime
 bound and rules out every witness when the bound is removed.
 Forming `&raw const *p` transports a pointer value. The projection still
 rejects independent raw pointer dereferences.
@@ -1080,7 +1317,7 @@ also covers mutually recursive enums and a list with two region bounds.
 
 **Unrestricted coverage is still unproved.** Limits include
 [raw access to an opaque recursive box payload](rust-coverage.md#scope),
-the reader's domain, arbitrary raw pointer aliases and
+the exporter's domain, arbitrary raw pointer aliases and
 [pinning across calls](#post-transform-async-bodies). Source moves,
 permissions, regions and call contracts still need justification.
 Deriving Rattle's `Checker.Safe` additionally needs a resource proof.
@@ -1112,7 +1349,7 @@ both Lean inputs. The kernel checks both translations and
 It needs neither a mutable binding nor a `Copy` bound. The separate
 [execution tests](../tests/rust/TypedShapes.lean.in) distinguish the two
 field orders by their observable outcomes. Compiler acceptance, the
-printed MIR reader and the supplied implementation of drop remain
+structured MIR import and the supplied implementation of drop remain
 external inputs.
 
 [The per-local theorem](../Rust/Proofs/Coverage/Local.lean) fixes any acceptance
@@ -1256,27 +1493,26 @@ heap objects as a case where its logic rules out more than MIR execution.
 
 ## Try it
 
-The comparison uses [Rust 1.100.1](../tests/rust/rust-toolchain) for both
-native execution and MIR emission. Run these commands from the project root
-with Python 3 and rustup installed. Your default toolchain stays unchanged.
+Follow the [installation steps](#structured-mir-import) first. The
+comparison drivers also need Python 3. Run the checks and export a
+complete crate from the project root.
 
 ```sh
-rustup toolchain install "$(cat tests/rust/rust-toolchain)" --profile minimal
 make rust-check
+build/mir-export/debug/mir-export tests/rust/core.rs -Coverflow-checks=yes > build/full.json
 ```
 
-Use `--source` to inspect the typed input. The default command runs the Lean
-converter and writes the resulting Rattle definitions using `mir.dumpLean`.
+Save this as `build/Explore.lean` and run `lake env lean build/Explore.lean`.
 
-```sh
-lake build Rust
-rustup run "$(cat tests/rust/rust-toolchain)" rustc --edition=2021 --crate-type lib -C overflow-checks=yes --emit=mir tests/rust/core.rs -o .lake/core.mir
-python3 tools/rust_mir.py .lake/core.mir --metadata tests/rust/core.json --source > .lake/Input.lean
-echo '#eval (Rust.translate RustMir.source).isOk' >> .lake/Input.lean
-lake env lean .lake/Input.lean
-python3 tools/rust_mir.py .lake/core.mir --metadata tests/rust/core.json > .lake/Core.lean
-echo '#eval RustMir.mir.interpret "last_use" 3000 [.int .u8 (.pos 21)]' >> .lake/Core.lean
-lake env lean .lake/Core.lean
+```lean
+import Rust
+import Rust.Tools.Import
+
+def input : Rust.MIR.Crate := rust_crate% "full.json" 1001
+#eval input.map (·.name)
+#eval do
+  let mir ← Rust.translate input
+  mir.interpret "last_use" 3000 [.int .u8 (.pos 21)]
 ```
 
 In [`last_use`](../tests/rust/core.rs), `choose` returns a mutable reference
@@ -1390,9 +1626,8 @@ in a destructor to make a skipped call observable. They include a panic
 propagating across two calls, an assertion with a handler and a call
 without a normal successor. The [aggregate checks](../tests/rust/TypedShapes.lean.in)
 distinguish continuing after one panic from aborting on a second.
-For a local nominal type with a destructor, declare `"drop": true` in
-its [metadata](../tests/rust/owned.json). The reader requires a matching
-implementation in the printed MIR. The adapter calls the translated
+The exporter identifies local destructors through the `Drop` language
+item and rustc's ADT definitions. The adapter calls the translated
 `drop(&mut self)` before visiting the fields. Its internal entry reports
 panics so field cleanup and deallocation can run. The comparison exercises
 a guard that mutates a borrowed counter on the stack, inside a box and
@@ -1403,8 +1638,8 @@ itself calls a trait method. `dropArgs` records the actual type arguments
 and witnesses at each instantiation. Glue forwards them to the
 destructor's internal entry, including any extra drop witnesses required
 by its body. The field walk still uses the instantiated field types.
-[Metadata](../tests/rust/dispatch.json) names the type parameters in
-declaration order and the bounds on `Drop::Watch`. Formatted panic
+The compiler supplies the generic parameters and bounds on `Drop::Watch`.
+[Bindings](../tests/rust/dispatch.json) give `Price` its external ID. Formatted panic
 arguments, panic payloads, hooks, `catch_unwind`, external methods
 without a required unwind contract and async drop remain unsupported.
 
@@ -1415,8 +1650,9 @@ MIR applies to the Rust source only if both stages and the input data are
 faithful. Review them independently. A comparison against upstream shares
 the Rust adapter, so it cannot detect a shared translation error.
 
-1. Compare rustc's output with the [reader](../tools/rust_mir.py), the
-   supplied metadata and [`Rust.TypedBody.ofCrate`](../Rust/Translation/Emit/TypedBody.lean).
+1. Compare rustc's runtime MIR with the [exporter](../tools/mir-export/src/main.rs),
+   [decoder](../Rust/Translation/Import/Codec.lean), external bindings and
+   [`Rust.TypedBody.ofCrate`](../Rust/Translation/Emit/TypedBody.lean).
    Use the [emitter guide](rust-layout.md#typed-body-emission) to trace each
    operation. Check each imported body against the library contract at
    its actual instantiation. Check that
@@ -1464,8 +1700,7 @@ operations than the Rust adapter currently emits.
 
 [`make rust-check`](#try-it) runs the proofs and execution checks with
 the pinned Rust toolchain. The command works without AnTT or a Rattle
-checkout. `make rust-typed-check` runs the same suite. The reader still
-accepts `--typed` for compatibility.
+checkout. `make rust-typed-check` runs the same suite.
 
 The suite runs 374 native comparisons in each overflow mode, lowers all 29
 functions from [`borrow.rs`](../tests/rust/borrow.rs), runs
@@ -1480,20 +1715,20 @@ calls, [inlined vector reads](#inlined-library-code), owned values, a
 consuming closure, local trait implementations,
 generic destructors, recursive trees, suspension, cancellation, floating
 point, character conversion, strings, promoted arrays and pointer offsets.
-The reader tests reject missing bodies or bounds, incompatible method
-signatures, inconsistent destructor metadata, recursive by-value layouts
-and unsupported coroutine layouts.
+The synthetic [runtime cases](../tests/rust/ScopeBodies.lean.in) and
+[borrowed vector probe](../tests/rust/VectorProbe.lean.in) are Lean
+fixtures. They test the adapter separately from rustc capture.
 `lake test` also runs [focused lowering tests](../tests/Checks/Lowering.lean)
 including the associated-type examples from upstream `Erased.antt`.
 
 For a second check, use the [pinned checkout and AnTT setup](plan.md).
-The optional printer command uses `.lake/core.mir` from [Try it](#try-it).
+The optional printer command uses `build/full.json` from [Try it](#try-it).
 
 ```sh
 export RATTLE_ROOT=../rattle
 export ANTT="$(command -v antt)"
 make rust-typed-reference
-python3 tools/verify/typed.py .lake/core.mir --metadata tests/rust/core.json --body > .lake/Bodies.antt
+python3 tools/verify/typed.py build/full.json --body > build/Bodies.antt
 ```
 
 The [optional printer](../Rust/Tools/AnTT.lean) takes the typed module
@@ -1570,18 +1805,17 @@ require the actual standard library layout.
 For `Iterator` and `IntoIterator` bounds on arrays, shared and mutable
 slices and integer ranges, [small MIR bodies](../Rust/Translation/Emit/Iterators.lean)
 give each built-in operation a function ID. Each body calls the same
-operation used at a direct call site. The reader checks the trait's
-method table and associated types before attaching these bodies.
+operation used at a direct call site. The [iterator exporter](../tools/mir-export/src/iterators.rs)
+selects the helper and its arguments from the compiler's receiver type.
 The blanket conversion of an iterator to itself forwards its `Item`
 and `Iterator` witness. The [native cases](../tests/rust/iterators.rs)
 exercise both the blanket conversion and forwarding through a second
 generic function. Iterator representations remain private to these
 operations.
 
-For the [lazy adapters](../Rust/Translation/Emit/Iterators.lean), the reader
-checks the callback's mutable receiver, item argument and result. Where
-the source only uses built-in iterators it can supply the single-method
-`Iterator` interface without a separate metadata file. `map` and
+For the [lazy adapters](../Rust/Translation/Emit/Iterators.lean) the
+exporter links the callback by its closure definition and supplies the
+single-method `Iterator` interface. `map` and
 `filter_map` move the item into the callback. `filter` borrows the item
 and drops it on rejection or if the predicate unwinds. A rejected item
 or a `None` from `filter_map` resumes the loop. The [test
@@ -1598,8 +1832,8 @@ the unmatched left item. `skip`, `take` and `enumerate` carry a counter.
 `flatten` retains both the outer iterator and the current inner iterator.
 `flat_map` uses the same state with a lazy `map` as the outer iterator.
 Dropping the cursor early drops both remaining states. `nth`, `last`
-and `count` use the forward `next` method. The reader checks the item
-and collection types before linking these calls.
+and `count` use the forward `next` method. Select these bodies with
+`--model iter`.
 
 These models target the default forward behavior. They assume iterator
 counts fit in `usize` and omit overrides of the consuming methods,
@@ -1609,8 +1843,8 @@ library implementation can differ. The [comparisons](../tests/rust/iterators.rs)
 include unequal input lengths, early exit with unconsumed owned elements
 and flattening a sequence of empty and nonempty ranges.
 
-The reader rounds printed float literals directly to the destination
-precision and preserves signed zero. Bit casts use `bit_cast`. Arithmetic
+The exporter reads float constants as scalar bits at the compiler's
+precision, preserving signed zero. Bit casts use `bit_cast`. Arithmetic
 uses Rattle's `any_nan` mode, so a native observation does not establish
 equality of every possible NaN payload. The adapter relies on rustc for
 valid character construction and UTF-8 validity. It assigns immutable
@@ -1619,28 +1853,23 @@ deduplication of identical literals.
 
 ### Linking library bodies
 
-The reader accepts additional MIR files with `--library`. Compile all
-inputs with the same rustc and options. The [client](../tests/rust/client.rs)
-uses standard library operations whose bodies rustc omits from its output.
+Use `--library` to compile additional Rust source files in separate
+sessions. The [client](../tests/rust/client.rs) calls standard library
+functions whose bodies live outside the crate.
 
 ```sh
-rustup run 1.100.1 rustc --edition=2021 --crate-type=lib --emit=mir tests/rust/client.rs -o .lake/client.mir
-rustup run 1.100.1 rustc --edition=2021 --crate-type=lib --emit=mir tests/rust/library.rs -o .lake/library.mir
-python3 tools/rust_mir.py .lake/client.mir --library .lake/library.mir --metadata tests/rust/client.json
+build/mir-export/debug/mir-export tests/rust/client.rs --bindings tests/rust/client.json --library tests/rust/library.rs > build/client.json
 ```
 
-The [imports table](../tests/rust/client.json) maps each printed call
-to a linked function. An exact name takes precedence. A pattern such as
-`Result::<$T, $E>::unwrap_or` binds complete arguments at that call,
-including nested types and the caller's own parameters. When rustc prints
-an argument as `const []`, the instantiated parameter must supply the
-element type and have length zero. The matching
-body `result_default::<$T, $E>` stays polymorphic. Multiple matching
-patterns, unbound arguments and attempts to override local functions
-are errors. The reader checks argument count, each substituted input type
-and the result type. Qualified names distinguish functions with the same
-short name. Linked functions use the client's translation, cleanup and
-drop handling.
+The [imports table](../tests/rust/client.json) maps compiler definition
+paths to linked function names. A string binding forwards type and const
+arguments from the call. The `monomorphic` binding for `Ord::min` selects
+a replacement specialized to `u8`. The [call exporter](../tools/mir-export/src/calls.rs)
+rejects imports that shadow local callees. Each library uses the same
+pinned compiler and default code generation settings. The exporter
+resolves symbols across sessions and rejects duplicate or missing bodies.
+Audit the signature and bounds of each replacement at every instantiation.
+Linked bodies use the same translation, cleanup and drop handling.
 
 The [explicitly linked bodies](../tests/rust/library.rs) model `Option` operations
 `unwrap`, `unwrap_or`, `take` and `as_ref`, `Result` operations `ok` and
@@ -1650,9 +1879,8 @@ Their contracts and bounds remain trusted. The models for `swap` and
 comparisons use the actual standard library, including discarded values
 with observable destructors and panic on `None`.
 
-In the absence of explicit bindings the reader can also link the
-[shared `Option` and `Result` bodies](../tools/rust/option.rs) and
-[additional operations](../tools/rust/views.rs) from the pinned compiler.
+Use `--model option` for the [shared `Option` and `Result` bodies](../tools/rust/option.rs)
+or `--model views` for those bodies and [additional operations](../tools/rust/views.rs).
 These include `as_mut`, `ok_or`, `replace`, `err`, variant tests and
 borrowed results. Discarded payloads and unused defaults have normal
 MIR drop and cleanup edges. Explicit imports still take precedence.
@@ -1678,22 +1906,18 @@ destructors through their effects on distinct counters.
 
 #### Inlined library code
 
-Compiling the [vector reader](../tests/rust/vector.rs) with optimization
-lets rustc 1.100.1 inline the standard library's length, capacity and
-indexing code. The reader accepts inlined scope annotations, keeps their
-local declarations and resolves qualified names from the
-[type table](../tests/rust/vector.json). The adapter translates the
-actual field accesses, assumption, bounds assertion and slice indexing.
-The optimized function also uses [crossing storage lifetimes](#storage-boundaries-and-tail-calls).
-
-Run the optimized comparison input through the frontend with these commands.
+Compiling the [vector inspection function](../tests/rust/vector.rs) with
+optimization lets rustc 1.100.1 inline length, capacity and indexing.
+The exporter reads the resulting field types and local declarations.
+The adapter translates the field accesses, assumption, bounds assertion
+and slice indexing. The optimized function also uses
+[crossing storage lifetimes](#storage-boundaries-and-tail-calls).
 
 ```sh
-rustup run 1.100.1 rustc --edition=2021 --crate-type=lib --emit=mir -O -C overflow-checks=yes tests/rust/vector.rs -o .lake/vector.mir
-python3 tools/rust_mir.py .lake/vector.mir --library tests/rust/vector.mir --metadata tests/rust/vector.json
+build/mir-export/debug/mir-export tests/rust/vector.rs -O -Coverflow-checks=yes > build/vector.json
 ```
 
-The [test input](../tests/rust/vector.mir) supplies a borrowed two-byte
+The [Lean probe](../tests/rust/VectorProbe.lean.in) supplies a borrowed two-byte
 buffer with logical lengths zero through two. It models only the fields
 needed for these reads. It uses a raw pointer for the non-null wrapper,
 a word for capacity and unit for the zero-sized fields. The native test
@@ -1703,12 +1927,12 @@ nor vector construction, growth or destruction.
 
 #### Owning vectors
 
-For non-inlined calls on `Vec<T>` the [reader](../tools/rust_models.py)
-compiles the repository's [generic Rust bodies](../tools/rust/vec.rs)
-to MIR with the pinned compiler. It links reachable methods and their
-dependencies after the original functions. Each imported call is checked
-against the substituted signature. Supplying an explicit `Vec` declaration
-selects the caller's representation, as in the optimized example above.
+For non-inlined calls on `Vec<T>`, `--model vec` links the
+[generic Rust bodies](../tools/rust/vec.rs). The [model bindings](../tools/mir-export/src/models.rs)
+select the linked functions and their representations. The collection
+fixture also uses `--model iter`. The [string model](../tools/rust/string.rs)
+includes the vector bodies and uses `--model string` alone. The exporter
+appends complete model crates compiled with overflow checks off.
 
 The model owns a data pointer, a length and a capacity. Growth moves the
 initialized prefix with a nonoverlapping transfer. Insertion and removal
@@ -1769,28 +1993,23 @@ round trip also requires the original mapping, layout and a single owner.
 
 ### Named types and memory
 
-The printed MIR omits the type declarations. The [metadata example](../tests/rust/records.json)
-supplies ordered fields for structs and ordered payload types for each
-enum variant. Use `--metadata tests/rust/records.json` when reading
-[`records.rs`](../tests/rust/records.rs). Both field order and variant
-order are significant. The reader substitutes type parameters and the
-adapter checks constructor arity, payload types and field projections.
+The [type exporter](../tools/mir-export/src/types.rs) reads struct fields
+and enum variants in declaration order and instantiates each field type
+using the compiler's generic arguments. See [`records.rs`](../tests/rust/records.rs)
+for examples. The adapter checks constructor arity, payload types and
+field projections.
 The adapter represents each nominal type with a Rattle type definition
 parameterized by all its instantiated fields in declaration order.
 
-For an enum with an integer representation, add a `repr` field such
-as `"i8"` to its metadata. The reader matches rustc’s explicit integer
-constants by enum and variant, then assigns implicit successors in
-declaration order. Rattle supports integer tags up to eight bytes wide.
+For an enum with an explicit integer representation, the exporter reads
+the tag type and discriminants from rustc, including implicit successors.
+Rattle supports integer tags up to eight bytes wide.
 The adapter checks width, range and uniqueness, supplies
 Rattle’s layout with those tags and converts `variant_of` back to the
 declared integer for MIR `Discriminant`. Constructors, payload projections
 and drop glue continue to use variant indices. [The driver](../tests/rust/CompareExtended.rs)
 checks a negative tag, an implicit successor, a gap and a payload
 variant with a 16-bit tag.
-
-The reader accepts a repeated constructor for constant evaluation only
-when rustc marks it as such and both parsed bodies agree.
 
 #### Storage boundaries and tail calls
 
@@ -1811,7 +2030,7 @@ pointer after the scope ends faults.
 When incoming edges disagree on live slots or their physical order, the
 executable translation gives each reachable pair of block and incoming
 stack a distinct dispatch label. It reuses labels on back edges. Only
-the first visit keeps the source block number. The [runtime cases](../tests/rust/scopes.mir)
+the first visit keeps the source block number. The [runtime cases](../tests/rust/ScopeBodies.lean.in)
 exercise a loop with an optional allocation and a join reached with
 opposite storage orders. This can increase code size. The static projection
 still needs a unique entry state so each marker has a single effect.
@@ -1828,7 +2047,7 @@ operations with the exact type size. A fresh mapping is reset with a
 `maybe_uninit` constant before any source access. Dead markers, restarts,
 returns, tail transfers and propagated panics release the mapping.
 Cleanup blocks in that frame can still access live locals. The
-[execution cases](../tests/rust/scopes.mir) exercise these boundaries,
+[execution cases](../tests/rust/ScopeBodies.lean.in) exercise these boundaries,
 including a stale pointer read in the caller's cleanup. The
 [static projection](../Rust/Translation/Emit/Storage.lean) still requires
 nested observable releases.
@@ -1861,7 +2080,7 @@ For concrete enum layouts the translator uses Rattle's `erase_table` and
 target. A discriminant change writes just the bytes in `shape.tag`, even
 when the tag occupies a niche in a field. Selecting the untagged variant
 evaluates the place without reading or changing the payload. The
-[runtime tests](../tests/rust/scopes.mir) exercise partially initialized
+[runtime tests](../tests/rust/ScopeBodies.lean.in) exercise partially initialized
 fields, a nonzero niche offset and signed tags.
 
 When a by-value type or length parameter leaves the layout unknown at
@@ -1871,7 +2090,7 @@ indices. Explicit source representations take precedence. A single
 variant needs no tag. This choice applies to the declaration throughout
 the crate, including concrete callers. It can change the layout of other
 instantiations that would otherwise use a niche. The
-[generic fixture](../tests/rust/scopes.mir) sets and reads the tag between
+[generic fixture](../tests/rust/ScopeBodies.lean.in) sets and reads the tag between
 field writes, then returns the value to a caller using a reference
 payload. Neither the tag write nor the read decodes that reference.
 The [pattern tests](../tests/rust/TypedPatterns.lean.in) separately check
@@ -1895,10 +2114,9 @@ pass a loaded value and a pointer to the same slot. Only dereferencing
 the latter in the callee faults. The lowering gives no bound on call
 stack space. For `RuntimeChecks` the type table must
 contain a boolean type and a single `checks` entry with the compiler's
-UB, contract and overflow settings in that order. The printed reader
-takes all three Booleans from `runtime_checks` in the [metadata](../tests/rust/scopes.json)
-when such an operand occurs. It relies on the caller to match the
-flags to the compiler session.
+UB, contract and overflow settings in that order. The exporter reads
+these from the rustc session. The [synthetic cases](../tests/rust/ScopeBodies.lean.in)
+supply their settings directly.
 
 The typed adapter handles both nondiverging MIR intrinsics. A false
 `Assume` reaches Rattle’s unreachable operation. `CopyNonOverlapping`
@@ -1928,13 +2146,12 @@ builds a closed Rattle type environment for each value. It validates
 variant, arity and field types for nested tuples, structs, enums, arrays
 and scalar leaves. Plain statics use Rattle constants. Thread-local values
 use the same traversal to emit typed constructors on first access.
-The reader accepts a single construction block with local temporaries,
-copies, moves and storage markers. A shared reference to an immutable
-named static resolves to that allocation even inside another initializer.
+The [constant exporter](../tools/mir-export/src/constants.rs) reads
+single-block initializers with local temporaries, copies, moves and
+storage markers. A pointer to a local static resolves through the
+compiler allocation table, including inside another initializer.
 The [record tests](../tests/rust/records.rs) compare two such pointers
-and read nested fields through them. The reader matches
-local static references and the allocation names in rustc's dumps
-against the definitions. Linking checks that the type, initializer and
+and read nested fields through them. Linking checks that the type, initializer and
 write permission agree. The [memory tests](../tests/rust/memory.rs)
 compare two addresses of the same array and read a mutable static after
 a write in another function. These tests use one thread. External
@@ -1957,13 +2174,14 @@ units. Drop traverses the elements in order, retaining the first panic.
 It unmaps the allocation using the length times the element size, with
 the same one-byte minimum as allocation.
 
-For [recursive enums](../tests/rust/owned.rs), the reader reserves the
-box before visiting its payload. The adapter fills in the target after
-constructing the type table. Compiler size and alignment checks for
+For [recursive enums](../tests/rust/owned.rs), the exporter reserves
+a thin box entry before visiting its payload and resolves the deferred
+edge when the payload type is available. Size and alignment checks for
 these types use Rattle layouts. Dropping a `Chain::Link` calls a generated
 method on its boxed tail. The same method handles the next link, so
-translation does not depend on list depth. The reader rejects by-value
-recursion and expanding substitutions.
+translation does not depend on list depth. The exporter rejects cycles
+that require expanding a layout before interning it, and bounds the
+depth and size of the type table.
 
 ### Post-transform async bodies
 
@@ -1987,24 +2205,22 @@ The `carry` example saves a scalar and a guard across two awaits. Each
 state also holds a different child. Cancelling at either suspension
 visits only that state's locals. Input 248 makes the guard panic on
 drop. Normal completion and unwinding use rustc's explicit drops.
-The printed layout omits cancellation order. For unconditional drops
-with multiple destructors, the constructor can supply a trusted
-[`cancel_order`](../tests/rust/suspend.json). Each list permutes that
-state's saved-local numbers and assumes those values are initialized.
+For unconditional drops with multiple destructors, the
+[`cancelOrder` binding](../tests/rust/suspend.json) supplies a trusted
+order for each suspended state. The exporter and Lean importer check
+that each order permutes the state's saved locals. The order and the
+assumption that those locals are initialized still need justification.
 
-For drop flags and owned captures, link rustc's separate `coroutine_drop`
-MIR with `--library`. The [fixture](../tests/rust/suspend.mir) contains
-two unmodified drop bodies dumped with rustc 1.100.1 and
-`-Zdump-mir=coroutine_drop` on a compiler allowing unstable options.
-Stable tests consume the saved dump alongside freshly emitted poll bodies.
-The reader distinguishes each shim from its identically named poll body
-by its single mutable frame argument and unit result. The shim replaces
+For drop flags and owned captures, `coroutineDrops` selects poll bodies
+whose `body.coroutine_drop()` MIR the exporter must include. Both bodies
+come from the same rustc session. The exporter gives each drop body a
+`Drop::` name and preserves its runtime phase. The shim replaces
 structural frame destruction and runs through the ordinary call and
-unwind machinery. Never combine a shim with a manual order. The dump
-must match the source revision and compiler build. Audit flag meanings
-and the correspondence of saved fields as well as the signatures.
-`cancel_guard` makes an optional guard's destructor panic when present.
-`cancel_capture` checks ownership before and after the first poll.
+unwind machinery. A binding cannot request both a shim and a manual
+order for the same body. Audit the flags and saved fields as well as
+the signatures. `cancel_guard` makes an optional guard's destructor panic
+when present. `cancel_capture` checks ownership before and after the
+first poll.
 
 The `pin!` helper borrows a stack slot, and the supported `Pin` operations
 pass its pointer. The task context remains opaque. These tests manually
@@ -2015,7 +2231,7 @@ the generated poll body of `async fn empty()` in isolation. The proof
 covers every finite path, including the silent loop after completion.
 The projection tracks the exclusive task context through rustc's
 `NonNull` casts. The last use of the pinned receiver's mutable reference
-needs source move evidence because rustc prints a copy. The loan tree
+needs source move evidence because rustc emits a copy. The loan tree
 places the state word after the captures, so reading or changing the
 discriminant touches only that word. The executable frame stores the
 word first.
@@ -2055,97 +2271,55 @@ interaction tree is a return of the same value. The
 [comparison driver](../tests/rust/Compare.lean.in) applies this theorem to
 the actual imported body. This proof concerns the body after entry checks.
 
-The printed MIR omits some generic declarations. [Metadata](../tests/rust/core.json)
-specifies the ordered type parameters and one witness argument per listed
-method. For `twice<T>`, the driver supplies an `Add` implementation pointing
-to the imported `add` function. The caller must supply valid instantiations,
-including `Copy` bounds and the relation between a witness and its `Self`.
-Rattle resolves the trait and slot. Rust trait inference stays with rustc.
+The [trait exporter](../tools/mir-export/src/traits.rs) reads `generics_of`
+and `clauses_of` before substitution. It erases lifetimes and keeps type
+and const parameters in declaration order. Linked const binders support
+integers, `bool` and `char`. A 128-bit integer occupies two 64-bit Rattle
+const parameters in low-to-high order. The other scalar arguments occupy
+one word each. The callee reconstructs the source bits, including the sign
+bit of signed integers. Open capture keeps one compiler constant per
+argument. The [generic fixture](../tests/rust/generic.rs) exercises these
+conversions, captured arguments and a captureless closure used as a
+function pointer. The [array examples](../tests/rust/patterns.rs) use
+both symbolic repeats and concrete lengths. A const binder has a
+parameter index and a type-table index, which can differ. Direct calls
+pass the instantiated arguments and the required witnesses. Inherent
+methods include the receiver's parameters followed by their own.
 
-The [array fixture](../tests/rust/patterns.json) puts `"const N: usize"`
-in the `types` list at its declared position. The reader records this
-parameter separately from type arguments. The typed adapter binds it
-with `const_parameter`, uses it in array layouts, repeats and slice lengths,
-and reads `const N` with `const_value`. Literal arguments use `number`.
-For `drop_array<T, N>` the drop loop reads its bound from the same
-parameter. [Execution checks](../tests/rust/TypedPatterns.lean.in)
-instantiate a single linked body at different lengths, including zero.
-This supports `usize` function parameters and forwarding. Other constant
-types, unevaluated expressions and const-generic nominal types still
-require compiler information beyond this reader.
+`Sized` and `Copy` require no runtime witness. For `twice<T>` the compiler
+supplies the `Add<Self, Output = Self>` obligation. The wire reserves
+trait ID zero for it. The importer replaces that sentinel with a caller
+choice and checks its method slot. The [comparison](../tests/rust/Compare.lean.in)
+supplies an implementation referring to the imported `add` function.
+The caller must justify `Copy` and the relationship between a witness,
+its receiver and the result type.
 
-For local implementations, [dispatch.json](../tests/rust/dispatch.json)
-gives each trait a numeric ID, an ordered list of methods and a list of
-receiver names. An entry such as `{"type": "Wrapper", "bounds": {"T": ["Price"]}}`
-uses the nominal type's parameters and gives the implementation's own
-bounds. Function `bounds` specify which witnesses to pass for each type
-parameter. The printed implementation header omits the
-trait identity. The reader requires a unique entry for each receiver and
-method and checks signatures across implementations after substituting
-`Self`. The mapping to the original trait remains trusted.
+[Dispatch bindings](../tests/rust/dispatch.json) and
+[iterator bindings](../tests/rust/iterators.json) assign external IDs to
+local traits. The exporter obtains method and associated type order from
+the trait declaration. For a parameter call it refers to the bound's
+witness. `methodParams` records the positions of method-specific generic
+arguments and bounds. For a concrete receiver, `Instance::try_resolve`
+resolves direct method calls. `codegen_select_candidate` selects the
+implementation for a dictionary, including a blanket implementation.
+The exporter records its substitutions and recursively supplies the
+required bounds. Dynamic receivers use a trait ID and virtual slot.
 
-Explicit receiver patterns select implementations of the same trait for
-different substitutions. A `types` list names the pattern variables.
-For example, `Wrapper<Sale>` matches exactly one type, `Wrapper<Wrapper<V>>`
-binds the innermost argument to `V`, and `A` with `types: ["A"]` describes
-a blanket implementation. Declared bounds on the caller are used first.
-Otherwise the reader requires one structural match, supplies its bounds
-recursively and rejects cycles. [The dispatch fixture](../tests/rust/dispatch.rs)
-uses these implementations directly, through generic calls and behind
-trait objects. The reader relies on rustc for coherence.
+For a symbolic associated type, `associated` selects a slot in a witness.
+Concrete associated types use `try_normalize_erasing_regions`. The
+[`BorrowValue` example](../tests/rust/iterators.rs) also exercises a
+generic associated type whose only additional parameter is a lifetime.
+For that case the exporter instantiates the implementation's associated
+type with erased regions. Type and const parameters on associated types
+are outside the supported fragment.
 
-A trait's optional `generics` table gives each method's own `types` and
-`bounds`. The reader records their positions among the body's binders.
-The implementation fixes the receiver parameters, their bounds and the
-drop witnesses required by that method. Rattle appends the method's
-arguments at each call. These include its own bounds and a drop witness
-for each type parameter, since callers through a trait bound cannot see
-which arguments the implementation drops. Both direct calls and calls
-through a witness use this order, including their unwind entries.
-[`Quote`](../tests/rust/dispatch.rs) combines a bounded receiver with
-an independently bounded method parameter and a `usize` const parameter.
-The comparisons observe both destructors and include overflow panics.
-
-For associated types, [iterators.json](../tests/rust/iterators.json) gives
-each trait an ordered `associated` list and method `signatures` in MIR
-local order, starting with the result. Each implementation supplies
-its definitions. The reader substitutes `Self` and `Self::Name` and
-checks the resulting signature against the printed implementation.
-Rattle's witness parts contain `Self`, the associated types in order
-and a drop witness for each. A generic body projects the type and
-its destructor from that same witness with Rattle's `part` term.
-[`drain`](../tests/rust/iterators.rs) uses this to destroy items in a
-generic loop. `left` calls generic `drop` on the second associated type
-and returns the first. Panic propagation uses the same projections.
-
-Lifetime-only associated types follow the same path. In `forward`,
-rustc prints `<B as BorrowValue>::Value<'_>`. The reader erases the
-lifetime argument and uses the same witness on each call. The concrete
-implementation for `Cell<T>` returns `&mut T`. The `bump` comparison
-writes through the returned borrow and reads the original field.
-
-A collection can return a different type from `into_iter`. The
-`associated_bounds` entry on `IntoIter` requires an `Iterator` witness
-whose `Item` equals the collection's `Item`. The reader checks those
-types at each concrete use. The linker appends the required witnesses
-after the associated drops. `collect_count` calls `next` via this
-projected witness and `collect_head` forwards it to another generic
-body. A method call names a witness in the local type table, whether
-it is a parameter or a projection. Both use the same unwind convention.
-
-The same fixture converts two different iterators to
-`&mut dyn Iterator<Item = u8>`. The reader checks the binding during
-unsizing. For a parameter, the function's `bindings` declare the
-equality and each instantiation must meet it. These checks compare
-normalized type spellings. Rust trait solving and general normalization
-of associated types remain external.
-
-Inherent methods and constructors use direct calls. An entry such as
-`"Inherent::Wrapper::new": {}` identifies the owner through the receiver
-or nominal result type. The reader rejects ambiguous matches. For
-`"Inherent::Wrapper::with_fee": {"types": ["U"]}` it passes the receiver's
-type arguments first, followed by the method's own type argument and
-any required witnesses. The function body stays polymorphic.
+The iterator interface reserves ID `1010` for `Iterator` with `next` and
+`Item`, and `1012` for `IntoIterator`. An `IntoIterator` witness carries
+the associated types and a witness for the returned iterator. A
+`projectedBound` retrieves the latter in generic code. These compact
+interfaces rely on the linked library models and rustc's type checking.
+The wire is a runtime interface and cannot reconstruct arbitrary Rust
+predicates, lifetime constraints or proof of coherence.
 
 In [dispatch.rs](../tests/rust/dispatch.rs), `forward<U>` passes its
 `Price` witness to `bump<T>`. The same body calls `change` through a
@@ -2190,7 +2364,7 @@ allocation and owns its eventual release. The adapter dispatches using the
 two words without Rattle's automatic free. The `redeem_once` example
 observes the destructor through a counter and exercises cleanup on overflow.
 
-The [pointer metadata case](../tests/rust/scopes.mir) splits a raw trait
+The [pointer metadata case](../tests/rust/ScopeBodies.lean.in) splits a raw trait
 object pointer with `PtrMetadata`, rebuilds it and dispatches a call.
 `DynMetadata<dyn Trait>` carries the Rattle table pointer. Extraction
 and reconstruction check the interface type. The programmer remains
@@ -2215,18 +2389,20 @@ drop requirements. Only the latter has to destroy the wrapped value.
 | Layout and discriminants | Rattle chooses layouts. Enums with integer `repr` support explicit literal tags. Byte-for-byte Rust ABI compatibility, general constant evaluation and niche observations are outside the model. |
 | Allocation and suspension | [Examples](../tests/Checks/RustExecution.lean) exercise explicit mapping and unmapping, and save and restore a local using Rattle's [coroutines](../Rattle/Logic/Semantics/Denotation/Coroutine.lean). The Rust adapter uses thin boxes, boxed slices, owned trait objects and [rustc's poll state machine](#post-transform-async-bodies). It omits allocator internals, pinning guarantees and waking. |
 
-The reader recognizes a restricted grammar of free functions, methods and
-local closures in rustc's version-sensitive text format. It matches closure bodies
-by their printed location and recovers captures from local operands.
-It assumes standard library names such as `Option`, `Result` and `Range`
-denote the expected types. Local trait implementations use unqualified
-receiver names with by-value, boxed, shared or mutable receivers. Receiver
-patterns support nominal type applications and type variables. Overlapping
-patterns, type- or const-parameterized associated types, generic virtual methods, unboxed
-by-value virtual receivers, multi-trait objects, unlinked iterator adapters such as `peekable` and `scan`,
-unresolved library calls, unbound inline assembly
-and some forms of pointer arithmetic remain outside this path.
-The [runtime cases](../tests/rust/scopes.mir) include signed comparison,
+Linked execution supports a selected set of library definitions.
+Closure calls and pointer adapters forward the parent substitutions
+and required drop witnesses. A caller can bind an external trait such
+as `std::ops::FnOnce` to a witness ID for a generic receiver. The caller
+still owes an implementation for each instantiation. Remaining gaps
+include general callable implementations, type- or const-parameterized
+associated types, generic virtual methods, unboxed by-value virtual receivers, multi-trait objects,
+unlinked adapters such as `peekable` and `scan`, unresolved library
+calls, unmodeled assembly and some pointer arithmetic.
+For example, [`format_values`](../tests/rust/open.rs) imports through
+`--open` but its linked export fails on `std::iter::Scan`. The Lean adapter
+also accepts hand-built inputs for operations unavailable through the
+exporter.
+The [runtime cases](../tests/rust/ScopeBodies.lean.in) include signed comparison,
 a negative element offset, raw slice construction, nested ranges and an
 empty range at the end of a slice. Forming a range subtracts both
 excluded lengths with checked arithmetic. Indexing through that place
@@ -2246,16 +2422,15 @@ remain outside the comparison.
 
 ### Inline assembly
 
-Rattle has no instruction set simulator. The trusted input can instead
-supply a Rust MIR body for an exact assembly site. See the
-[AArch64 fixtures](../tests/rust/scopes.mir) and
-[bindings](../tests/rust/scopes.json). Each function's `assembly` table
-maps a block name to the architecture, complete printed terminator
-(without the final semicolon) and linked body name. The
-[reader](../tools/rust_mir.py) checks the spelling, including registers,
-options, destinations and successors, and compares the instantiated
-signature. It emits the lean-miri assembly terminator before linking.
-A changed site needs a new audit.
+Rattle has no instruction set simulator. The [AArch64 fixtures](../tests/rust/ScopeBodies.lean.in)
+supply lean-miri assembly terminators and trusted site-specific bindings
+directly in Lean. An assembly binding records the site and the linked
+body that models it. A changed site needs a new audit. The
+[structured exporter](../tools/mir-export/src/assembly.rs) preserves
+resolved registers, template pieces, operands, options, source spans
+and successors. The [import check](../tests/rust/Open.lean.in) captures
+a real [assembly site](../tests/rust/assembly.rs), verifies that an
+unbound or mismatched site fails and executes it with its audited model.
 
 The [Lean linker](../Rust/Translation/Emit/InlineAsm.lean) matches each binding
 once. It calls the model with the `in` and `inout` inputs in MIR order,
@@ -2269,12 +2444,8 @@ The ordinary translator sees the linked calls and control flow.
 An audit must justify the architecture, instruction effects, memory
 accesses, register clobbers, control flow and panic behavior of each
 model. Static operands specialize the model. This check cannot establish
-machine-code equivalence. The printed reader handles multiline templates,
-register operands, local function and static symbols, labels and integer
-constants. For a constant operand rustc prints an item name at the site
-and its value separately. The binding's `constants` map must match each
-resolved item name and typed literal exactly. More complex constant
-expressions and other target syntax still require typed input.
+machine-code equivalence. The hand-built cases cover registers, labels,
+constants and symbols. The model author must justify each specialization.
 
 ### Remaining MIR forms
 
@@ -2293,15 +2464,12 @@ The following table lists limits of the
 [typed-body adapter](rust-layout.md#typed-body-emission). Some malformed
 inputs fail during translation. Others, such as a same-size requirement
 for a generic transmute, can only be checked after instantiation.
-For experimental unsafe lifetime binders the [reader](../tools/rust_mir.py)
-recognizes rustc’s `wrap_binder!` and `unwrap_binder!` syntax. It erases
-the bound lifetime names from the payload and preserves both operations
-in the wire. The typed adapter requires the same erased type. The
-[fixture](../tests/rust/scopes.mir) includes output from rustc 1.100.1
-with the experimental `unsafe_binders` feature enabled for this probe.
-The pinned stable comparison reads that MIR without enabling the feature.
+The [unsafe lifetime binder fixtures](../tests/rust/ScopeBodies.lean.in)
+preserve wrapping and unwrapping operations with lifetime names erased.
+The typed adapter requires the same erased payload type. These examples
+exercise the Lean adapter without enabling experimental Rust features.
 
-The printed reader can fail earlier. A successfully translated body can
+The exporter can reject a body before import. A successfully translated body can
 also lack the places, reference origins or call summaries needed by the
 [borrow projection](../Rust/Translation/Projection/Routes.lean).
 

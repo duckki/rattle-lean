@@ -3,7 +3,7 @@ namespace TreeBorrow
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
 set_option maxHeartbeats 5000000
 
-def crate := #[RustMir.input_0]
+def crate := #[RustMir.source[0]]
 def facts (regions : Regions) (_ : Nat) : BorrowEvidence where
   permissions _ _ := ⟨False,False⟩
   outlives i := i = 0

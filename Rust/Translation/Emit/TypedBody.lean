@@ -72,13 +72,21 @@ def initTypes (f : MIR.Function) (needed : List Nat) : M Unit := do
     let index ← typeEntry t
     modify fun s => {s with types := s.types.push index}
   for t in f.types, i in [:f.types.size] do
-    if let .boxed e := t then
-      if (← srcTy e) matches .slice _ | .dynamic .. then continue
-      let ptr ← ty i
-      let target ← ty e
-      modify
-        fun s =>
-          {s with terms := s.terms.set! (ptr - s.params.size) (.pointer true target)}
+    let e ←
+      match t with
+      | .boxed e => pure e
+      | .ref _ e | .raw _ e => if e < i then continue else pure e
+      | _ => continue
+    if (← srcTy e) matches .slice _ | .dynamic .. then continue
+    let ptr ← ty i
+    let target ← ty e
+    let term :=
+      match t with
+      | .ref kind _ =>
+          .reference .inferred (if kind matches .Mut then .unique else .shared) target
+      | .raw kind _ => .pointer (kind matches .Mut) target
+      | _ => Rattle.Typed.Term.pointer true target
+    modify fun s => {s with terms := s.terms.set! (ptr - s.params.size) term}
 
 def glueFunction (needed : List Nat) (t : TyId) (report : Bool)
     : M Rattle.Typed.Function := do
@@ -144,11 +152,9 @@ def objectDrop (first : Nat) : Rattle.Typed.Function :=
 def closureAdapter (needed : List Nat) : M Rattle.Typed.Function := do
   let ctx ← read
   let f := ctx.source
-  unless f.parameters == 0 && needed.isEmpty do
-    throw "generic closure pointer"
   initTypes f needed
   let .ref .Not env ← srcTy (← slotTy 1) | throw "expected shared closure receiver"
-  let .aggregate (.closure id 0) [] ← srcTy env | throw "closure captures values"
+  let .aggregate (.closure id 0 _) [] ← srcTy env | throw "closure captures values"
   unless id == (← get).caller do
     throw "wrong closure receiver"
   let some k := (← get).workers.idxOf? id | throw "missing closure entry"
@@ -163,12 +169,12 @@ def closureAdapter (needed : List Nat) : M Rattle.Typed.Function := do
   let status ← fresh result
   let target := Translation.workerBase ctx.functions + k
   emit
-    (.call status (.function target (args []))
+    (.call status (.function target (args (List.range (← get).params.size)))
       (.move recv :: (List.range count).map .move))
   emit (.return (.move status))
   let s ← get
   return {
-    table := ⟨[],[],[],s.terms.toList,s.terms.size⟩
+    table := ⟨[],s.params.toList,[],s.terms.toList,s.terms.size⟩
     parameter_count := count
     result
     variables :=

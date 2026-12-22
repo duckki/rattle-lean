@@ -301,6 +301,14 @@ def objectType (id trait n : Nat) : M Nat := do
   let d ← term (.dyn [⟨0,trait,[],[],[]⟩] .inferred)
   term (.named id (args [d]))
 
+-- A recursive pointee may occur later in the source table. Give each
+-- forward edge its own slot so interning never merges unrelated pointers.
+def reservePointer (mk : Nat → Rattle.Typed.Term) : M (Option Nat) := do
+  let s ← get
+  let sentinel := s.params.size + 3 * (← read).source.types.size
+  set {s with terms := s.terms.push (mk sentinel)}
+  return some (s.params.size + s.terms.size)
+
 def typeEntry (t : MIR.Ty) : M (Option Nat) := do
   match t with
   | .unit | .taskContext => return some (← term (.scalar .unit))
@@ -317,8 +325,13 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
         throw "invalid type parameter"
       return some (← parameter i)
   | .constParam i t =>
+      match ← srcTy t with
+      | .int .i128 | .int .u128 =>
+          let .const_parameter _ ← getAt (← get).params (← parameter (i + 1))
+          | throw "missing high word"
+      | .int _ | .bool => pure ()
+      | _ => throw "expected scalar const parameter"
       let i ← parameter i
-      let .int .usize ← srcTy t | throw "expected usize parameter"
       let .const_parameter _ ← getAt (← get).params i | throw "expected const binder"
       return some i
   | .constArg n =>
@@ -326,7 +339,8 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
         throw "const argument exceeds usize"
       return some (← term (.number n))
   | .arrayParam e n =>
-      let .constParam .. ← srcTy n | throw "expected array length parameter"
+      let .constParam _ k ← srcTy n | throw "expected array length parameter"
+      let .int .usize ← srcTy k | throw "expected usize array length"
       return some (← term (.array (← ty e) (← ty n)))
   | .array e n =>
       let count ← term (.number n)
@@ -339,6 +353,7 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
         let id := if kind matches .Mut then lang.mut_dyn else lang.ref_dyn
         return some (← objectType id trait n)
       let access : Rattle.Typed.Access := if kind matches .Mut then .unique else .shared
+      if i ≥ (← get).types.size then return ← reservePointer (.reference .inferred access)
       return some (← term (.reference .inferred access (← ty i)))
   | .raw kind i =>
       if (← srcTy i) matches .slice _ | .dynamic .. then
@@ -347,6 +362,8 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
         let some k := s.layouts.idxOf? (.tuple 2) | throw "missing raw pointer layout"
         let (ptr,metadata) ← rawWords kind i
         return some (← term (.named (s.first - s.layouts.size + k) (args [ptr,metadata])))
+      if i ≥ (← get).types.size then
+        return ← reservePointer (.pointer (kind matches .Mut))
       return some (← term (.pointer (kind matches .Mut) (← ty i)))
   | .boxed i =>
       if let .slice e ← srcTy i then return some (← slice .Mut e)
@@ -354,14 +371,7 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
         return some (← objectType (languageItems (← get).first).box_dyn trait n)
       if (← srcTy i) matches .layoutOf .. | .fnDef _ then
         throw "unsupported Box payload"
-      -- The back edge in a recursive layout is always a thin pointer.
-      -- Reserve it now and fill in the payload index after building the table.
-      let s ← get
-      -- Keep interning of raw pointers separate until the fixup. Each
-      -- source type emits at most two layout terms plus one drop witness.
-      let sentinel := s.params.size + 3 * (← read).source.types.size
-      set {s with terms := s.terms.push (.pointer true sentinel)}
-      return some (s.params.size + s.terms.size)
+      reservePointer (.pointer true)
   | .fnPtr ps r =>
       return some (← term (.function_type 0 (← ps.mapM ty) (← outcomeTy (← ty r))))
   | .aggregate kind ts =>
@@ -391,7 +401,7 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
                 && values.eraseDups == values
                 && values.all (fun n => lower ≤ n && n < lower + modulus) do
           throw "invalid enum discriminants"
-      unless ts.length == (Translation.layout kind).generics.parameter_count do
+      unless ts.length == kind.arity do
         throw "aggregate arity"
       let some i := (← get).layouts.idxOf? kind | throw "missing aggregate"
       let id := (← get).first - (← get).layouts.size + i
@@ -423,6 +433,8 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
   | .layoutOf ..
   | .fnDef _
   | .methodParams ..
+  | .borrowFamily
+  | .repeatLengths ..
   | .dropArgs ..
   | .checks ..
   | .threadLocal .. => return none

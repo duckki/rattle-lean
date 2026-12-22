@@ -1,5 +1,0 @@
-{
-  "adts": {
-    "Tree": {"variants": {"Leaf": ["&u8"], "Node": ["Box<Tree>", "Box<Tree>"]}}
-  }
-}

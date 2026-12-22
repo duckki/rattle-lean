@@ -1,10 +1,10 @@
--- Local: Connect the runtime MIR reader to linked borrow proofs and thread-local execution.
+-- Local: Connect runtime MIR fixtures to linked borrow proofs and thread-local execution.
 
-example : RustMir.input_0 = Tests.Rust.Scoped.mir false := rfl
-example : Rust.Coverage.LinkedCrateCoverage #[RustMir.input_0] Tests.Rust.Scoped.facts :=
+example : RustMir.useSlot = Tests.Rust.Scoped.mir false := rfl
+example : Rust.Coverage.LinkedCrateCoverage #[RustMir.useSlot] Tests.Rust.Scoped.facts :=
   Tests.Rust.Scoped.covered
-example : RustMir.input_2 = Tests.Rust.ThreadLocal.flag := rfl
-example : Rust.Coverage.LinkedCrateCoverage #[RustMir.input_2] Tests.Rust.ThreadLocal.facts :=
+example : RustMir.readFlag = Tests.Rust.ThreadLocal.flag := rfl
+example : Rust.Coverage.LinkedCrateCoverage #[RustMir.readFlag] Tests.Rust.ThreadLocal.facts :=
   Tests.Rust.ThreadLocal.read_covered
 
 private def checkEntry (name : String) (args : List Rattle.Language.Value) := do
@@ -17,9 +17,9 @@ private def checkEntry (name : String) (args : List Rattle.Language.Value) := do
 #guard checkEntry "roundtrip" [.int .u32 (.pos 73)] == some (.returned (.int .u32 (.pos 73)),[])
 #guard checkEntry "relay" [.bool true] == some (.returned (.bool true),[])
 
-example : RustMir.input_5 = Tests.Rust.Routes.Wrapper.shared := rfl
-example : RustMir.input_6 = Tests.Rust.Routes.Wrapper.exclusive := rfl
-example : Rust.Coverage.LinkedCrateCoverage #[RustMir.input_5] Tests.Rust.Routes.Wrapper.facts :=
+example : RustMir.asShared = Tests.Rust.Routes.Wrapper.shared := rfl
+example : RustMir.asExclusive = Tests.Rust.Routes.Wrapper.exclusive := rfl
+example : Rust.Coverage.LinkedCrateCoverage #[RustMir.asShared] Tests.Rust.Routes.Wrapper.facts :=
   Tests.Rust.Routes.Wrapper.shared_covered
 #guard checkEntry "read_wrapped" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 73)),[])
 #guard checkEntry "build_payload" [.int .u8 (.pos 42),.bool true] == some (.returned (.int .u8 (.pos 42)),[])
@@ -32,21 +32,21 @@ private def i8 (n : Rattle.Integers.ℤ) := Rattle.Language.Value.int .i8 n
 
 -- A multi-field bitwise coercion can execute without a loan expansion.
 #guard checkEntry "paired" [.int .u8 (.pos 42),.int .u8 (.pos 7)] == some (.returned (.int .u8 (.pos 35)),[])
-#guard Rust.Translation.sourceEvents RustMir.input_11 {} 0 |>.isNone
+#guard Rust.Translation.sourceEvents RustMir.paired {} 0 |>.isNone
 #guard checkEntry "check_settings" [] == some (.returned (.bool true),[])
 #guard checkEntry "tag_first" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 73)),[])
-#guard RustMir.input_14.body.spreadArgument == some 2
+#guard RustMir.takeLast.body.spreadArgument == some 2
 #guard checkEntry "pass_pair" [.int .u8 (.pos 73)] == some (.returned (.int .u8 (.pos 72)),[])
 
 -- The FnOnce call path normally unpacks its argument tuple. A spread
 -- callee already declares one tuple local, including for a pair.
 private def viaSpreadClosure := do
-  let caller := RustMir.input_15
+  let caller := RustMir.passPair
   let caller := {caller with types := caller.types.set! 2 (.fnDef (.closure 14))}
   let mir ← (Rust.translate (RustMir.source.set! 15 caller)).toOption
   (mir.interpret "pass_pair" 2000 [.int .u8 (.pos 73)]).toOption
 #guard viaSpreadClosure == some (.returned (.int .u8 (.pos 72)),[])
-#guard !(Rust.translate #[{RustMir.input_14 with body := {RustMir.input_14.body with spreadArgument := some 1}}]).isOk
+#guard !(Rust.translate #[{RustMir.takeLast with body := {RustMir.takeLast.body with spreadArgument := some 1}}]).isOk
 #guard checkEntry "crossing" [.bool true] == some (.returned (.bool true),[])
 #guard checkEntry "crossing" [.bool false] == some (.returned (.bool false),[])
 #guard checkEntry "restart" [.bool true] == some (.faulted,[])
@@ -72,9 +72,9 @@ private def viaSpreadClosure := do
 #guard checkEntry "after_unwind" [.bool true] == some (.faulted,[])
 #guard checkEntry "after_unwind" [.bool false] == some (.returned (.int .u8 (.pos 3)),[])
 
-#guard !(Rust.Translation.linkAssembly RustMir.unlinked_36 []).isOk
-#guard !(Rust.Translation.linkAssembly RustMir.unlinked_36
-  [⟨0, RustMir.asm_37_bb0, .Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩, 0⟩]).isOk
+#guard !(Rust.Translation.linkAssembly RustMir.asmAddOneUnlinked []).isOk
+#guard !(Rust.Translation.linkAssembly RustMir.asmAddOneUnlinked
+  [⟨0, RustMir.asmPairSite, .Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩, 0⟩]).isOk
 #guard checkEntry "asm_add_one" [.int .u64 (.pos 8)] == some (.returned (.int .u64 (.pos 9)),[])
 #guard checkEntry "asm_label" [] == some (.returned (.int .u8 (.pos 5)),[])
 #guard checkEntry "asm_id" [] == some (.returned .unit,[])

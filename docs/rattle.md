@@ -189,11 +189,13 @@ Reservoir and builds it with the project's Lean toolchain in `.lake/leanfmt`.
 
 | Command | Files |
 |---|---|
-| `lake exe fmt --check` | Check Lean files changed in `origin/main...HEAD` |
-| `lake exe fmt --check --all` | Check all tracked Lean files |
+| `make fmt` | Format changed and new Lean files in place |
+| `make fmt-check` | Check the same files without editing them |
+| `lake exe fmt --check --all` | Check all tracked and non-ignored untracked Lean files |
 | `lake exe fmt --check Rattle/Logic/Semantics/Language/MemoryOp.lean` | Check an explicit path |
 
-By default, the launcher selects files changed in commits since the merge
-base with `origin/main` and checks their current working-tree contents.
-Pass explicit paths for files with only uncommitted changes. Omit `--check`
-to format the selected files in place.
+By default, `lake exe fmt` selects `.lean` files changed in `origin/main...HEAD`,
+staged or unstaged changes, and untracked files that Git does not ignore.
+It formats each file once using its current working-tree contents and leaves
+the Git index untouched. Add `--check` to report formatting issues without
+editing files. Explicit paths override the default selection.

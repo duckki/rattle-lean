@@ -181,7 +181,7 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
         | .fnDef .tryBranch
         | .fnDef .fromResidual
         | .fnDef .intoFuture
-        | .fnDef (.closure _)
+        | .fnDef (.closure ..)
         | .fnDef .strLen
         | .fnDef .strBytes
         | .fnDef (.numeric ..)
@@ -290,7 +290,7 @@ def localBlock (src : Rust.MIR.Function) (pc : Option Rattle.Language.Local)
   let dispatch := pc == some i
   guard (n < src.body.locals.size)
   guard (dispatch == (i >= src.body.locals.size))
-  let slot := if i < n then i + 1 else if i == n then 0 else i
+  let slot := MIR.sourceLocal n i
   blockUses src slot dispatch bb
 
 def paths (src : Rust.MIR.Function) (pc : Option Rattle.Language.Local)
@@ -305,7 +305,7 @@ def orderedBlock (src : Rust.MIR.Function)
   fun bb => do
     let n := src.body.argumentCount
     guard (n < src.body.locals.size)
-    let reg := fun i : Nat => if i == 0 then n else if i <= n then i - 1 else i
+    let reg := MIR.logicalLocal n
     let visit : Visitor (Rattle.Language.Local × Use) :=
       fun p a => do
         guard (p.localId < src.body.locals.size)

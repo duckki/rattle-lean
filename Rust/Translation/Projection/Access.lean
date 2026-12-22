@@ -24,7 +24,9 @@ def readValue {α : Type} (visit : Visitor α) (key : Key) : Rvalue → Option (
   | .CopyForDeref p => visit p .copy
   -- &raw const *p transports the pointer value without reading its pointee.
   -- Dereferencing the resulting raw pointer requires independent evidence.
-  | .RawPtr .FakeForPtrMetadata ⟨i,#[.Deref]⟩
+  -- rustc only inspects the header here. Copying an exclusive Rust
+  -- reference would demand a Copy permission for the entire reference.
+  | .RawPtr .FakeForPtrMetadata ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .inspect
   | .RawPtr .Const ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .copy
   | .WrapUnsafeBinder x _ | .Use x _ | .Repeat x _ | .UnaryOp _ x => readOperand visit x
   | .BinaryOp _ x y => do return (← readOperand visit x) ++ (← readOperand visit y)

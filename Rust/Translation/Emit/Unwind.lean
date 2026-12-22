@@ -34,12 +34,12 @@ def fallibleCalls (f : MIR.Function) (propagate : Bool) : List Nat :=
           b.terminator.kind then
         if (action matches .Cleanup _) || (propagate && (action matches .Continue)) then
           match f.types[t]? with
-          | some (.fnDef (.direct id _)) | some (.fnDef (.closure id)) =>
+          | some (.fnDef (.direct id _)) | some (.fnDef (.closure id _)) =>
               targets := id :: targets
           | _ => pure ()
     return targets
 
--- The reader reserves Drop::Name for a declared local destructor or
+-- The exporter reserves Drop::Name for a declared local destructor or
 -- the compiler-generated cancellation body paired with a poll function.
 -- Its body can panic before structural destruction of the fields begins.
 def destructor (crate : MIR.Crate) (kind : MIR.Aggregate) : Option Nat := do
@@ -68,10 +68,16 @@ def ownedTraits (crate : MIR.Crate) : List Nat :=
           let .dynamic trait _ ← f.types[e]? | none
           return trait).eraseDups
 
+structure Reified where
+  id : Nat
+  args : List TyId
+  closure : Bool
+deriving BEq
+
 -- A function pointer can reach an unwind edge after crossing arbitrarily
 -- many calls. Reify the reporting entry uniformly. A captureless closure
 -- additionally needs an adapter that supplies its empty receiver.
-def reified (f : MIR.Function) : List (Nat × Option (List TyId)) :=
+def reified (f : MIR.Function) : List Reified :=
   Id.run do
     unless f.types.toList.any (· matches .fnPtr ..) do
       return []
@@ -83,15 +89,15 @@ def reified (f : MIR.Function) : List (Nat × Option (List TyId)) :=
           st.kind | continue
         match kind, f.types[t]? with
         | .ReifyFnPointer _, some (.fnDef (.direct id ts)) =>
-            targets := (id,some ts) :: targets
-        | .ClosureFnPointer _, some (.aggregate (.closure id 0) []) =>
-            targets := (id,none) :: targets
+            targets := ⟨id,ts,false⟩ :: targets
+        | .ClosureFnPointer _, some (.aggregate (.closure id 0 ts) []) =>
+            targets := ⟨id,ts,true⟩ :: targets
         | _,_ => pure ()
     return targets.eraseDups
 
 def closureAdapters (crate : MIR.Crate) :=
   ((crate.toList.flatMap reified).filterMap
-    fun (i,args) => if args.isNone then some i else none).eraseDups
+    fun target => if target.closure then some target.id else none).eraseDups
 
 def workers (crate : MIR.Crate) : List Nat :=
   Id.run do
@@ -104,7 +110,7 @@ def workers (crate : MIR.Crate) : List Nat :=
     let mut pending :=
       (destructors
         ++ methods
-        ++ (crate.toList.flatMap reified).map Prod.fst
+        ++ (crate.toList.flatMap reified).map (·.id)
         ++ crate.toList.flatMap (fallibleCalls · false)).eraseDups
     let mut done := []
     -- Each iteration removes one new function, even in a recursive cycle.

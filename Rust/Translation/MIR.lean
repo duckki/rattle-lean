@@ -8,6 +8,15 @@ public import Rattle.Logic.Semantics.Ieee.Float
 namespace Rust.MIR
 open Miri.MIR
 
+/-- The first MIR local holds the result. Rattle places it immediately
+    after the parameters and leaves subsequent local indices unchanged. -/
+def logicalLocal (arity i : Nat) :=
+  if i == 0 then arity else if i ≤ arity then i - 1 else i
+
+/-- Recover the MIR slot from the logical local used by borrow traces. -/
+def sourceLocal (arity i : Nat) :=
+  if i < arity then i + 1 else if i == arity then 0 else i
+
 -- Compiler information referenced by lean-miri's Body. Type indices are local
 -- to a function. Function indices refer to the surrounding crate.
 -- Each variant lists rustc saved-local IDs in projection order.
@@ -34,11 +43,21 @@ inductive Aggregate where
   | range
   | arrayIter
   | tagged (name : String) (arities : List Nat) (tag : IntegerKind) (values : List Int)
-  | closure (body : DefId) (arity : Nat)
+  | closure (body : DefId) (arity : Nat) (args : List TyId := [])
   -- State, captures and one optional slot per saved local, shared across variants.
   | frame (poll : DefId) (captures : Nat) (states : List Suspension)
   | sliceRef
 deriving Repr, BEq
+
+/-- Number of type indices in the wire representation. For example,
+    Range has two fields of the same type, so it takes one argument. -/
+def Aggregate.arity : Aggregate → Nat
+  | .never | .sliceRef => 0
+  | .option | .range | .arrayIter => 1
+  | .result => 2
+  | .tuple n | .closure _ n _ => n
+  | .adt _ ns | .tagged _ ns .. => ns.sum
+  | .frame _ n states => n + 1 + savedCount states
 
 def Aggregate.ordering : Aggregate :=
   .tagged "std::cmp::Ordering" [0,0,0] .i8 [-1,0,1]
@@ -58,7 +77,7 @@ inductive Callee where
   -- The witness is a type-table entry, including bounds on associated types.
   | method (witness : TyId) (trait slot : Nat) (own : List TyId := [])
   | virtual (trait slot : Nat)
-  | closure (body : DefId)
+  | closure (body : DefId) (args : List TyId := [])
   | pin
   | pinMut
   | pinNew
@@ -115,7 +134,7 @@ inductive Ty where
   | float (format : Rattle.Ieee.Format)
   | param (index : Nat)
   | array (element : TyId) (length : Nat)
-  -- A usize parameter is both a generic argument and a runtime constant.
+  -- A scalar const parameter is both a generic argument and a runtime constant.
   | constParam (index : Nat) (type : TyId)
   | constArg (value : Nat)
   | arrayParam (element length : TyId)
@@ -150,6 +169,10 @@ inductive Ty where
   -- Positions of method-specific parameters, in call-site order. All
   -- other parameters are fixed by the receiver's implementation.
   | methodParams (own : List Nat)
+  -- Only for the open borrow projection. A family moves a hidden
+  -- payload as a whole. Repeat operands index the compiler constant table.
+  | borrowFamily
+  | repeatLengths (counts : List (Option Nat))
   -- The instance supplies receiver parameters and bounds at this use.
   -- The same declaration is shared across callers and substitutions.
   | implementation (self : TyId) (evidence : Implementation) (actual : List TyId)

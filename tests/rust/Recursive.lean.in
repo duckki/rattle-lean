@@ -32,7 +32,7 @@ example : source.toList.map (·.name) =
 private def graph : Family.Layout :=
   ⟨[(3,field 0,true),(5,field 0,true)],[(3,child,5),(5,child,3)]⟩
 
-example : exclusiveFamily input_0 3 = some graph := by decide +kernel
+example : exclusiveFamily RustMir.source[0] 3 = some graph := by decide +kernel
 example (n : Nat) : ∃ p, Family.Leaf graph 3 (5,field 0,true) p ∧ n ≤ p.length :=
   family_unbounded graph 3 (child ++ child) (5,field 0,true) (child ++ field 0)
     (.step (edge := child) (p := child) (.head _)
@@ -54,7 +54,7 @@ theorem open_covered (env) : OpenCrateCoverage source env facts := open_coverage
 
 -- Both fields erase to &mut u8. Swapping even one family link
 -- across declarations is invalid, irrespective of the region map.
-private def fs := ((routeInput input_2).map Prod.snd).getD []
+private def fs := ((routeInput RustMir.source[2]).map Prod.snd).getD []
 
 example : familyRoute fs
     ⟨[⟨(0,[]),true⟩],(1,[]),[((0,memberPath 1),(1,memberPath 2))],[],[],[]⟩ = false :=

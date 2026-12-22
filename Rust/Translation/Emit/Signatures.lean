@@ -38,7 +38,7 @@ def requirements (needs : Array (List Nat)) (prev : List Nat)
     | .Call (.Constant ⟨_,_,.Val .ZeroSized t⟩) .. =>
         let drops ←
           match ← srcTy t with
-          | .fnDef (.direct id ts) => actualDrops needs id ts
+          | .fnDef (.direct id ts) | .fnDef (.closure id ts) => actualDrops needs id ts
           | .fnDef (.method _ _ _ ts) => methodTypes ts
           | _ => pure []
         for t in drops do
@@ -46,12 +46,11 @@ def requirements (needs : Array (List Nat)) (prev : List Nat)
           unless (← srcTy t) matches .param _ | .associated .. do
             instances := instances ++ [t]
     | _ => pure ()
-  for (id,args) in Translation.reified f do
-    if let some ts := args then
-      for t in ← actualDrops needs id ts do
-        pending := pending ++ [t]
-        unless (← srcTy t) matches .param _ | .associated .. do
-          instances := instances ++ [t]
+  for target in Translation.reified f do
+    for t in ← actualDrops needs target.id target.args do
+      pending := pending ++ [t]
+      unless (← srcTy t) matches .param _ | .associated .. do
+        instances := instances ++ [t]
   -- A call through evidence can invoke any method, even if the caller
   -- only forwards the witness. Close over the same drops as direct calls.
   for t in f.types do

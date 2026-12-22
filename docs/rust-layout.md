@@ -14,7 +14,7 @@ analysis, correctness statements or proofs.
 | [Rust.BorrowSafety](../Rust/BorrowSafety.lean) | Define the static judgment and supporting analyses on a Rattle function with source evidence. |
 | [Rust.Correctness](../Rust/Correctness.lean) | State the [principal claims](#principal-claims), specify their compatibility assumptions and identify their proof witnesses. |
 | [Rust.Proofs](../Rust/Proofs.lean) | Prove the claims and keep supporting definitions with their proofs. |
-| [Rust.Tools](../Rust/Tools.lean) | Print typed bodies for [comparison with AnTT](../Rust/Tools/AnTT.lean). |
+| [Rust.Tools](../Rust/Tools.lean) | Load [structured MIR](../Rust/Tools/Import.lean) into Lean definitions and print typed bodies for [comparison with AnTT](../Rust/Tools/AnTT.lean). |
 
 ## Namespaces and imports
 
@@ -26,14 +26,15 @@ defines `Rust.BorrowSafe` and `Rust.Proofs.BorrowSafety.Function` proves
 | Directory | Namespaces and entry points |
 |---|---|
 | [Translation](../Rust/Translation) | `Rust.MIR` for input, `Rust.Structural` for open embedding, `Rust.Embedding` for readback and `Rust.translate` for [linked execution](../Rust/Translation/Link.lean) |
+| [Translation/Import](../Rust/Translation/Import) | `Rust.Translation.Import` for [shared validation](../Rust/Translation/Import/Body.lean), [open capture](../Rust/Translation/Import/Open.lean) and [linked crate construction](../Rust/Translation/Import/Linked.lean) |
 | [Translation/Emit](../Rust/Translation/Emit) | `Rust.TypedBody` and `Rust.TypedBody.Emit` build the output. `Rust.Translation` supplies shared types, storage planning and inline assembly bindings. `Rust.MIR.Iterators` builds input bodies. |
 | [Translation/Projection](../Rust/Translation/Projection) | `Rust.Translation.Projection` extracts accesses and paths. `Rust.Translation` supplies routes, evidence and checks. Reborrow expansion is a method on `Rust.MIR.Function`. |
 | [BorrowSafety](../Rust/BorrowSafety) and [its proofs](../Rust/Proofs/BorrowSafety) | `Rust.Borrow` for whole locals, `Rust.Borrow.Places` for projected places and `Rust.Borrow.Flow` for reference flow across the function |
 | [Correctness](../Rust/Correctness) | `Rust.Correctness` for the principal claims. Supporting predicates live with their subjects, including `Rust.Coverage`, `Rust.Embedding` and `Rust.Compatibility`. |
 | [Proofs/Coverage](../Rust/Proofs/Coverage) | `Rust.Coverage` for crate and program coverage. Lemmas about individual graphs and traces extend `Rust.Borrow.Flow` and `Rust.Borrow.Places`. |
 | [Proofs/Compatibility](../Rust/Proofs/Compatibility) | `Rust.Compatibility` for the connection to `Checker.Safe`. The individual operations use `Rust.Transfers`, `Rust.References` and `Rust.Storage`. General rules for triples live in `Rust.Proofs`. |
-| [Proofs/Embedding](../Rust/Proofs/Embedding) | `Rust.Structural` and `Rust.Structural.Frame` for the embedding and its lowering |
-| [Tools](../Rust/Tools) | `Rust.Tools.AnTT` for the printer |
+| [Proofs/Embedding](../Rust/Proofs/Embedding) | `Rust.Structural` and `Rust.Structural.Frame` for the embedding, its lowering and the [import theorem](../Rust/Proofs/Embedding/Import.lean) |
+| [Tools](../Rust/Tools) | `Rust.Tools.Import` for the `rust_open%`, `rust_mir%` and `rust_crate%` elaborators and `Rust.Tools.AnTT` for the printer |
 
 Use PascalCase for types and named predicates, lowerCamelCase for operations
 and fields, and snake_case for theorems. For instance,
@@ -42,8 +43,16 @@ a proposition and `Rust.Borrow.Flow.checks_iff` characterizes it.
 
 ## Translation and execution
 
-The [Python reader](../tools/rust_mir.py) supplies [Rust MIR](../Rust/Translation/MIR.lean)
-from rustc's printed output. Two operations use this input.
+[`Rust.Translation.Import`](../Rust/Translation/Import.lean) exposes both
+document formats and their shared [codec](../Rust/Translation/Import/Codec.lean).
+The [exporter](../tools/mir-export/src/main.rs) captures runtime MIR from
+the pinned rustc before generic substitution. The
+[open decoder](../Rust/Translation/Import/Open.lean) supplies the array
+of bodies for the structural embedding. The
+[linked importer](../Rust/Translation/Import/Linked.lean) builds the
+[Rust MIR crate](../Rust/Translation/MIR.lean) used by the
+[execution comparisons](../tools/check_rust_mir.py). See [structured capture](rust.md#structured-mir-import)
+for the trust boundary, commands and an example.
 
 * [Emit](#typed-body-emission) builds [Rattle typed bodies](../Rust/Translation/Emit/TypedBody.lean).
   [`Rust.translate`](../Rust/Translation/Link.lean) applies
@@ -59,7 +68,15 @@ from rustc's printed output. Two operations use this input.
   Execution needs none of this evidence.
 
 [Structural](../Rust/Translation/Structural.lean) constructs the open embedding
-with parameterized calls. [Readback](../Rust/Translation/Readback.lean) computes
+from an `Array Miri.MIR.Body` and interfaces for types and calls.
+[Frame](../Rust/Translation/Frame.lean) computes the lowering context,
+storage scopes and parameter stores around each dispatch.
+[`OpenDocument.borrowView`](../Rust/Translation/Projection/Import.lean)
+returns a `BorrowView` with session-local identities. Its `functions` field
+provides the projection input. Only linked captures resolve array indices for calls.
+[OpenCrate](../Rust/Proofs/Coverage/OpenCrate.lean) projects the bodies
+from `Rust.MIR.Crate` in order when combining embedding with borrow evidence.
+[Readback](../Rust/Translation/Readback.lean) computes
 `sourceGraph` from Rust MIR and `graph` from a Rattle typed body.
 [Embedding](../Rust/Correctness/Embedding.lean) states when these graphs agree.
 Use `import Rust.Translation` for the full set of operations, including
@@ -132,7 +149,10 @@ The four top-level files in [Correctness](../Rust/Correctness) have matching dir
 under [Proofs](../Rust/Proofs). For example,
 [`Rust.Correctness.FunctionCharacterization`](../Rust/Correctness/BorrowSafety.lean)
 names its witness in [`Rust.Proofs.BorrowSafety.Function`](../Rust/Proofs/BorrowSafety/Function.lean).
-Correctness statements import no Rust proofs.
+Principal claims name their proofs and state any extra assumptions. For example, `OpenCrateCoverage`
+defines a property of a crate. `SourceCheckedImpliesOpenCoverage` states
+when that property holds and names the proof. Correctness statements
+import no Rust proofs.
 
 The [borrow proofs](../Rust/Proofs/BorrowSafety) and [coverage proofs](../Rust/Proofs/Coverage)
 can be imported without Rattle's checker or its resource proofs. For example,
@@ -163,7 +183,7 @@ the actual switch arms. The invocation property `Rust.NoFault` lives with its
 
 `import Rust.Correctness` exposes the following nine definitions in the
 `Rust.Correctness` namespace. `import Rust.Proofs` loads the proofs listed below.
-**`LinkedProgramCoverage` is a goal parameterized by an acceptance predicate, reader
+**`LinkedProgramCoverage` is a goal parameterized by an acceptance predicate, importer
 and source evidence.** Its unrestricted instance for safe Rust remains open.
 
 | File | Claim | Scope and status |
@@ -172,7 +192,7 @@ and source evidence.** Its unrestricted instance for safe Rust remains open.
 | Embedding | `LoweringErasures` | [Proved](../Rust/Proofs/Embedding/Lowering.lean) for copy and move, read and take, and borrow and address. |
 | [BorrowSafety](../Rust/Correctness/BorrowSafety.lean) | `FunctionCharacterization` | [Proved](../Rust/Proofs/BorrowSafety/Function.lean) using one coherent graph, per-local Rattle loan guards and source permissions. |
 | BorrowSafety | `AnalysisCharacterization` | [Proved](../Rust/Proofs/BorrowSafety/Dataflow.lean) for every annotated graph, including cycles. |
-| [Coverage](../Rust/Correctness/Coverage.lean) | `LinkedProgramCoverage` | [Open for rustc](rust-coverage.md). Every accepted program must import, link and satisfy `BorrowSafe` at each original index. |
+| [Coverage](../Rust/Correctness/Coverage.lean) | `LinkedProgramCoverage` | [Proved conditionally](../Rust/Proofs/Coverage/Diagnostics.lean) if every accepted input imports to a crate satisfying `LinkedFrames` and `SourceChecked`. [Open for rustc](rust-coverage.md). |
 | Coverage | `CoverageCriterion` | [Proved](../Rust/Proofs/Coverage/LinkedCrate.lean). Coverage is equivalent to total import on accepted inputs, successful translation and a block certificate for each function. |
 | Coverage | `SourceCheckedImpliesOpenCoverage` | [Proved](../Rust/Proofs/Coverage/Diagnostics.lean) for every source-checked crate and every choice of external bindings. |
 | [Compatibility](../Rust/Correctness/Compatibility.lean) | `SafetyCompatibility` | [Proved](../Rust/Proofs/Compatibility/Function.lean) given borrow safety and resource contracts for the lowered function. |

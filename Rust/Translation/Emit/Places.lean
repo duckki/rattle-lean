@@ -317,8 +317,30 @@ def operand (op : Operand) : M (Rattle.Typed.Operand × TyId) := do
       return (.constant (← ty t) bits,t)
   | .Constant ⟨_,_,.Val .ZeroSized t⟩ =>
       if let .constParam i result ← srcTy t then
-        let v ← assignTemp (← ty result) (.const_value (← parameter i))
-        return (.move v,result)
+        -- Const arguments carry the source bits in one or two target words.
+        let word ← term (.scalar .usize)
+        let v ← assignTemp word (.const_value (← parameter i))
+        match ← srcTy result with
+        | .int .usize => return (.move v,result)
+        | .bool =>
+            let b ← assignTemp (← ty result) (.binary .eq (.move v) (.constant word 1))
+            return (.move b,result)
+        | .int k =>
+            let dst ← ty result
+            let convert (n : Nat) : M Nat := do
+              let out ← fresh dst
+              emit (.call out (.function ((← get).first + 3) (args [word,dst])) [.move n])
+              return out
+            let lo ← convert v
+            if k matches .i128 | .u128 then
+              let high ← assignTemp word (.const_value (← parameter (i + 1)))
+              let hi ← convert high
+              let shifted ←
+                assignTemp dst (.binary (.shl .wrapping) (.move hi) (.constant dst 64))
+              let both ← assignTemp dst (.binary .bit_or (.move shifted) (.move lo))
+              return (.move both,result)
+            return (.move lo,result)
+        | _ => throw "expected scalar const parameter"
       if let .layoutOf align elem result ← srcTy t then
         let .int .usize ← srcTy result | throw "layout constant must be usize"
         let id := (← get).first + (if align then 16 else 15)

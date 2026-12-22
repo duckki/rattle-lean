@@ -66,7 +66,7 @@ def fromSlice (k : Mutability) : Function :=
 def fromIterator : Function :=
   adapter "Iterator::into_iter" 1 #[.param 0] 0 0 .intoIter
 
--- MIR for the lazy adapters whose library bodies are absent from --emit=mir.
+-- MIR for lazy adapters whose library bodies are external to the crate.
 -- The pair owns its iterator and closure, in destruction order.
 namespace Lazy
 def slot (i : Nat) : Place := ⟨i,#[]⟩
@@ -106,7 +106,7 @@ def branch (i no yes : Nat) : TerminatorKind :=
 
 -- Parameters are the iterator I, the closure F, the output item B and
 -- the witness for I: Iterator. I::Item comes from that witness. The
--- reader checks the concrete closure body's receiver, argument and result.
+-- exporter resolves the concrete closure body and its item type.
 def next (kind : Kind) (trait closure : Nat) : Function :=
   let types : Array Ty :=
     #[

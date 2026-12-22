@@ -9,8 +9,7 @@ namespace Rust.Embedding
 open Miri.MIR Rattle Structural
 
 /-- Each arm contains one expansion per statement in source order,
-    including empty expansions. Proved for the emitted function by
-    `Rust.Structural.preserves_blocks` in `Rust.Proofs.Embedding.Structural`. -/
+    including empty expansions. -/
 def PreservesBlocks (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
   ∃ xs,
     readRows f = some (b.argumentCount,xs)
@@ -22,16 +21,14 @@ def PreservesBlocks (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
           let suffix := s.prepend t.code (s.finish t.last)
           xs[i]? = some (i,(statements e i bb).foldr s.prepend suffix)
 
-/-- Each source local has a stack slot of its translated type.
-    Proved by `Rust.Structural.local_homes` in `Rust.Proofs.Embedding.Structural`. -/
+/-- Each source local has a stack slot of its translated type. -/
 def LocalHomes (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
   ∀ i t,
     b.locals[i]? = some t
     → let s := frame e b
       f.variables[s.home i]? = some (Frame.decl (e.ty t) .on_stack)
 
-/-- Return, unwind and tail call sites report the expected outcomes.
-    Proved by `Rust.Structural.preserves_reports` in `Rust.Proofs.Embedding.Structural`. -/
+/-- Return, unwind and tail call sites report the expected outcomes. -/
 def PreservesReports (b : Body) (f : Typed.Function) : Prop :=
   ∀ (i : Nat) (bb : BasicBlock),
     b.basicBlocks[i]? = some bb
@@ -42,8 +39,7 @@ def PreservesReports (b : Body) (f : Typed.Function) : Prop :=
       | .TailCall .. => found = some .forwardCall
       | _ => True
 
-/-- Recover the callee and ordered argument registers or the switch keys.
-    Proved by `Rust.Structural.preserves_sites` in `Rust.Proofs.Embedding.Structural`. -/
+/-- Recover the callee and ordered argument registers or the switch keys. -/
 def PreservesSites (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
   ∀ (i : Nat) (bb : BasicBlock),
     b.basicBlocks[i]? = some bb
@@ -67,8 +63,7 @@ def PreservesSites (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
           | .SwitchInt _ ts => switchKeys body = ts.cases.toList.map fun (.Case k _) => k
           | _ => True
 
-/-- Every argument has its own declared register.
-    Proved by `Rust.Structural.call_slots` in `Rust.Proofs.Embedding.Structural`. -/
+/-- Every argument has its own declared register. -/
 def CallSlots (e : Interface) (b : Body) (f : Typed.Function) : Prop :=
   ∀ (i : Nat) (bb : BasicBlock),
     b.basicBlocks[i]? = some bb
@@ -88,12 +83,12 @@ end Rust.Embedding
 namespace Rust.Correctness
 open Miri.MIR Rattle Structural Embedding
 
-/-- Each runtime body has a typed item at its original index. Lowering succeeds
-    for every choice of the external interfaces.
+/-- Each lean-miri runtime body has a typed item at its original index.
+    Lowering succeeds for every choice of the external interfaces.
     Proved by `Rust.Structural.crate_embedding` in `Rust.Proofs.Embedding.Structural`. -/
 def CrateEmbedding : Prop :=
-  ∀ (c : MIR.Crate) (env : Nat → Interface),
-    (∀ f ∈ c, runtime f.body = true)
+  ∀ (c : Array Miri.MIR.Body) (env : Nat → Interface),
+    (∀ b ∈ c, runtime b = true)
     → ∃ (typed : TypedBody.Module) (lowered : List Language.Function),
         embedCrate c env = some typed
         ∧ typed.first = c.size
@@ -105,14 +100,14 @@ def CrateEmbedding : Prop :=
             → let e := {env i with first := c.size}
               ∃ item,
                 typed.items[i]? = some item
-                ∧ item.pc = some src.body.argumentCount
-                ∧ embed e src.body = some item.body
-                ∧ LocalHomes e src.body item.body
-                ∧ PreservesBlocks e src.body item.body
-                ∧ PreservesSites e src.body item.body
-                ∧ PreservesReports src.body item.body
-                ∧ CallSlots e src.body item.body
-                ∧ graph item.body = some (sourceGraph src.body)
+                ∧ item.pc = some src.argumentCount
+                ∧ embed e src = some item.body
+                ∧ LocalHomes e src item.body
+                ∧ PreservesBlocks e src item.body
+                ∧ PreservesSites e src item.body
+                ∧ PreservesReports src item.body
+                ∧ CallSlots e src item.body
+                ∧ graph item.body = some (sourceGraph src)
 
 /-- Lowering erases distinctions needed by the separate access projection.
     Proved by `Rust.Structural.lowering_erasures` in `Rust.Proofs.Embedding.Lowering`. -/

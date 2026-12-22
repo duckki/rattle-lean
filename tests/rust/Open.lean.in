@@ -1,0 +1,203 @@
+-- Local: End-to-end checks of open rustc capture and the separately linked translator.
+import Rust
+import Rust.Tools.Import
+import Rust.Proofs.Embedding.Import
+import Rust.Translation.Projection.Import
+
+open Rust.Translation.Import
+
+-- A session-local DefId can designate an unrelated slot in the linked array.
+private def calls := rust_open% "calls-open.json"
+private def projection := calls.borrowView.toOption.get (by decide +kernel)
+#guard calls.bodies[0]?.any fun f => f.name == "target" && f.definition == 3
+#guard projection.functions[3]?.any fun f => f.name == "decoy"
+example : True := by
+  fail_if_success have _ := Rust.translate projection
+  trivial
+#guard match Rust.translate (rust_crate% "calls.json") with
+  | .ok mir => (mir.interpret "caller" 2000 [.int .u32 (.pos 7)]).toOption ==
+      some (.returned (.int .u32 (.pos 7)), [])
+  | .error _ => false
+
+-- Selecting only the outer function leaves the closure body outside the document.
+def isolated := rust_open% "open/pair.json"
+#guard isolated.schema == "rust-mir-1" && isolated.bodies.map (·.name) == #["pair"]
+open Rust.Structural in
+example (env : Nat → Interface) :
+    ∃ (m : Rust.TypedBody.Module) (fs : List Rattle.Language.Function),
+      embedCrate isolated.mir env = some m ∧ m.lower = fs.map some ∧ fs.length = 1 := by
+  have valid : isolated.mir.all runtime = true := by decide +kernel
+  obtain ⟨m,fs,ok,_,_,size,lower,_⟩ :=
+    crate_embedding isolated.mir env (Array.all_eq_true_iff_forall_mem.mp valid)
+  exact ⟨m,fs,ok,lower,size.trans (by decide +kernel)⟩
+
+def generic := rust_crate% "generic.json"
+def linked := (Rust.translate generic).toOption.get (by decide +kernel)
+#guard (linked.interpret "run" 3000 [.int .u8 (.pos 41),.int .u8 (.pos 3)]).toOption ==
+  some (.returned (.int .u8 (.pos 42)),[])
+#guard (linked.interpret "call_pointer" 3000 [.int .u8 (.pos 41)]).toOption ==
+  some (.returned (.int .u8 (.pos 41)),[])
+#guard match linked.interpret "scalar" 3000 [] with
+  | .ok (.returned (.aggregate _ 0 vs),[]) =>
+    vs == Rattle.Language.to_values
+      [.int .u8 (.pos 255),.int .u32 (.pos 955),.int .u32 (.pos 4294967289)]
+  | _ => false
+
+#guard match linked.interpret "wide_call" 3000 [] with
+  | .ok (.returned (.aggregate _ 0 vs),[]) =>
+    vs == Rattle.Language.to_values
+      [.int .u128 (.pos (2 ^ 128 - 3)),.int .i128 (.negsuc (2 ^ 127 - 6))]
+  | _ => false
+
+-- FnOnce remains a witness parameter. Resolving a particular implementation
+-- is an independent obligation of a caller.
+def callable := rust_crate% "apply.json"
+#guard (Rust.translate callable).isOk
+#guard callable[0]?.any fun f =>
+  f.types.contains (.bound 2 1 1007 1 1) && f.types.contains (.fnDef (.method 0 1007 0))
+
+-- Model a captureless identity closure by unit. The sole layout in this
+-- one-function crate is the one-field tuple passed by the rust-call ABI.
+namespace IdentityCall
+open Rattle.Language
+def applyIdentity : Rattle.Language.Function :=
+  let b := Ty.int .u8
+  ⟨⟨0,[.type_term b,.named_term 2 [0]]⟩,[.unit,.generic 1],b,[b],
+    .assign 2 (.extract (.copy 1) 0 0) ⨾ .return (.copy 2) ⨾ .skip⟩
+
+def supplied : Rattle.MIR :=
+  let m := (Rust.translate callable).toOption.get (by decide +kernel)
+  let impl : Impl := ⟨1007,⟨0,[.type_term .unit,.type_term (.int .u8)]⟩,[0,1],[],[(999,[])]⟩
+  {m with
+    functions := ⟨999,"identity_call",applyIdentity⟩ :: m.functions
+    declarations := ⟨1000,"FnOnce_identity",.impl impl⟩ :: m.declarations}
+
+#guard supplied.checkIds.isOk
+#guard (supplied.interpret "apply" 500 [.unit,.int .u8 (.pos 77)]
+  [.scalar (.int .u8),.scalar .unit,.witness_of 1000 .no_args]).toOption ==
+    some (.returned (.int .u8 (.pos 77)),[])
+end IdentityCall
+
+def recursive := rust_crate% "recursive.json"
+#guard match Rust.translate recursive with
+  | .ok m => (m.interpret "count_pair" 2000 []).toOption ==
+      some (.returned (.int .u64 (.pos 2)),[])
+  | _ => false
+
+def assembly := rust_crate% "assembly.json"
+
+-- The test assembly leaves its inout register unchanged. No model is selected
+-- automatically. A binding with even a different template must be rejected.
+def assemblyCheck : Option Bool := do
+  if assembly.map (·.name) == #["model"] then return true
+  guard (assembly.map (·.name) == #["via_asm","model"])
+  guard (!(Rust.translate assembly).isOk)
+  let f ← assembly[0]?
+  let .InlineAsm site := (← f.body.basicBlocks[0]?).terminator.kind | none
+  guard (site.options.nomem && site.options.noStack && site.options.preservesFlags)
+  guard (site.operands.size == 1 && site.targets == #[1])
+  let callee := Miri.MIR.Operand.Constant ⟨⟨0⟩,none,.Val .ZeroSized f.types.size⟩
+  let f := {f with types := f.types.push (.fnDef (.direct 1 []))}
+  let model : Rust.Translation.AssemblyBinding := ⟨0,site,callee,0⟩
+  let wrong := {model with expected := {site with template := #[]}}
+  guard (!(Rust.Translation.linkAssembly f [wrong]).isOk)
+  let bound ← (Rust.Translation.linkAssembly f [model]).toOption
+  let m ← (Rust.translate (assembly.set! 0 bound)).toOption
+  return (m.interpret "via_asm" 500 [.int .u64 (.pos 73)]).toOption ==
+    some (.returned (.int .u64 (.pos 73)),[])
+#guard assemblyCheck == some true
+
+def checkCapture (d : OpenDocument) : IO Unit := do
+  let find (name : String) : IO OpenItem := do
+    let some f := d.bodies.find? (·.name == name) | throw (IO.userError s!"missing {name}")
+    return f
+  let _ ← find "pair::{closure#0}"
+  let _ ← find "format_values"
+  let _ ← find "project"
+  unless d.bodies.any (·.dropBody) && d.bodies.any (·.name.contains "{synthetic#") do
+    throw (IO.userError "missing coroutine drop or by-move body")
+  let first ← find "first"
+  let second ← find "second"
+  let some (Storage.allocation a) := first.storage[0]? | throw (IO.userError "missing allocation")
+  let some (Storage.allocation b) := second.storage[0]? | throw (IO.userError "missing allocation")
+  unless a == b do throw (IO.userError "lost shared allocation identity")
+  let f ← find "fixed"
+  let some (Storage.typeConstant _) := f.storage[0]? | throw (IO.userError "missing symbolic constant")
+  let reject (items : Array OpenItem) : IO Unit := do
+    let doc := {d with bodies := items}
+    if (parseOpen (Lean.toJson doc).compress).isOk then
+      throw (IO.userError "accepted malformed open document")
+  reject #[f,f]
+  reject #[{f with dropBody := true}]
+  reject #[{f with constants := #[]}]
+  reject #[{f with types := #[]}]
+  reject #[{f with storage := #[.allocation 77]}]
+  reject #[{f with body := {f.body with argumentCount := f.body.locals.size}}]
+
+-- Exercise the compiled construction and graph reader on every capture.
+-- The interface chooses one word type throughout. It is only a shape test.
+open Rust.Structural Rust.Embedding
+private def shapeInterface (_ : Nat) : Interface where
+  first := 0
+  table := ⟨[],[],[],[.scalar (.int .u32)],1⟩
+  word := 0
+  wordType := rfl
+  result := 0
+  ty := fun _ => 0
+  tempType := fun _ => 0
+  projectionType := fun _ _ => 0
+  repeatCount := fun _ => 0
+  staticId := id
+  checks := fun _ => false
+  boolean := 0
+  float := fun _ => false
+  primitive := fun _ _ => .direct 0 ⟨[],[]⟩
+  resolve := fun _ _ => none
+
+private def checkGraphs (d : OpenDocument) : Bool := Id.run do
+  let some m := embedCrate d.mir shapeInterface | return false
+  let fs := m.lower
+  unless fs.length == d.bodies.size && fs.all Option.isSome do return false
+  unless m.items.length == d.bodies.size do return false
+  for item in m.items, src in d.bodies do
+    unless graph item.body == some (sourceGraph src.body) do return false
+  return true
+
+-- Stress the type and component readers independently of trait solving.
+-- These samples make no claim about the item's bounds or borrow diagnostics.
+private def sampleArgs (f : OpenItem) : BorrowArgs where
+  argument p := f.types.findSome? fun t =>
+    match t.shape? with
+    | some (.param q) => if p == q then some (.int .u8) else none
+    | some (.constParam q _) => if p == q then some (.constArg 2) else none
+    | _ => none
+  associated _ _ := some (.int .u8)
+
+def main (paths : List String) : IO Unit := do
+  let mut total := 0
+  for path in paths do
+    let text ← IO.FS.readFile path
+    match parseOpen text with
+    | .error e => throw (IO.userError s!"{path}: {e.take 280}")
+    | .ok d =>
+      unless checkGraphs d do throw (IO.userError s!"lowering or graph mismatch for {path}")
+      let crate ← IO.ofExcept (d.borrowView sampleArgs)
+      for f in crate.functions do
+        unless (Rust.Translation.routeInput f).isSome do
+          throw (IO.userError s!"{path}: {f.name}: missing borrow components")
+      if path.endsWith "/patterns.json" then
+        -- In again, [x; 2] has a Repeat count of 0, the compiler's index for 2.
+        let some f := d.bodies.find? (·.name == "again") | throw (IO.userError "missing again")
+        unless f.borrowFunction.isOk do throw (IO.userError "failed to resolve repeat")
+        for lengths in [none, some #[], some #[some (.known 0)], some #[none]] do
+          if ({f with repeatLengths? := lengths}).borrowFunction.isOk then
+            throw (IO.userError "accepted missing or inconsistent repeat length")
+      if path.endsWith "/open.json" then checkCapture d
+      if path.endsWith "/downstream.json" then
+        unless d.bodies.size == 1 && d.bodies.any (fun f => f.types.any fun t =>
+            t.function.any fun g => g.path == "upstream::indirect" && g.definition ≥ 2 ^ 32) do
+          throw (IO.userError "lost external function identity")
+      if path.endsWith "/empty.json" != d.bodies.isEmpty then
+        throw (IO.userError s!"unexpected body count for {path}")
+      total := total + d.mir.size
+  IO.println s!"Checked lowering, graphs and sample borrow components for {total} bodies across {paths.length} open captures"

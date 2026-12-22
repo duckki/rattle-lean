@@ -3,6 +3,7 @@ module
 
 public import Miri.MIR.Syntax
 public import Rattle.Compiler.Body.Syntax
+public import Rattle.Logic.Semantics.Language.Syntax
 
 @[expose] public section
 namespace Rust.Embedding
@@ -120,5 +121,18 @@ def producer : Typed.Statement → Typed.Body → Option Report
 def readReport : Typed.Body → Option Report
   | .skip => none
   | .seq _ st rest => (readReport rest).or (producer st rest)
+
+/-- A view of the lowered entry, ending at the real switch arms. -/
+inductive Dispatch where
+  | stack (x : Language.Local) (ty : Language.Ty) (inner : Dispatch)
+  | store (p : Language.Place) (a : Language.Operand) (tail : Dispatch)
+  | start (pc : Language.Local) (arms : Language.Arms)
+
+def Dispatch.body : Dispatch → Language.Body
+  | .stack x ty inner => .seq (.with_storage x ty inner.body) .skip
+  | .store p a tail => .seq (.store p a) tail.body
+  | .start pc arms =>
+      .seq (.assign pc (.operand (.constant (.int .u32) 0)))
+        (.seq (.loop (.seq (.switch (.copy pc) arms) .skip)) .skip)
 
 end Rust.Embedding

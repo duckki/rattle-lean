@@ -65,6 +65,16 @@ theorem choice_targets (ts : List SwitchTarget) (d : Typed.Body)
           rw [readArms,jump_targets,ih]
           simp
 
+theorem select_targets (k : Key) (cs : Typed.Arms)
+    : readControl s.pc (s.selectCases k cs) = .switch :: readArms s.pc cs := by
+  unfold selectCases
+  split <;> simp [seq,readControl,readStep]
+
+theorem select_keys (k : Key) (cs : Typed.Arms)
+    : switchKeys (s.selectCases k cs) = (rows cs).map Prod.fst := by
+  unfold selectCases
+  split <;> rfl
+
 theorem panic_targets (u : UnwindAction)
     : readControl s.pc (s.finish (panic u)) = [onPanic u] := by
   cases u with
@@ -77,10 +87,10 @@ theorem term_targets (e : Interface) (l : Location) (t : TerminatorKind)
   cases t with
   | Goto j _ | FalseEdge j _ | FalseUnwind j _ => exact s.jump_targets j
   | SwitchInt a ts =>
-      simp [terminator,finish,seq,readControl,readStep,choice_targets,jump_targets,
+      simp [terminator,finish,select_targets,choice_targets,jump_targets,
         runtimeEdges]
   | InlineAsm a =>
-      simp [terminator,finish,seq,readControl,readStep,choice_targets,panic_targets,
+      simp [terminator,finish,select_targets,choice_targets,panic_targets,
         runtimeEdges, asmTargets,List.flatMap_map]
   | Assert a expected msg j u =>
       cases expected
@@ -271,6 +281,8 @@ theorem preserves_sites (e : Interface) (b : Body)
       rfl
   | SwitchInt a ts =>
       rw [Frame.keys_prepend]
+      change switchKeys (s.selectCases _ _) = _
+      rw [Frame.select_keys]
       exact s.choices_keys _ _
   | _ => trivial
 
@@ -448,8 +460,7 @@ theorem erases_source_information
   rw [embed,embed,ite_eq_left (h 0),ite_eq_left (h 1)]
   rfl
 
-private theorem lower_items (first : Nat) (env : Nat → Interface)
-    (xs : List (MIR.Function × Nat))
+private theorem lower_items (first : Nat) (env : Nat → Interface) (xs : List (Body × Nat))
     : ∃ ms : List Language.Function,
         ms.length = xs.length
         ∧ (TypedBody.Module.mk first (xs.map (item first env))).lower = ms.map some := by
@@ -458,7 +469,7 @@ private theorem lower_items (first : Nat) (env : Nat → Interface)
   | cons p ps ih =>
       obtain ⟨ms,len,ok⟩ := ih
       let e := { env p.2 with first }
-      obtain ⟨m,h⟩ := (frame e p.1.body).lowers p.1.body.basicBlocks.toList
+      obtain ⟨m,h⟩ := (frame e p.1).lowers p.1.basicBlocks.toList
       refine ⟨m :: ms,by simp [len],?_⟩
       change Typed.lower_function (TypedBody.languageItems first) (item first env p).body ::
         (TypedBody.Module.mk first (ps.map (item first env))).lower = some m :: ms.map some
@@ -471,7 +482,7 @@ theorem crate_embedding : CrateEmbedding := by
   refine ⟨
     moduleOf c env,
     ms,
-    by simp [embedCrate,Array.all_eq_true,fun i hi => valid c[i] (Array.getElem_mem hi)],
+    by simp [embedCrate,Array.all_eq_true_iff_forall_mem.mpr valid],
     rfl,
     by simp [moduleOf],
     by simpa using len,
@@ -485,13 +496,13 @@ theorem crate_embedding : CrateEmbedding := by
     by simp [moduleOf,List.getElem?_zipIdx,got],
     rfl,
     by simp [embed,good,item],
-    local_homes e src.body,
-    preserves_blocks e src.body,
-    preserves_sites e src.body,
-    preserves_reports e src.body,
-    call_slots e src.body,?_
+    local_homes e src,
+    preserves_blocks e src,
+    preserves_sites e src,
+    preserves_reports e src,
+    call_slots e src,?_
   ⟩
-  exact (frame e src.body).read_graph _ (terms_valid good)
+  exact (frame e src).read_graph _ (terms_valid good)
 
 -- The production emitter also uses this dispatch when all pieces are at
 -- one scope depth. The reference construction gives every block that

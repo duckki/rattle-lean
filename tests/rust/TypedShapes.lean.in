@@ -10,9 +10,9 @@ def optionTy := Concrete.instance_of (mir.functions.length + 2) (to_args [.scala
 def resultTy := Concrete.instance_of (mir.functions.length + 3) (to_args [.scalar .bool, .scalar .bool])
 
 #guard supplied.checkIds.isOk
-#guard runShape "discard_pair" tupleTy 0 [false,false] == some (.returned .unit, [])
-#guard runShape "discard_pair" tupleTy 0 [true,false] == some (.aborted .user_abort, [])
-#guard runShape "discard_pair" tupleTy 0 [false,true] == some (.aborted .user_abort, [])
+#guard runShape "pair::discard_pair" tupleTy 0 [false,false] == some (.returned .unit, [])
+#guard runShape "pair::discard_pair" tupleTy 0 [true,false] == some (.aborted .user_abort, [])
+#guard runShape "pair::discard_pair" tupleTy 0 [false,true] == some (.aborted .user_abort, [])
 #guard runShape "discard_array" arrayTy 0 [false,false,false] == some (.returned .unit, [])
 #guard runShape "discard_array" arrayTy 0 [false,false,true] == some (.aborted .user_abort, [])
 #guard runShape "discard_option" optionTy 0 [] == some (.returned .unit, [])
@@ -31,6 +31,6 @@ def orderTest := supplyDrop glue {reports with
     .assign 1 (.load (.deref (.copy 0) .bool))
     ⨾ .cond (.copy 1) (.return (.copy 1) ⨾ .skip) (.unreachable ⨾ .skip)
     ⨾ .skip}
-#guard runShape "discard_pair" tupleTy 0 [true,false] orderTest == some (.faulted, [])
-#guard runShape "discard_pair" tupleTy 0 [true,true] orderTest == some (.aborted .user_abort, [])
+#guard runShape "pair::discard_pair" tupleTy 0 [true,false] orderTest == some (.faulted, [])
+#guard runShape "pair::discard_pair" tupleTy 0 [true,true] orderTest == some (.aborted .user_abort, [])
 #guard runShape "discard_array" arrayTy 0 [true,true,false] orderTest == some (.aborted .user_abort, [])

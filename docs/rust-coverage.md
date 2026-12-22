@@ -8,6 +8,16 @@ and it can reject an unsupported type or access. An earlier example of
 that failure, a move of a recursive tree with mutable leaves, now has
 a positive proof.
 
+The [open import theorem](rust-embedding.md) covers runtime control
+flow even for bodies whose layouts or callees are unknown. This leaves
+two separate obligations for `LinkedProgramCoverage`. First, the
+executable translator must link every accepted program. For example,
+[`format_values`](../tests/rust/open.rs) uses safe standard library calls
+that open capture accepts but the linked exporter cannot yet resolve.
+Second, the projection needs the borrow evidence for every item.
+An open document does not supply those facts. Treating a successful
+open parse as a borrow check would omit both obligations.
+
 ## Moving recursive owners
 
 Rust 1.100.1 accepts [this tree](../tests/rust/exclusive_tree.rs)
@@ -115,7 +125,7 @@ one mutable reference, scalar referents, and optional scalar or unit
 fields. Field region names, erased last uses and layout metadata are
 trusted source inputs. Each declaration must have a compatible bound at every
 recursion depth, even when lifetime arguments change along a cycle.
-The reader and the correspondence of projected accesses to Rust operations
+The importer and the correspondence of projected accesses to Rust operations
 remain trusted.
 
 The proof covers whole transfers and borrowed views. Access through a

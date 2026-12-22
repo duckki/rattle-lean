@@ -1,0 +1,646 @@
+-- Local: Hand-written MIR fixtures for instructions that rustc optimizes away or gates.
+import Rust
+
+namespace RustMir
+
+-- These fixture blocks have no source locations. The function indices used
+-- in calls and assembly bindings follow the order of the source array below.
+private def block (xs : List Miri.MIR.StatementKind) (t : Miri.MIR.TerminatorKind)
+    (cleanup := false) : Miri.MIR.BasicBlock :=
+  let info : Miri.MIR.SourceInfo := ⟨⟨0⟩,0⟩
+  ⟨(xs.map (⟨info,·⟩)).toArray,⟨info,t⟩,cleanup⟩
+
+def useSlot : Rust.MIR.Function :=
+  ⟨"use_slot", 0, #[.bool],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0], #[
+     block [
+       .StorageLive 2,
+       .PlaceMention ⟨2, #[]⟩,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)]
+       (.Goto 1 #[]),
+     block [
+       .FakeRead (.ForLet none) ⟨2, #[]⟩,
+       .Assign ⟨0, #[]⟩ (.Use (.Move ⟨2, #[]⟩) .Yes),
+       .StorageDead 2]
+       .Return]⟩, #[]⟩
+
+def relay : Rust.MIR.Function :=
+  ⟨"relay", 0, #[.bool, .fnDef (.direct 0 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0], #[
+     block [] (.TailCall (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩) #[⟨⟨0⟩, (.Move ⟨1, #[]⟩)⟩] ⟨0⟩)]⟩, #[]⟩
+
+def readFlag : Rust.MIR.Function :=
+  ⟨"read_flag", 0, #[.bool, .ref .Not 0, .threadLocal 0 false 0 (.scalar 0)],
+   ⟨.Runtime .Optimized, 0, none, #[0, 1], #[
+     block [
+       .Assign ⟨1, #[]⟩ (.ThreadLocalRef 0),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def readCell : Rust.MIR.Function :=
+  ⟨"read_cell", 0, #[.int .u32, .raw .Mut 0, .threadLocal 1 true 0 (.scalar 37)],
+   ⟨.Runtime .Optimized, 0, none, #[0, 1], #[
+     block [
+       .Assign ⟨1, #[]⟩ (.ThreadLocalRef 1),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def roundtrip : Rust.MIR.Function :=
+  ⟨"roundtrip", 0, #[.int .u32, .raw .Mut 0, .threadLocal 1 true 0 (.scalar 37), .fnDef (.direct 3 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.ThreadLocalRef 1),
+       .Assign ⟨2, #[.Deref]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 3⟩) #[] ⟨0, #[]⟩ (some 1) .Continue .Normal ⟨0⟩),
+     block [] .Return]⟩, #[]⟩
+
+def asShared : Rust.MIR.Function :=
+  ⟨"as_shared", 0, #[.int .u8, .ref .Not 0, .aggregate (.adt "Shared" [1]) [1], .ref .Mut 0,
+    .aggregate (.adt "Exclusive" [1]) [3]],
+   ⟨.Runtime .Optimized, 1, none, #[2, 4], #[
+     block [.Assign ⟨0, #[]⟩ (.Reborrow 2 .Not ⟨1, #[]⟩)] .Return]⟩, #[]⟩
+
+def asExclusive : Rust.MIR.Function :=
+  ⟨"as_exclusive", 0, #[.int .u8, .ref .Mut 0, .aggregate (.adt "Exclusive" [1]) [1]],
+   ⟨.Runtime .Optimized, 1, none, #[2, 2, 2], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Reborrow 2 .Mut ⟨1, #[]⟩),
+       .Assign ⟨0, #[]⟩ (.Reborrow 2 .Mut ⟨2, #[]⟩)]
+       .Return]⟩, #[]⟩
+
+def readWrapped : Rust.MIR.Function :=
+  ⟨"read_wrapped", 0, #[.int .u8, .ref .Mut 0, .aggregate (.adt "Exclusive" [1]) [1], .ref .Not 0,
+    .aggregate (.adt "Shared" [1]) [3], .fnDef (.direct 6 []), .fnDef (.direct 5 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 2, 1, 2, 2, 4, 2, 3], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.Ref .Erased (.Mut .Default) ⟨2, #[]⟩),
+       .Assign ⟨3, #[]⟩ (.Aggregate (.Adt 57 0 #[] none none) #[(.Copy ⟨4, #[]⟩)]),
+       .Assign ⟨6, #[]⟩ (.Reborrow 2 .Mut ⟨3, #[]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 5⟩) #[⟨⟨0⟩, (.Move ⟨6, #[]⟩)⟩] ⟨5, #[]⟩ (some 1)
+         .Continue .Normal ⟨0⟩),
+     block [
+       .Assign ⟨8, #[]⟩ (.Reborrow 2 .Mut ⟨5, #[]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 6⟩) #[⟨⟨0⟩, (.Move ⟨8, #[]⟩)⟩] ⟨7, #[]⟩ (some 2)
+         .Continue .Normal ⟨0⟩),
+     block [
+       .Assign ⟨9, #[]⟩ (.Use (.Copy ⟨7, #[.Field 0 3]⟩) .No),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨9, #[.Deref]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def buildPayload : Rust.MIR.Function :=
+  ⟨"build_payload", 0, #[.int .u8, .bool, .aggregate (.adt "Choice" [0, 2]) [0, 1]],
+   ⟨.Runtime .Optimized, 2, none, #[0, 0, 1, 2], #[
+     block [
+       .Assign ⟨3, #[.Downcast (some "Pair") 1, .Field 1 1]⟩ (.Use (.Copy ⟨2, #[]⟩) .Yes),
+       .Assign ⟨3, #[.Downcast (some "Pair") 1, .Field 0 0]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .SetDiscriminant ⟨3, #[]⟩ 1,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨3, #[.Downcast (some "Pair") 1, .Field 0 0]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def compareSigned : Rust.MIR.Function :=
+  ⟨"compare_signed", 0, #[.int .i8, .aggregate .ordering []],
+   ⟨.Runtime .Optimized, 2, none, #[0, 0, 0, 1], #[
+     block [
+       .Assign ⟨3, #[]⟩ (.BinaryOp .Cmp (.Copy ⟨1, #[]⟩) (.Copy ⟨2, #[]⟩)),
+       .Assign ⟨0, #[]⟩ (.Discriminant ⟨3, #[]⟩)]
+       .Return]⟩, #[]⟩
+
+def offsetBack : Rust.MIR.Function :=
+  ⟨"offset_back", 0, #[.int .u16, .array 0 3, .raw .Not 0, .slice 0, .raw .Not 3, .int .usize, .int .isize],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 2, 2, 4, 5], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Aggregate (.Array 0) #[(.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 0 2)) 0⟩),
+         (.Copy ⟨1, #[]⟩), (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 31 2)) 0⟩)]),
+       .Assign ⟨3, #[]⟩ (.RawPtr .Const ⟨2, #[.ConstantIndex 2 3 false]⟩),
+       .Assign ⟨4, #[]⟩ (.BinaryOp .Offset (.Copy ⟨3, #[]⟩) (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 18446744073709551615 8)) 6⟩)),
+       .Assign ⟨5, #[]⟩ (.Aggregate (.RawPtr 3 .Not) #[(.Copy ⟨4, #[]⟩), (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 2 8)) 5⟩)]),
+       .Assign ⟨6, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 0 8)) 5⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨5, #[.Deref, .Index 6]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def paired : Rust.MIR.Function :=
+  ⟨"paired", 0, #[.int .u8, .ref .Mut 0, .aggregate (.adt "PairMut" [2]) [1, 1], .ref .Not 0,
+    .aggregate (.adt "PairRef" [2]) [3, 3]],
+   ⟨.Runtime .Optimized, 2, none, #[0, 0, 0, 1, 1, 2, 2, 4, 3, 3], #[
+     block [
+       .Assign ⟨3, #[]⟩ (.Ref .Erased (.Mut .Default) ⟨1, #[]⟩),
+       .Assign ⟨4, #[]⟩ (.Ref .Erased (.Mut .Default) ⟨2, #[]⟩),
+       .Assign ⟨5, #[]⟩ (.Aggregate (.Adt 58 0 #[] none none) #[(.Copy ⟨3, #[]⟩), (.Copy ⟨4, #[]⟩)]),
+       .Assign ⟨6, #[]⟩ (.Reborrow 2 .Mut ⟨5, #[]⟩),
+       .Assign ⟨7, #[]⟩ (.Reborrow 4 .Not ⟨6, #[]⟩),
+       .Assign ⟨8, #[]⟩ (.Use (.Copy ⟨7, #[.Field 0 3]⟩) .Yes),
+       .Assign ⟨9, #[]⟩ (.Use (.Copy ⟨7, #[.Field 1 3]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.BinaryOp .Sub (.Copy ⟨8, #[.Deref]⟩) (.Copy ⟨9, #[.Deref]⟩))]
+       .Return]⟩, #[]⟩
+
+def checkSettings : Rust.MIR.Function :=
+  ⟨"check_settings", 0, #[.bool, .checks true false true],
+   ⟨.Runtime .Optimized, 0, none, #[0, 0, 0], #[
+     block [
+       .Assign ⟨1, #[]⟩ (.UnaryOp .Not (.RuntimeChecks .ContractChecks)),
+       .Assign ⟨2, #[]⟩ (.BinaryOp .BitAnd (.Copy ⟨1, #[]⟩) (.RuntimeChecks .UbChecks)),
+       .Assign ⟨0, #[]⟩ (.BinaryOp .BitAnd (.Copy ⟨2, #[]⟩) (.RuntimeChecks .OverflowChecks))]
+       .Return]⟩, #[]⟩
+
+def tagFirst : Rust.MIR.Function :=
+  ⟨"tag_first", 0, #[.int .u8, .bool, .aggregate (.tagged "Tagged" [0, 2] .i16 [0, -513]) [0, 1], .int .i16],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 2, 3], #[
+     block [
+       .SetDiscriminant ⟨2, #[]⟩ 1,
+       .Assign ⟨3, #[]⟩ (.Discriminant ⟨2, #[]⟩)]
+       (.SwitchInt (.Copy ⟨3, #[]⟩) ⟨#[.Case 65023 1], 2⟩),
+     block [
+       .Assign ⟨2, #[.Downcast (some "Pair") 1, .Field 0 0]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨2, #[.Downcast (some "Pair") 1, .Field 1 1]⟩ (.Use (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 1 1)) 1⟩) .Yes),
+       .SetDiscriminant ⟨2, #[]⟩ 1,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[.Downcast (some "Pair") 1, .Field 0 0]⟩) .Yes)]
+       .Return,
+     block [] .Unreachable]⟩, #[]⟩
+
+def takeLast : Rust.MIR.Function :=
+  ⟨"take_last", 0, #[.int .u8, .aggregate (.tuple 2) [0, 0]],
+   ⟨.Runtime .Optimized, 2, (some 2), #[0, 0, 1], #[
+     block [
+       .Assign ⟨0, #[]⟩ (.BinaryOp .BitXor (.Copy ⟨1, #[]⟩) (.Copy ⟨2, #[.Field 1 0]⟩))]
+       .Return]⟩, #[]⟩
+
+def passPair : Rust.MIR.Function :=
+  ⟨"pass_pair", 0, #[.int .u8, .aggregate (.tuple 2) [0, 0], .fnDef (.direct 14 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Aggregate .Tuple #[(.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 7 1)) 0⟩),
+         (.Copy ⟨1, #[]⟩)])]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 2⟩) #[⟨⟨0⟩, (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 1 1)) 0⟩)⟩, ⟨⟨0⟩, (.Move ⟨2, #[]⟩)⟩] ⟨0, #[]⟩ (some 1) .Continue .Normal ⟨0⟩),
+     block [] .Return]⟩, #[]⟩
+
+def crossing : Rust.MIR.Function :=
+  ⟨"crossing", 0, #[.bool, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 0, 1], #[
+     block [
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .StorageLive 3,
+       .Assign ⟨3, #[]⟩ (.Use (.Copy ⟨4, #[.Deref]⟩) .Yes)]
+       (.Goto 1 #[]),
+     block [
+       .StorageDead 2,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨3, #[]⟩) .Yes),
+       .StorageDead 3]
+       .Return]⟩, #[]⟩
+
+def restart : Rust.MIR.Function :=
+  ⟨"restart", 0, #[.bool, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 1], #[
+     block [
+       .StorageDead 2,
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨3, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨3, #[.Deref]⟩) .Yes),
+       .StorageDead 2,
+       .StorageDead 2]
+       .Return]⟩, #[]⟩
+
+def defaultTag : Rust.MIR.Function :=
+  ⟨"default_tag", 0, #[.int .u32, .aggregate (.adt "Wide" [0, 1]) [0], .int .isize],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 2], #[
+     block [
+       .SetDiscriminant ⟨2, #[]⟩ 1,
+       .Assign ⟨3, #[]⟩ (.Discriminant ⟨2, #[]⟩)]
+       (.SwitchInt (.Copy ⟨3, #[]⟩) ⟨#[.Case 1 1], 2⟩),
+     block [
+       .Assign ⟨2, #[.Downcast (some "Full") 1, .Field 0 0]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[.Downcast (some "Full") 1, .Field 0 0]⟩) .Yes)]
+       .Return,
+     block [] .Unreachable]⟩, #[]⟩
+
+def nicheTag : Rust.MIR.Function :=
+  ⟨"niche_tag", 0, #[.int .u8, .bool, .aggregate (.adt "Choice" [0, 2]) [0, 1], .int .isize],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 2, 3], #[
+     block [
+       .Assign ⟨2, #[.Downcast (some "Pair") 1, .Field 0 0]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .SetDiscriminant ⟨2, #[]⟩ 0,
+       .Assign ⟨3, #[]⟩ (.Discriminant ⟨2, #[]⟩)]
+       (.SwitchInt (.Copy ⟨3, #[]⟩) ⟨#[.Case 0 1], 2⟩),
+     block [
+       .SetDiscriminant ⟨2, #[]⟩ 1,
+       .Assign ⟨2, #[.Downcast (some "Pair") 1, .Field 1 1]⟩ (.Use (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 1 1)) 1⟩) .Yes),
+       .Assign ⟨3, #[]⟩ (.Discriminant ⟨2, #[]⟩)]
+       (.SwitchInt (.Copy ⟨3, #[]⟩) ⟨#[.Case 1 3], 2⟩),
+     block [] .Unreachable,
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[.Downcast (some "Pair") 1, .Field 0 0]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def revisit : Rust.MIR.Function :=
+  ⟨"revisit", 0, #[.bool, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 1, 0], #[
+     block [.Assign ⟨4, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)] (.Goto 1 #[]),
+     block [] (.SwitchInt (.Copy ⟨4, #[]⟩) ⟨#[.Case 0 3], 2⟩),
+     block [
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨3, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .Assign ⟨4, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 0 1)) 0⟩) .Yes)]
+       (.Goto 1 #[]),
+     block [
+       .StorageDead 2,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def joinedOrder : Rust.MIR.Function :=
+  ⟨"joined_order", 0, #[.bool, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 0, 1, 1], #[
+     block [] (.SwitchInt (.Copy ⟨1, #[]⟩) ⟨#[.Case 0 1], 2⟩),
+     block [
+       .StorageLive 2,
+       .StorageLive 3]
+       (.Goto 3 #[]),
+     block [
+       .StorageLive 3,
+       .StorageLive 2]
+       (.Goto 3 #[]),
+     block [
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨3, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 1 1)) 0⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .Assign ⟨5, #[]⟩ (.RawPtr .Const ⟨3, #[]⟩),
+       .Assign ⟨0, #[]⟩ (.BinaryOp .BitAnd (.Copy ⟨4, #[.Deref]⟩) (.Copy ⟨5, #[.Deref]⟩))]
+       .Return]⟩, #[]⟩
+
+def tlsList : Rust.MIR.Function :=
+  ⟨"tls_list", 0, #[.int .u8, .array 0 2, .raw .Mut 1, .threadLocal 2 true 1 (.array [9, 17])],
+   ⟨.Runtime .Optimized, 0, none, #[0, 2], #[
+     block [
+       .Assign ⟨1, #[]⟩ (.ThreadLocalRef 2),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref, .ConstantIndex 1 2 false]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def tlsWrite : Rust.MIR.Function :=
+  ⟨"tls_write", 0, #[.int .u8, .array 0 2, .raw .Mut 1, .threadLocal 2 true 1 (.array [9, 17]),
+    .fnDef (.direct 22 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 2], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.ThreadLocalRef 2),
+       .Assign ⟨2, #[.Deref, .ConstantIndex 1 2 false]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 4⟩) #[] ⟨0, #[]⟩ (some 1) .Continue .Normal ⟨0⟩),
+     block [] .Return]⟩, #[]⟩
+
+def tlsRepeat : Rust.MIR.Function :=
+  ⟨"tls_repeat", 0, #[.int .u16, .array 0 3, .ref .Not 1, .threadLocal 3 false 1 (.repeat 513)],
+   ⟨.Runtime .Optimized, 0, none, #[0, 2], #[
+     block [
+       .Assign ⟨1, #[]⟩ (.ThreadLocalRef 3),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref, .ConstantIndex 2 3 false]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def slicePath : Rust.MIR.Function :=
+  ⟨"slice_path", 0, #[.int .u16, .array 0 4, .raw .Not 0, .slice 0, .raw .Not 3, .int .usize],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 2, 4, 4, 5], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Aggregate (.Array 0) #[(.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 0 2)) 0⟩),
+         (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 1 2)) 0⟩), (.Copy ⟨1, #[]⟩), (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 3 2)) 0⟩)]),
+       .Assign ⟨3, #[]⟩ (.RawPtr .Const ⟨2, #[.ConstantIndex 0 4 false]⟩),
+       .Assign ⟨4, #[]⟩ (.Aggregate (.RawPtr 3 .Not) #[(.Copy ⟨3, #[]⟩), (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 4 8)) 5⟩)]),
+       .PlaceMention ⟨4, #[.Deref, .Subslice 4 0 true]⟩,
+       .Assign ⟨5, #[]⟩ (.RawPtr .Const ⟨4, #[.Deref, .Subslice 1 1 true]⟩),
+       .Assign ⟨6, #[]⟩ (.UnaryOp .PtrMetadata (.Copy ⟨5, #[]⟩))]
+       (.SwitchInt (.Copy ⟨6, #[]⟩) ⟨#[.Case 2 1], 2⟩),
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨5, #[.Deref, .Subslice 1 0 true, .ConstantIndex 0 1 false]⟩) .Yes)]
+       .Return,
+     block [] .Unreachable]⟩, #[]⟩
+
+def shortRange : Rust.MIR.Function :=
+  ⟨"short_range", 0, #[.int .u8, .raw .Not 0, .slice 0, .raw .Not 2, .int .usize],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 3, 3], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.RawPtr .Const ⟨1, #[]⟩),
+       .Assign ⟨3, #[]⟩ (.Aggregate (.RawPtr 2 .Not) #[(.Copy ⟨2, #[]⟩), (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 1 8)) 4⟩)]),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨3, #[.Deref, .Subslice 1 1 true]⟩),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def bind : Rust.MIR.Function :=
+  ⟨"bind", 0, #[.int .u8, .ref .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 1, 1, 1], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.WrapUnsafeBinder (.Copy ⟨1, #[]⟩) 1),
+       .Assign ⟨3, #[]⟩ (.Use (.Copy ⟨2, #[.UnwrapUnsafeBinder 1]⟩) .No),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨3, #[.Deref]⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def binderRead : Rust.MIR.Function :=
+  ⟨"binder_read", 0, #[.int .u8, .ref .Not 0, .fnDef (.direct 27 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Ref .Erased .Shared ⟨1, #[]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 2⟩) #[⟨⟨0⟩, (.Move ⟨2, #[]⟩)⟩] ⟨0, #[]⟩ (some 1)
+         .Continue .Normal ⟨0⟩),
+     block [] .Return]⟩, #[]⟩
+
+def tagBeforeFields : Rust.MIR.Function :=
+  ⟨"tag_before_fields", 1, #[.int .u8, .param 0, .aggregate (.adt "Envelope" [0, 2]) [0, 1], .int .isize],
+   ⟨.Runtime .Optimized, 1, none, #[2, 1, 3], #[
+     block [
+       .Assign ⟨0, #[.Downcast (some "Item") 1, .Field 0 0]⟩ (.Use (.Constant ⟨⟨0⟩, none,
+         .Val (.Scalar (.Int 11 1)) 0⟩) .Yes),
+       .SetDiscriminant ⟨0, #[]⟩ 1,
+       .Assign ⟨2, #[]⟩ (.Discriminant ⟨0, #[]⟩)]
+       (.SwitchInt (.Copy ⟨2, #[]⟩) ⟨#[.Case 1 1], 2⟩),
+     block [
+       .Assign ⟨0, #[.Downcast (some "Item") 1, .Field 1 1]⟩ (.Use (.Move ⟨1, #[]⟩) .Yes)]
+       .Return,
+     block [] .Unreachable]⟩, #[]⟩
+
+def genericTag : Rust.MIR.Function :=
+  ⟨"generic_tag", 0, #[.int .u8, .ref .Not 0, .aggregate (.adt "Envelope" [0, 2]) [0, 1], .int .isize,
+    .fnDef (.direct 29 [1])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 2, 3, 1], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Ref .Erased .Shared ⟨1, #[]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 4⟩) #[⟨⟨0⟩, (.Move ⟨2, #[]⟩)⟩] ⟨3, #[]⟩ (some 1)
+         .Continue .Normal ⟨0⟩),
+     block [
+       .Assign ⟨4, #[]⟩ (.Discriminant ⟨3, #[]⟩)]
+       (.SwitchInt (.Copy ⟨4, #[]⟩) ⟨#[.Case 1 2], 3⟩),
+     block [
+       .Assign ⟨5, #[]⟩ (.Use (.Copy ⟨3, #[.Downcast (some "Item") 1, .Field 1 1]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.BinaryOp .BitXor (.Copy ⟨5, #[.Deref]⟩) (.Copy ⟨3, #[.Downcast (some "Item") 1,
+         .Field 0 0]⟩))]
+       .Return,
+     block [] .Unreachable]⟩, #[]⟩
+
+def overlap : Rust.MIR.Function :=
+  ⟨"overlap", 0, #[.int .u8, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0, 0, 1, 1], #[
+     block [
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .StorageLive 3,
+       .Assign ⟨5, #[]⟩ (.RawPtr .Const ⟨3, #[]⟩),
+       .Assign ⟨3, #[]⟩ (.Use (.Copy ⟨4, #[.Deref]⟩) .Yes)]
+       (.SwitchInt (.Copy ⟨1, #[]⟩) ⟨#[.Case 0 1, .Case 1 2, .Case 2 3], 4⟩),
+     block [
+       .StorageDead 2,
+       .StorageDead 2,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨5, #[.Deref]⟩) .Yes),
+       .StorageDead 3]
+       .Return,
+     block [
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 12 1)) 0⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨4, #[.Deref]⟩) .Yes)]
+       .Return,
+     block [
+       .StorageLive 2,
+       .Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[]⟩) .Yes)]
+       .Return,
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨4, #[.Deref]⟩) .Yes)] .Return]⟩, #[]⟩
+
+def readRaw : Rust.MIR.Function :=
+  ⟨"read_raw", 0, #[.int .u8, .raw .Not 0],
+   ⟨.Runtime .Optimized, 1, none, #[0, 1], #[
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref]⟩) .Yes)] .Return]⟩, #[]⟩
+
+def tailOverlap : Rust.MIR.Function :=
+  ⟨"tail_overlap", 0, #[.int .u8, .bool, .raw .Not 0, .fnDef (.direct 32 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 1, 0, 0, 2, 2], #[
+     block [
+       .StorageLive 2,
+       .Assign ⟨2, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 41 1)) 0⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .StorageLive 3,
+       .Assign ⟨5, #[]⟩ (.RawPtr .Const ⟨3, #[]⟩)]
+       (.SwitchInt (.Copy ⟨1, #[]⟩) ⟨#[.Case 0 1], 2⟩),
+     block [
+       .StorageDead 2,
+       .Assign ⟨0, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 17 1)) 0⟩) .Yes)]
+       .Return,
+     block [] (.TailCall (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 3⟩) #[⟨⟨0⟩, (.Copy ⟨4, #[]⟩)⟩] ⟨0⟩)]⟩, #[]⟩
+
+def unwindOverlap : Rust.MIR.Function :=
+  ⟨"unwind_overlap", 0, #[.unit, .int .u8, .raw .Not 1, .ref .Mut 2, .bool, .aggregate .never [],
+    .fnDef (.panic "\"unwind\"")],
+   ⟨.Runtime .Optimized, 2, none, #[0, 3, 4, 1, 1, 2, 5], #[
+     block [
+       .StorageLive 3,
+       .Assign ⟨3, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 91 1)) 1⟩) .Yes),
+       .Assign ⟨1, #[.Deref]⟩ (.RawPtr .Const ⟨3, #[]⟩),
+       .StorageLive 4,
+       .Assign ⟨5, #[]⟩ (.RawPtr .Const ⟨4, #[]⟩)]
+       (.SwitchInt (.Copy ⟨2, #[]⟩) ⟨#[.Case 0 1], 2⟩),
+     block [.StorageDead 3] .Return,
+     block [] (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 6⟩) #[] ⟨6, #[]⟩ none (.Cleanup 3) .Normal ⟨0⟩),
+     block [.Assign ⟨4, #[]⟩ (.Use (.Copy ⟨3, #[]⟩) .Yes)] .UnwindResume true]⟩, #[]⟩
+
+def afterUnwind : Rust.MIR.Function :=
+  ⟨"after_unwind", 0, #[.int .u8, .bool, .raw .Not 0, .ref .Mut 2, .unit, .fnDef (.direct 34 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 1, 2, 3, 4], #[
+     block [
+       .Assign ⟨3, #[]⟩ (.Ref .Erased (.Mut .Default) ⟨2, #[]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 5⟩) #[⟨⟨0⟩, (.Move ⟨3, #[]⟩)⟩, ⟨⟨0⟩, (.Copy ⟨1, #[]⟩)⟩]
+         ⟨4, #[]⟩ (some 1) (.Cleanup 2) .Normal ⟨0⟩),
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 3 1)) 0⟩) .Yes)]
+       .Return,
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[.Deref]⟩) .Yes)] .UnwindResume true]⟩, #[]⟩
+
+def asmAddOneSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "add ", .Placeholder 0 none ⟨0⟩, .String ", ", .Placeholder 1 none ⟨0⟩, .String ", #1"],
+    #[.Out (.RegClass .AArch64 "reg") false (some ⟨2, #[]⟩), .In (.RegClass .AArch64 "reg") (.Copy ⟨1,
+    #[]⟩)], ⟨true, true, false, false, false, true, false, false, false⟩, #[], #[1], .Unreachable⟩
+def asmAddOneUnlinked : Rust.MIR.Function :=
+  ⟨"asm_add_one", 0, #[.int .u64, .fnDef (.direct 41 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 0], #[
+     block [] (.InlineAsm asmAddOneSite),
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨2, #[]⟩) .Yes)] .Return]⟩, #[]⟩
+def asmAddOne : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    asmAddOneUnlinked [⟨0, asmAddOneSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩),
+      0⟩]).toOption.get (by decide +kernel)
+
+def asmPairSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "mov ", .Placeholder 1 none ⟨0⟩, .String ", ", .Placeholder 0 none ⟨0⟩],
+    #[.InOut (.RegClass .AArch64 "reg") true (.Copy ⟨1, #[]⟩) (some ⟨1, #[]⟩),
+    .Out (.RegClass .AArch64 "reg") false (some ⟨2, #[]⟩)], ⟨false, false, false, false, false, false,
+    false, false, false⟩, #[], #[1], .Unreachable⟩
+def asmPairUnlinked : Rust.MIR.Function :=
+  ⟨"asm_pair", 0, #[.int .u64, .aggregate (.tuple 2) [0, 0], .fnDef (.direct 42 [])],
+   ⟨.Runtime .Optimized, 1, none, #[1, 0, 0, 0, 0], #[
+     block [] (.InlineAsm asmPairSite),
+     block [
+       .Assign ⟨3, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨4, #[]⟩ (.Use (.Copy ⟨2, #[]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.Aggregate .Tuple #[(.Move ⟨3, #[]⟩), (.Move ⟨4, #[]⟩)])]
+       .Return]⟩, #[]⟩
+def asmPair : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    asmPairUnlinked [⟨0, asmPairSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 2⟩),
+      1⟩]).toOption.get (by decide +kernel)
+
+def asmLabelSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "b ", .Placeholder 0 none ⟨0⟩], #[.Label 1], ⟨false, false, false, false, false, false,
+    false, false, false⟩, #[], #[1, 2], .Unreachable⟩
+def asmLabelUnlinked : Rust.MIR.Function :=
+  ⟨"asm_label", 0, #[.int .u8, .fnDef (.direct 43 []), .int .usize],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] (.InlineAsm asmLabelSite),
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 4 1)) 0⟩) .Yes)]
+       (.Goto 3 #[]),
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 5 1)) 0⟩) .Yes)]
+       (.Goto 3 #[]),
+     block [] .Return]⟩, #[]⟩
+def asmLabel : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    asmLabelUnlinked [⟨0, asmLabelSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩),
+      2⟩]).toOption.get (by decide +kernel)
+
+def asmIdSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "nop"], #[.Out (.Reg .AArch64 "x0") false none], ⟨false, false, false, false, false,
+    false, false, false, false⟩, #[], #[1], .Unreachable⟩
+def asmIdUnlinked : Rust.MIR.Function :=
+  ⟨"asm_id", 0, #[.unit, .fnDef (.direct 44 [])],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] (.InlineAsm asmIdSite),
+     block [] .Return]⟩, #[]⟩
+def asmId : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    asmIdUnlinked [⟨0, asmIdSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩),
+      0⟩]).toOption.get (by decide +kernel)
+
+def asmNeverSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "brk #1"], #[], ⟨false, false, false, false, true, false, false, false, false⟩, #[], #[],
+    .Unreachable⟩
+def asmNeverUnlinked : Rust.MIR.Function :=
+  ⟨"asm_never", 0, #[.aggregate .never [], .fnDef (.direct 45 [])],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] (.InlineAsm asmNeverSite)]⟩, #[]⟩
+def asmNever : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    asmNeverUnlinked [⟨0, asmNeverSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 1⟩),
+      0⟩]).toOption.get (by decide +kernel)
+
+def modelAdd : Rust.MIR.Function :=
+  ⟨"model_add", 0, #[.int .u64],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0], #[
+     block [
+       .Assign ⟨0, #[]⟩ (.BinaryOp .Add (.Copy ⟨1, #[]⟩) (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 1 8)) 0⟩))]
+       .Return]⟩, #[]⟩
+
+def modelPair : Rust.MIR.Function :=
+  ⟨"model_pair", 0, #[.int .u64, .aggregate (.tuple 2) [0, 0]],
+   ⟨.Runtime .Optimized, 1, none, #[1, 0], #[
+     block [.Assign ⟨0, #[]⟩ (.Aggregate .Tuple #[(.Copy ⟨1, #[]⟩), (.Copy ⟨1, #[]⟩)])] .Return]⟩, #[]⟩
+
+def modelBranch : Rust.MIR.Function :=
+  ⟨"model_branch", 0, #[.int .usize],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [
+       .Assign ⟨0, #[]⟩ (.Use (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 1 8)) 0⟩) .Yes)]
+       .Return]⟩, #[]⟩
+
+def modelNop : Rust.MIR.Function :=
+  ⟨"model_nop", 0, #[.unit],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] .Return]⟩, #[]⟩
+
+def modelStop : Rust.MIR.Function :=
+  ⟨"model_stop", 0, #[.aggregate .never []],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] .Unreachable]⟩, #[]⟩
+
+def pairCheck : Rust.MIR.Function :=
+  ⟨"pair_check", 0, #[.int .u64, .aggregate (.tuple 2) [0, 0], .fnDef (.direct 37 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1], #[
+     block [] (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 2⟩) #[⟨⟨0⟩, (.Copy ⟨1, #[]⟩)⟩] ⟨2, #[]⟩ (some 1)
+       .Unreachable .Normal ⟨0⟩),
+     block [
+       .Assign ⟨0, #[]⟩ (.BinaryOp .Add (.Copy ⟨2, #[.Field 0 0]⟩) (.Copy ⟨2, #[.Field 1 0]⟩))]
+       .Return]⟩, #[]⟩
+
+def implScoreRead : Rust.MIR.Function :=
+  ⟨"Impl::Score::read", 0, #[.int .u8, .aggregate (.adt "Score" [1]) [0], .ref .Not 1],
+   ⟨.Runtime .Optimized, 1, none, #[0, 2], #[
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[.Deref, .Field 0 0]⟩) .Yes)] .Return]⟩, #[]⟩
+
+def unpack : Rust.MIR.Function :=
+  ⟨"unpack", 0, #[.int .u8, .aggregate (.adt "Score" [1]) [0], .dynamic 2001 1, .raw .Not 2, .raw .Not 1,
+    .dynMetadata 2, .unit, .raw .Not 6, .ref .Not 2, .implementation 1 ⟨2001, [47], 0, 0⟩ [] [] [],
+    .fnDef (.virtual 2001 0)],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 1, 3, 4, 5, 3, 7, 8], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.Aggregate (.Adt 56 0 #[] none none) #[(.Copy ⟨1, #[]⟩)]),
+       .Assign ⟨4, #[]⟩ (.RawPtr .Const ⟨2, #[]⟩),
+       .Assign ⟨3, #[]⟩ (.Cast (.PointerCoercion .Unsize .AsCast) (.Copy ⟨4, #[]⟩) 3),
+       .Assign ⟨5, #[]⟩ (.UnaryOp .PtrMetadata (.Copy ⟨3, #[]⟩)),
+       .Assign ⟨7, #[]⟩ (.Cast .PtrToPtr (.Copy ⟨3, #[]⟩) 7),
+       .Assign ⟨6, #[]⟩ (.Aggregate (.RawPtr 2 .Not) #[(.Copy ⟨7, #[]⟩), (.Copy ⟨5, #[]⟩)]),
+       .Assign ⟨8, #[]⟩ (.Ref .Erased .Shared ⟨6, #[.Deref]⟩)]
+       (.Call (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 10⟩) #[⟨⟨0⟩, (.Move ⟨8, #[]⟩)⟩] ⟨0, #[]⟩ (some 1)
+         .Continue .Normal ⟨0⟩),
+     block [] .Return]⟩, #[]⟩
+
+def tlsRecord : Rust.MIR.Function :=
+  ⟨"tls_record", 0, #[.int .u8, .bool, .aggregate (.adt "Choice" [0, 2]) [0, 1], .aggregate (.tuple 2) [0,
+    2], .raw .Mut 3, .threadLocal 4 true 3 (.construct 0 [.scalar 19, .construct 1 [.scalar 37, .scalar 1]])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0, 4, 4, 0], #[
+     block [
+       .Assign ⟨2, #[]⟩ (.ThreadLocalRef 4),
+       .Assign ⟨2, #[.Deref, .Field 0 0]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes),
+       .Assign ⟨3, #[]⟩ (.ThreadLocalRef 4),
+       .Assign ⟨4, #[]⟩ (.Use (.Copy ⟨3, #[.Deref, .Field 1 2, .Downcast (some "Pair") 1, .Field 0 0]⟩) .Yes),
+       .Assign ⟨0, #[]⟩ (.BinaryOp .BitXor (.Copy ⟨4, #[]⟩) (.Copy ⟨3, #[.Deref, .Field 0 0]⟩))]
+       .Return]⟩, #[]⟩
+
+def identity : Rust.MIR.Function :=
+  ⟨"identity", 0, #[.unit],
+   ⟨.Runtime .Optimized, 0, none, #[0], #[
+     block [] .Return]⟩, #[]⟩
+
+def templatedSite : Miri.MIR.InlineAsmTerminator :=
+  ⟨.Asm, #[.String "add ", .Placeholder 0 none ⟨0⟩, .String ", ", .Placeholder 0 none ⟨0⟩, .String ", #",
+    .Placeholder 1 none ⟨0⟩, .String "\n/* ", .Placeholder 2 none ⟨0⟩, .String " ", .Placeholder 3 none ⟨0⟩,
+    .String " */"], #[.InOut (.RegClass .AArch64 "reg") false (.Copy ⟨1, #[]⟩) (some ⟨1, #[]⟩), .Const ⟨⟨0⟩,
+    none, .Val (.Scalar (.Int 7 4)) 1⟩, .SymStatic 4, .SymFn ⟨⟨0⟩, none, .Val .ZeroSized 2⟩], ⟨false, true,
+    false, false, false, true, false, false, false⟩, #[], #[1], .Unreachable⟩
+def templatedUnlinked : Rust.MIR.Function :=
+  ⟨"templated", 0, #[.int .u64, .int .i32, .fnDef (.direct 50 []), .fnDef (.direct 52 [])],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0], #[
+     block [] (.InlineAsm templatedSite),
+     block [.Assign ⟨0, #[]⟩ (.Use (.Copy ⟨1, #[]⟩) .Yes)] .Return]⟩, #[]⟩
+def templated : Rust.MIR.Function :=
+  (Rust.Translation.linkAssembly
+    templatedUnlinked [⟨0, templatedSite, (.Constant ⟨⟨0⟩, none, .Val .ZeroSized 3⟩),
+      0⟩]).toOption.get (by decide +kernel)
+
+def modelTemplated : Rust.MIR.Function :=
+  ⟨"model_templated", 0, #[.int .u64],
+   ⟨.Runtime .Optimized, 1, none, #[0, 0], #[
+     block [
+       .Assign ⟨0, #[]⟩ (.BinaryOp .Add (.Copy ⟨1, #[]⟩) (.Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 7 8)) 0⟩))]
+       .Return]⟩, #[]⟩
+
+def source : Rust.MIR.Crate := #[useSlot, relay, readFlag, readCell, roundtrip, asShared, asExclusive,
+  readWrapped, buildPayload, compareSigned, offsetBack, paired, checkSettings, tagFirst, takeLast, passPair,
+  crossing, restart, defaultTag, nicheTag, revisit, joinedOrder, tlsList, tlsWrite, tlsRepeat, slicePath,
+  shortRange, bind, binderRead, tagBeforeFields, genericTag, overlap, readRaw, tailOverlap, unwindOverlap,
+  afterUnwind, asmAddOne, asmPair, asmLabel, asmId, asmNever, modelAdd, modelPair, modelBranch, modelNop,
+  modelStop, pairCheck, implScoreRead, unpack, tlsRecord, identity, templated, modelTemplated]
+
+end RustMir

@@ -1,0 +1,109 @@
+-- Local: Proof and execution checks on fresh rustc_driver JSON, without metadata sidecars.
+import Rust.Tools.Import
+import Rust.Proofs.Embedding.Structural
+import Checks.Rust
+
+namespace Templates
+open Rust.Translation.Import
+
+def core := rust_mir% "core.json"
+def patterns := rust_mir% "patterns.json"
+
+#guard core.schema == "rust-mir-1"
+
+-- The Add binding is a caller choice. The compiler provides its obligation.
+#guard core.toCrate.isOk == false
+#guard (core.toCrate (some 0)).isOk == false
+#guard core.functions.all fun f =>
+  f.spans.any fun s => s.file.endsWith "core.rs" && s.lo < s.hi
+def pair := (core.toCrate (some 1001)).toOption.get (by decide +kernel)
+#guard Lean.toJson (rust_crate% "core.json" 1001) == Lean.toJson pair
+def arrays := patterns.toCrate.toOption.get (by decide +kernel)
+def inputs := pair ++ arrays
+
+#guard inputs.map (·.name) == #["identity","twice","splat"]
+#guard core.functions[1]?.map (·.bounds) == some #[.sized 0,.copy 0,.addOutput 0,.add 0]
+#guard match inputs[1]?.bind (fun f => f.body.basicBlocks[0]?) with
+  | some bb => (bb.terminator.kind matches .Call _ _ _ (some 1) .Continue .OverloadedOperator _)
+  | none => false
+#guard inputs[2]?.map (·.types) ==
+  some #[.int .usize,.constParam 1 0,.param 0,.arrayParam 2 1]
+
+def bodies := inputs.map Rust.MIR.Function.body
+open Rust.Structural in
+theorem embedded (env : Nat → Interface) :
+    ∃ (m : Rust.TypedBody.Module) (fs : List Rattle.Language.Function),
+      embedCrate bodies env = some m ∧ m.lower = fs.map some ∧ fs.length = 3 := by
+  have valid : bodies.all runtime = true := by decide +kernel
+  obtain ⟨m,fs,ok,_,_,size,lower,_⟩ :=
+    crate_embedding bodies env (Array.all_eq_true_iff_forall_mem.mp valid)
+  exact ⟨m,fs,ok,lower,size.trans (by decide +kernel)⟩
+
+def linked := (Rust.translate inputs).toOption.get (by decide +kernel)
+
+open Rattle.Language Rattle.Denotation
+def first := linked.functions.head?.map (·.item)
+theorem identity (c : Context) (v : Rattle.Language.Value)
+    (h : has_type c v (.generic 0) = true) :
+    ∃ f, first = some f ∧ Rattle.Trees.root (run_function c f [v]) = .ret v :=
+  ⟨Tests.Rust.identity, by decide +kernel, Tests.Rust.generic_identity c v h⟩
+
+-- Supply an implementation at one instantiation of the external witness.
+def addByte : Rattle.Language.Function :=
+  let b := Ty.int .u8
+  ⟨⟨0,[]⟩,[b,b],b,[b],
+    .assign 2 (.binary (.add .strict) b (.copy 0) (.copy 1))
+    ⨾ .return (.copy 2) ⨾ .skip⟩
+
+def supplied : Rattle.MIR :=
+  let impl : Impl := ⟨1001,⟨0,[.type_term (.int .u8)]⟩,[0],[],[(999,[])]⟩
+  {linked with
+    functions := ⟨999,"test_add",addByte⟩ :: linked.functions
+    declarations := ⟨1000,"Add_u8",.impl impl⟩ :: linked.declarations}
+
+#guard supplied.checkIds.isOk
+#guard (supplied.interpret "twice" 500 [.int .u8 (.pos 21)]
+  [.scalar (.int .u8),.witness_of 1000 .no_args]).toOption ==
+    some (.returned (.int .u8 (.pos 42)),[])
+#guard [0,1,7].all fun n =>
+  (linked.interpret "splat" 500 [.bool true] [.scalar .bool,.a_const n]).toOption ==
+    some (.returned (.aggregate (.array_of (.scalar .bool) n) 0
+      (to_values (List.replicate n (.bool true)))),[])
+
+-- Choose a different external trait ID and reverse the declaration order.
+-- The length is binder 0 here, but the type table puts its const entry at 1.
+def other := ((rust_mir% "templates.json").toCrate (some 2005)).toOption.get (by decide +kernel)
+#guard other.map (·.name) == #["combine","replicate"]
+#guard other[0]?.map (·.types) ==
+  some #[.bound 1 0 2005 0,.param 0,.fnDef (.method 0 2005 0)]
+#guard other[1]?.map (·.types) ==
+  some #[.int .usize,.constParam 0 0,.param 1,.arrayParam 2 1]
+#guard match Rust.translate other with
+  | .ok m => (m.interpret "replicate" 500 [.bool false] [.a_const 2,.scalar .bool]).toOption ==
+      some (.returned (.aggregate (.array_of (.scalar .bool) 2) 0
+        (to_values [.bool false,.bool false])),[])
+  | .error _ => false
+end Templates
+
+-- Check errors from the actual JSON reader, including malformed constructor tags.
+def main : List String → IO Unit
+  | [] => pure ()
+  | path :: reason :: rest => do
+    let doc := Rust.Translation.Import.decodeLinked (← IO.FS.readFile path)
+    match doc.bind (·.toCrate (some 1001)) with
+    | .ok _ => throw (IO.userError s!"accepted malformed document {path}")
+    | .error msg =>
+        unless msg.contains reason do throw (IO.userError s!"{path}: {msg} (expected {reason})")
+    main rest
+  | _ => throw (IO.userError "expected a reason for each rejected input")
+
+-- A callee declared later in the wire order and an arithmetic assertion.
+def importedControl : Rust.MIR.Crate := rust_crate% "control.json"
+#guard importedControl.map (·.name) == #["use_identity","add","identity"]
+#guard match Rust.translate importedControl with
+  | .ok m =>
+      (m.interpret "use_identity" 500 [.int .u8 (.pos 21)]).toOption ==
+        some (.returned (.int .u8 (.pos 21)),[]) &&
+      (m.interpret "add" 500 [.int .u8 (.pos 255),.int .u8 (.pos 1)]).toOption ==
+        some (.aborted .user_abort,[])
+  | .error _ => false

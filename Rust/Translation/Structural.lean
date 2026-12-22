@@ -137,7 +137,12 @@ def path (e : Interface) (l : Location) (arg : Option Nat) (p : Place) : Data ×
     for (step,n) in p.projection.toList.zipIdx do
       let ty := e.projectionType p n
       match step with
-      | .Deref => q := .deref q ty
+      | .Deref =>
+          -- Slice indexing reads the two words of the reference itself.
+          -- A thin dereference here would discard its length.
+          unless (p.projection[n + 1]? matches some (.Index _))
+                  && Typed.is_slice (TypedBody.languageItems e.first) e.table ty do
+            q := .deref q ty
       | .Downcast _ v => variant := some v
       | .Field i _ =>
           q := .field q variant i ty
@@ -223,6 +228,14 @@ def rvalue (e : Interface) (l : Location) (r : Rvalue) : Data :=
   | .Use a _ | .WrapUnsafeBinder a _ => operand e l 0 a ++ [put (.use x)]
   | .Repeat a n => operand e l 0 a ++ [put (.repeat x (e.repeatCount n))]
   | .Ref _ k p => atPlace p (.borrow (if k matches .Mut _ then .unique else .shared))
+  | .RawPtr .FakeForPtrMetadata (p@⟨i,#[.Deref]⟩) =>
+      -- This temporary carries the two words of the slice. It never
+      -- reads the pointee or creates a second exclusive capability.
+      if Typed.is_slice (TypedBody.languageItems e.first) e.table
+          (e.projectionType p 0) then
+        [.letValue x (.read (.root i) false),put (.use x)]
+      else
+        atPlace p .address
   | .RawPtr _ p => atPlace p .address
   | .ThreadLocalRef id => [put (.tls (e.staticId id))]
   | .Cast k a t => operand e l 0 a ++ [op (.cast k t) [x]]
@@ -350,7 +363,13 @@ def terminator (e : Interface) (l : Location) : TerminatorKind → Row
   | .Return =>
       ⟨
         [
-          .letValue (output l) (.read (.root 0) true),
+          -- rustc may leave the return slot unwritten for unit.
+          .letValue (output l)
+            (if Typed.term_at e.table (e.tempType (output l))
+                matches some (.scalar .unit) then
+                .literal (e.tempType (output l)) 0
+              else
+                .read (.root 0) true),
           .letValue (status l) (.construct 1 [output l])
         ],
         .finish (status l)
@@ -489,10 +508,19 @@ def jump (i : Nat) : Typed.Body := seq [.assign s.pc (.operand (.constant s.env.
 def choices (ts : List SwitchTarget) (other : Typed.Body) : Typed.Arms :=
   arms (ts.map fun (.Case k i) => (k,s.jump i)) other
 
+-- Rattle's switch consumes integer bits. The old pc is dead inside
+-- a selected arm. Use its u32 slot for the Boolean cast until the
+-- chosen successor assigns the next block number.
+def selectCases (k : Key) (cs : Typed.Arms) : Typed.Body :=
+  if Typed.term_at s.env.table (s.env.tempType k) matches some (.scalar .bool) then
+    seq [.assign s.pc (.cast (s.move k)),.switch (.variable s.pc) cs]
+  else
+    seq [.switch (.variable (s.tmp k)) cs]
+
 def finish : End → Typed.Body
   | .jump i => s.jump i
   | .branch k y n => seq [.branch (s.move k) (finish y) (finish n)]
-  | .cases k ts other => seq [.switch (.variable (s.tmp k)) (s.choices ts (finish other))]
+  | .cases k ts other => s.selectCases k (s.choices ts (finish other))
   | .report k commit next u =>
       let ok :=
         s.prepend commit
@@ -630,16 +658,15 @@ def runtime (b : Body) : Bool :=
 def embed (e : Interface) (b : Body) : Option Typed.Function :=
   if runtime b then some ((frame e b).function b.basicBlocks.toList) else none
 
-def item (first : Nat) (env : Nat → Interface) (src : MIR.Function × Nat)
-    : TypedBody.Item :=
-  let b := src.1.body
+def item (first : Nat) (env : Nat → Interface) (src : Body × Nat) : TypedBody.Item :=
+  let b := src.1
   let s := frame {env src.2 with first} b
   ⟨s.function b.basicBlocks.toList,some b.argumentCount⟩
 
-def moduleOf (c : MIR.Crate) (env : Nat → Interface) : TypedBody.Module :=
+def moduleOf (c : Array Body) (env : Nat → Interface) : TypedBody.Module :=
   ⟨c.size,c.toList.zipIdx.map (item c.size env)⟩
 
-def embedCrate (c : MIR.Crate) (env : Nat → Interface) : Option TypedBody.Module :=
-  if c.all (fun src => runtime src.body) then some (moduleOf c env) else none
+def embedCrate (c : Array Body) (env : Nat → Interface) : Option TypedBody.Module :=
+  if c.all runtime then some (moduleOf c env) else none
 
 end Rust.Structural

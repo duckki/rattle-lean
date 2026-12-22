@@ -5,17 +5,17 @@ set_option maxHeartbeats 4000000
 -- The temporary _3 points into _2. Even a competing definition in a
 -- different block rules out this simple syntactic ownership argument.
 private def duplicate (bb : Fin 2) : Rust.MIR.Function :=
-  let f := RustMir.input_4
+  let f := RustMir.source[4]
   let blocks := f.body.basicBlocks
   have h : bb.val < blocks.size :=
-    Nat.lt_trans bb.isLt (show 2 < RustMir.input_4.body.basicBlocks.size by decide)
+    Nat.lt_trans bb.isLt (show 2 < RustMir.source[4].body.basicBlocks.size by decide)
   {f with body := {f.body with basicBlocks := blocks.push blocks[bb.val]}}
 
-example : boxOwner RustMir.input_4 3 0 = some 2 := by decide +kernel
+example : boxOwner RustMir.source[4] 3 0 = some 2 := by decide +kernel
 example : boxOwner (duplicate 0) 3 0 = none := by decide +kernel
 example : boxOwner (duplicate 1) 3 0 = none := by decide +kernel
 
-def crate := #[RustMir.input_4]
+def crate := #[RustMir.source[4]]
 def facts (_ : Nat) : BorrowEvidence where
   permissions i p := ⟨i ≠ 2 ∨ p ≠ [],False⟩
   outlives _ := False

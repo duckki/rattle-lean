@@ -212,7 +212,7 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
         emit (.call dest (.method receiver trait (n + slot) actual) xs)
         return some dest
       callInto p (.method receiver trait slot actual) xs
-  | .closure id =>
+  | .closure id ts =>
       let f ← getAt fs id
       let [(receiver,_),(tuple,t)] := operands | throw "closure arguments"
       let fields ←
@@ -220,8 +220,9 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
         | .aggregate (.tuple _) fields => pure fields
         | .unit => pure []
         | _ => throw "expected tuple"
-      unless f.parameters == 0 && (← getAt (← get).needs id).isEmpty do
-        throw "unsupported closure signature"
+      unless f.parameters == ts.length do
+        throw "wrong closure substitution"
+      let params ← substitution id ts
       -- rust-call splits the last argument at the ABI boundary and
       -- reconstructs it for a spread local. Keep the tuple across the
       -- direct MIR call when both sides already have that representation.
@@ -236,7 +237,7 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
           | _ => throw "expected a tuple argument"
         unless arity == fields.length do
           throw "spread tuple arity"
-        return ← directCall p id [] xs recover
+        return ← directCall p id params xs recover
       unless f.body.argumentCount == fields.length + 1 do
         throw "closure argument count"
       let v ← assignTemp (← ty t) (.operand tuple)
@@ -246,7 +247,7 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
             let t ← ty field
             let a ← assignTemp t (.take (.field (.variable v) i t))
             pure (Rattle.Typed.Operand.move a)
-      return ← directCall p id [] (receiver :: unpacked) recover
+      return ← directCall p id params (receiver :: unpacked) recover
   | .rangeNext e =>
       let .int _ ← srcTy e | throw "expected integer range"
       let [(_,t)] := operands | throw "expected range receiver"
