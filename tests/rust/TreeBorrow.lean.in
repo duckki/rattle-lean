@@ -20,7 +20,7 @@ private def payload : Slot := (1,field 1)
 private def leaf : Slot := (0,field 0)
 private def child (i : Nat) : Slot := (0,.right :: field i ++ field 1)
 private def allSlots := [leaf,child 0,child 1]
-private def pack : Route := ⟨[⟨(0,[]),true⟩],(1,[]),allSlots.map (fun s => (s,payload)),[],[],[]⟩
+private def pack : Route := ⟨[⟨(0,[]),true⟩],(1,[]),allSlots.map (fun s => (s,payload)),[],[],[],none⟩
 private def graph : Graph Step
   | 0 => some ([.route pack],[1])
   | 1 => some ([.giveBack 1],[])

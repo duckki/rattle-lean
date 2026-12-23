@@ -197,13 +197,14 @@ theorem Returned.project {n i : Nat} (off : Nat) (atRoot : origins[n]? = some (.
   cases eq
   rfl
 
-theorem Returned.product {parent : Concrete} {fields : List (Concrete × ResultRule)}
-    {os : List Origin} (arity : os.length = fields.length)
+theorem Returned.variant {parent : Concrete} {tag : Nat}
+    {fields : List (Concrete × ResultRule)} {os : List Origin}
+    (arity : os.length = fields.length)
     (parts
       : ∀ (n : Nat) (f : Concrete × ResultRule) o,
           fields[n]? = some f → os[n]? = some o → Returned origins f.2 o)
-    : Returned origins (.product D parent fields)
-        (.product D parent (fields.map Prod.fst) os) := by
+    : Returned origins (.variant D parent tag fields)
+        (.variant D parent tag (fields.map Prod.fst) os) := by
   apply Returned.related
   rintro base vs w actual ⟨ws,rfl,typed,all⟩
   refine ⟨ws,rfl,typed,?_⟩
@@ -212,6 +213,15 @@ theorem Returned.product {parent : Concrete} {fields : List (Concrete × ResultR
   have atField := List.getElem?_eq_getElem lt
   obtain ⟨v,atValue,via⟩ := all _ _ atField
   exact ⟨v,atValue,(parts _ _ _ atField h).holds actual via⟩
+
+theorem Returned.product {parent : Concrete} {fields : List (Concrete × ResultRule)}
+    {os : List Origin} (arity : os.length = fields.length)
+    (parts
+      : ∀ (n : Nat) (f : Concrete × ResultRule) o,
+          fields[n]? = some f → os[n]? = some o → Returned origins f.2 o)
+    : Returned origins (.product D parent fields)
+        (.product D parent (fields.map Prod.fst) os) :=
+  Returned.variant arity parts
 
 theorem Returned.choice {output : Concrete} {rules : List ResultRule} {o : Origin}
     (all : ∀ rule ∈ rules, Returned origins rule o)

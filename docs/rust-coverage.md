@@ -99,6 +99,65 @@ derive evidence from rustc acceptance or establish Rattle's `Checker.Safe`.
 See [structured capture](rust.md#structured-mir-import) for which type
 shapes the projection can read.
 
+## Audit of the evidence used by BorrowSafe
+
+`BorrowSafe` asks for a graph whose rows match a `Flow.Source`. Every
+finite prefix must satisfy the reference-flow rules in `AllowedAt` and
+the per-local rules in `AcceptsFrom`. The graph supplies the placement
+of loan ends. The projection fixes the source events and transfer
+routes before that graph is chosen. [Function rules](../Rust/BorrowSafety/Function.lean),
+[place rules](../Rust/BorrowSafety/Places.lean), [projection](../Rust/Translation/Projection/Borrow.lean).
+
+| Rule | Evidence used and where it comes from |
+|---|---|
+| `Matches` | The projection supplies ordered events, successors, normal-return markers and routes at exact event offsets. It renumbers the MIR locals and distinguishes normal and unwind edges for calls and drops with separate effects. `Matches` checks reachable rows, bounds on local indices in the target frame, and final result moves. Optional flag splitting needs the relevant flag locals and computes their values. [Block projection](../Rust/Translation/Projection/Paths.lean), [flag splitting](../Rust/Translation/Projection/Flags.lean). |
+| `read`, `inspect`, `write`, `deinit`, `destroy` | Typed place traversal supplies the local, field, index and referent path. Reads preserve the copy or move mode, with `BorrowInfo.moved` supplying erased last-use moves. Inspection records access to a live place, such as an enum discriminant, without copying its reference components. Storage markers and normal and unwind paths supply the deinitializations and drops. `destroy` covers a compiler-owned saved field through the original exclusive frame reference. [Access extraction](../Rust/Translation/Projection/Access.lean), [block projection](../Rust/Translation/Projection/Paths.lean). |
+| Per-local `AcceptsFrom` | Arity identifies the initialized input locals. The ordered trace supplies the first binding write and every subsequent copy, move, loan or update. `BorrowEvidence.permissions` supplies `Copy` and place mutability. The judgment checks initialization and loan conflicts using path overlap. Slice distinctions depend on the supplied `SliceIndices` partition, with stable index bindings checked against the MIR. [Place rules](../Rust/BorrowSafety/Places.lean), [index checks](../Rust/Translation/Projection/Indices.lean). |
+| `borrow`, `borrowField` | A projected `Ref` supplies the owner path, mutability, destination and a statement key. `reference` and `fields` give the kinds of destination slots. `Through` and `LoanFits` use the current origins and lenders, computed from earlier steps, and the supplied region names and bounds. The normalizers can restore some lowered Box borrows by matching their pointer capture and use. Erased reborrows outside those recognized patterns need explicit evidence such as `reborrows` or `callReborrows`. [Box normalization](../Rust/Translation/Projection/Box.lean), [reborrow normalization](../Rust/Translation/Projection/Reborrow.lean), [routes and metadata](../Rust/Translation/Projection/Routes.lean). |
+| `reserve`, `activate`, `finish` | `BorrowInfo.activations` maps the borrow to its activating call, including when MIR retains a `TwoPhaseBorrow` marker. The phase plan checks that the call takes the borrower as an operand. The witness places `finish` steps where the rules permit them. `Regions.lasting` supplies keys whose loans escape into caller-owned storage and cannot end in the current frame. [Phase plan](../Rust/Translation/Projection/Routes.lean), [region inputs](../Rust/BorrowSafety/Regions.lean). |
+| `route` | Assignments supply sources, destinations and reference-component links from types and operands. Constructors identify absent variant components. Call summaries supply argument-to-result links, installed references, retained receivers, disjoint views, and region or storage requirements. The rule checks those claims against the incoming origins, component types and lender bounds. Conditional calls need a summary for each effect. The link between an external implementation and its summaries is a separate contract obligation. [Route extraction](../Rust/Translation/Projection/Routes.lean), [type and call contracts](rust-compatibility.md#type-soundness). |
+| `giveBack` | The result local comes from arity, and normal return sites come from MIR. The component and variant paths identify what can escape, including a legitimately absent payload. The judgment follows each remaining origin and its lenders. `outlivesResult` and `Regions` supply the result lifetime policy and named bounds. [Return rules](../Rust/BorrowSafety/Function.lean), [region inputs](../Rust/BorrowSafety/Regions.lean). |
+
+Three limits matter for coverage.
+
+- **Erased source facts.** Runtime MIR omits some permissions, move and
+  borrow information, and named lifetimes. For example, leaving a temporary
+  region unspecified defers the named bound in `LoanFits`. The proof still
+  checks loan keys, and the audit must justify where a region can be omitted.
+  [Region rules](../Rust/BorrowSafety/Regions.lean), [loan rules](../Rust/BorrowSafety/Function.lean).
+- **Call effects.** Each `CallSummary` accounts for every reference result,
+  either with an origin or an inactive variant path. A call can use different
+  summaries for different result variants. A terminal call or cleanup edge
+  checks argument lifetimes and installs reference updates without writing a
+  result. An explicit unwind effect on `Continue` gets an exit row even
+  when there is no local cleanup block. A `Drop` can have separate effects
+  for its normal and unwind exits. Both consume the same place. A single
+  destructor effect applies on both exits. Omitting the destructor summary
+  assumes its reference cells are preserved, as does omitting a call's
+  unwind effect. A source audit must justify those assumptions. [Call
+  projection](../Rust/Translation/Projection/Routes.lean), [terminator
+  accesses](../Rust/Translation/Projection/Paths.lean).
+- **Correspondence.** The projection keeps discriminant successors and
+  downcast paths, and trusts the compiler to use a downcast only on paths
+  where its variant is active. A graph that passes the rules proves
+  `BorrowSafe` for that projection. Coverage also requires showing that
+  import and projection succeed, that the supplied evidence describes the
+  source, and that every accepted source admits such a graph. [Coverage
+  criterion](#what-lean-proves-for-all-source-checked-programs).
+
+The [call outcomes fixture](../tests/rust/CallOutcomes.lean.in) proves
+`BorrowSafe` for both outcomes of a call returning an optional reference,
+a diverging call with a borrowed input, a call that reports the same
+reference store on normal exit and unwind, and a destructor that installs
+a reference. The negative controls reject a returned component marked
+both present and absent, a diverging call with an unsatisfied lifetime
+precondition, and an unwind store with an insufficient lifetime bound.
+Each test uses fresh [Rust 1.100.1 MIR](../tests/rust/call_outcomes.rs).
+The [destructor outcomes fixture](../tests/rust/drop_outcomes.rs) checks
+at runtime that each exit publishes a different reference. Lean checks
+the two projected routes and proves `BorrowSafe` for their caller.
+[Destructor proofs](../tests/rust/DropOutcomes.lean.in).
+
 ## Generic arguments and library fields
 
 The same MIR body can carry different loans at different instantiations.
@@ -410,6 +469,20 @@ raw pointer to an opaque recursive box payload and moves between
 incompatible representations still fail. The shared-only tree case has
 its own [uniformity check](rust.md#review-of-universal-coverage).
 Rattle execution and its safety judgment are unchanged.
+
+When a body reborrows the root of an `&mut Box<Chain>`, every local with
+that receiver type exposes the same root fields. The `Next` child remains
+an opaque recursive family. In `pick_from`, rustc moves one of two receivers
+into a common local. Lean checks both move routes, proves that either move
+preserves every recursive family member, and follows the selected field's
+origin through both reborrows. The generic relay fixture forwards the
+same components through an explicit call contract. The single-receiver
+fixture also proves `BorrowSafe` and rejects a longer result and reborrow
+lifetime, which the pinned compiler rejects for all three callers.
+Transfers across a boundary with a different representation still need
+a correspondence proof. [Rust
+fixture](../tests/rust/recursive_reborrow.rs), [receiver moves](../tests/rust/RecursiveBoxMove.lean.in),
+[single-receiver proof](../tests/rust/RecursiveReborrow.lean.in).
 
 ## What Lean proves for all source-checked programs
 

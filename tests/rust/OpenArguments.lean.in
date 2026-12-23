@@ -117,7 +117,7 @@ def shared (f : OpenItem) : BorrowArgs := {refs f with
   argument := fun i => if i == 0 then some (.ref .Not f.types.size) else some (.constArg 2)}
 def repeated := ((repetitions.borrowView shared).toOption.get (by decide +kernel)).functions
 #guard repeated.all fun f => routesAt f {} 0 == some [(0,
-  ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,elementSlot 0)),((0,[]),(1,elementSlot 1))],[],[],[]⟩)]
+  ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,elementSlot 0)),((0,[]),(1,elementSlot 1))],[],[],[],none⟩)]
 
 -- Reuse the same unspecialized splat body at other lengths. There is
 -- no reference route for an empty result.

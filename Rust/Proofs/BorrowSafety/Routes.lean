@@ -153,6 +153,39 @@ theorem entry_route
   obtain ⟨_,_,_,_,_,_,allowed⟩ := reachable_route src f safe 0 [] .entry routes get n r h
   exact ⟨_,allowed⟩
 
+theorem copies_preserve_route {src : Source} {env : Environment} {r : Route}
+    (legal : CanRoute src env r) (copies : ∀ e ∈ r.events, e.2.action = .copy)
+    : writeThrough env r = env := by
+  have noResult : r.writesResult = false := by
+    cases w : r.writesResult
+    · rfl
+    · have member : (r.dest.1,⟨r.dest.2,.write⟩) ∈ r.events := by
+        simp [Route.events,w]
+      cases copies _ member
+  have copyInput (a : Input) (ha : a ∈ r.inputs) : a.move = false := by
+    have event := copies a.event (List.mem_append_left _ (List.mem_map.mpr ⟨a,ha,rfl⟩))
+    cases m : a.move <;> simp_all [Input.event,readMode]
+  have noMoves (s : Slot) : (r.inputs.any fun a => a.move && decide (Under a.slot s)) = false :=
+    List.any_eq_false.mpr fun a m => by simp [copyInput a m]
+  have noLinks : r.links = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    rintro ⟨s,d⟩ h
+    have under := (legal.2.2.2.2.1 s d h).2.1
+    simp [noResult] at under
+  have noWrites (slot : Slot) : r.requires.findSome? (writeBack env slot) = none := by
+    apply List.findSome?_eq_none_iff.mpr
+    rintro ⟨s,req⟩ mem
+    cases req with
+    | install cell =>
+        have install := (legal.2.2.2.2.2.2 s (.install cell) mem).2
+        have bad := copyInput ⟨(cell.1,[]),true⟩ install.2.1
+        contradiction
+    | _ => rfl
+  have noneInstalled (slot : Slot) : installedFrom env r slot = none := by
+    simp [installedFrom,noWrites,guard]
+  cases env <;> simp only [writeThrough,noneInstalled,noResult,route,noMoves,noLinks,
+    Route.underResult,↓reduceIte,Bool.false_eq_true,Bool.or_false,decide_false,List.find?_nil,id]
+
 /-- A prefix consisting only of copies cannot install a different
     reference origin before the first transfer. -/
 theorem copies_preserve_origins
@@ -183,9 +216,14 @@ theorem copies_preserve_origins
           obtain ⟨_,_,bad,_⟩ := ok.1
           contradiction
       | route r =>
-          have bad := all (r.dest.1,⟨r.dest.2,.write⟩)
-            (List.mem_append_left _ (List.mem_append_right _ (.head _)))
-          contradiction
+          have keep := copies_preserve_route ok.1
+            (fun a h => all a (List.mem_append_left _ h))
+          have restFlow := ok.2
+          change Follows src f (writeThrough (Borrow.Flow.initial src f) r) es at restFlow
+          rw [keep] at restFlow
+          change (es.foldl update (writeThrough _ r)) = _
+          rw [keep]
+          exact ih restFlow rest
       | _ =>
           have bad := all _ (.head _)
           contradiction
@@ -208,14 +246,15 @@ theorem first_route
     and the same absence flag after a store, including after expiry. -/
 theorem store_writeback
     : ∀ (env : Environment) (r : Route) j p,
-        r.dest.2.head? = some Rattle.Typing.Side.behind
+        r.writesResult = true
+        → r.dest.2.head? = some Rattle.Typing.Side.behind
         → r.dest.2 <+: p
         → j ∈ owners env r.dest.1
         → ∀ key,
             let next := expire (Borrow.Flow.update env (.route r)) key
             next.lookup (j,p) = next.lookup (r.dest.1,p)
             ∧ next.absent (j,p) = next.absent (r.dest.1,p) := by
-  intro env r j p behind sub owner key next
+  intro env r j p writes behind sub owner key next
   have full : p.isEmpty = false := by
     cases p with
     | nil => simp at sub; rw [sub] at behind; contradiction
@@ -228,8 +267,9 @@ theorem store_writeback
   have blocked (x) : installedFrom env r x = none := by
     have h : r.dest.2.isEmpty = false := by
       cases e : r.dest.2 <;> simp_all
-    simp [installedFrom,h,guard]
-  simp only [next,expire,update,writeThrough,blocked,selected,direct,and_self]
+    simp [installedFrom,writes,h,guard]
+  simp only [next,expire,update,writeThrough,blocked,writes,↓reduceIte,selected,direct,
+    and_self]
 
 /-- Publishing a reborrow never allows the loan schedule to free its
     referent before the end of the function. -/
@@ -267,7 +307,9 @@ theorem store_lifetime
                         ∧ src.regions.region root = some a
                         ∧ Outlives src.regions a b) := by
   rintro src env r ⟨_,dest,_,_,links,_⟩ behind refs s d link present
-  obtain ⟨named,o,lookup,keys⟩ := ((dest.resolve_left (fun h => h behind)).2 refs).2 s d link present
+  have writes := Route.writes_of_underResult (links s d link).2.1
+  have through := dest.resolve_left (fun h => h (by simpa [writes] using behind))
+  obtain ⟨named,o,lookup,keys⟩ := (through.2 refs).2 s d link present
   obtain ⟨b,region⟩ := Option.isSome_iff_exists.mp named
   have linked := (links s d link).2.2
   rw [present,ite_eq_right (by decide : ¬ false = true)] at linked

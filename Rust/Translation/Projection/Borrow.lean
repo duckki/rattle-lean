@@ -90,7 +90,7 @@ def BorrowEvidence.project (e : BorrowEvidence) (crate : MIR.Crate) (index : Nat
     : Projection :=
   let attrs := borrowSource crate index e.permissions e.outlives e.info none
   let raw := fun b => crate[index]?.bind (fun src => sourceEvents src e.info b)
-  -- Include the two possible edge blocks of a call with cleanup.
+  -- Include both possible edge blocks of a call or a drop.
   let width := 3 * ((crate[index]?).map (·.calls.body.basicBlocks.size)).getD 0
   let p : Projection :=
     if e.flags.isEmpty then

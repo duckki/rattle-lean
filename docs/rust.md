@@ -1289,7 +1289,9 @@ external interface. [`OpenProgramCoverage`](../Rust/Proofs/Coverage/Diagnostics.
 requires every accepted program to import successfully and the imported
 crate to satisfy `OpenCrateCoverage` for every external interface. See the
 [conditions for reusing a linked proof](rust-compatibility.md#reusing-a-borrow-proof).
-Both forms of coverage are relative to the supplied source facts.
+Both forms of coverage are relative to the supplied source facts. The
+[rule audit](rust-coverage.md#audit-of-the-evidence-used-by-borrowsafe)
+records which facts the projection recovers and which it takes as inputs.
 The [source criterion](rust-coverage.md#what-lean-proves-for-all-source-checked-programs)
 lets callers establish the borrow obligations before choosing a lowering.
 It covers [conditional moves](../tests/Checks/RustFlags.lean) by tracking

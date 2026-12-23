@@ -317,7 +317,7 @@ private theorem store_at {o : Origin} {j b : Local} {ty : Ty} {w : Value} {tail 
     : Triple L claim (slots sources init)
         (run_body (context_for F) F.locals (.store (.deref (.copy b) ty) (.copy y) ⨾ tail)
           l) post := by
-  obtain ⟨q,there,slot⟩ := installed _ _ _ slot
+  obtain ⟨q,there,_,slot⟩ := installed _ _ _ slot
   have target : Located F l (.deref (.copy b) ty) q output :=
     (Projection.base typeOf).locate there
   obtain ⟨_,before,after⟩ := slot sources init
@@ -330,6 +330,45 @@ private theorem store_at {o : Origin} {j b : Local} {ty : Ty} {w : Value} {tail 
   rintro _ rfl
   rw [← after]
   exact rest
+
+private theorem DropCalls.run {i a c code tail}
+    (typed : DropCalls F args homes a c code) (member : (i,a,c) ∈ homes)
+    (calls : Invocations D L claim args base (slots sources init))
+    (installed : Installed D base homes slots l)
+    (restSafe
+      : ∀ l',
+          Installed D base homes slots l'
+          → Triple L claim (slots sources init)
+              (run_body (context_for F) F.locals tail l') post)
+    : Triple L claim (slots sources init)
+        (run_body (context_for F) F.locals (code tail) l) post := by
+  induction typed generalizing l with
+  | done => exact restSafe l installed
+  | @call place path component off ptr dst callee name rest proj within ptrTy keepPtr
+      dstTy keepDst early depth resolve declared _ ih =>
+      obtain ⟨p,addr,⟨pos,fit⟩,_⟩ := installed _ _ _ member
+      let q := offset_by p off
+      have ptrType : HasType D (.scalar .non_null) (.ptr q) := by
+        apply address_type
+        · change 0 < p.address + off
+          omega
+        · change p.address + off < address_space D.target
+          omega
+      let next := Denotation.update l ptr (.ptr q)
+      have address := borrow_statement (proj.locate addr) ptrType ptrTy
+      rw [run_body]
+      simp only [late_method,is_some,reserving,bind_return address,and_then]
+      have actual : Origins base [.value] [.ptr q] := by
+        intro n o get
+        cases n with
+        | zero => obtain rfl := Option.some.inj get; exact ⟨_,rfl,trivial⟩
+        | succ n => simp at get
+      have contract := calls (CallSite.plain declared) (.cons ptrType .nil) actual
+      have read : Language.traverse (Denotation.read (context_for F) next) [.copy ptr] =
+          some [.ptr q] := by
+        simp [next,Language.traverse,Language.bind,Denotation.read,Denotation.update,eqb]
+      exact invoke_at (args := args) contract early (depth next) (resolve next) read dstTy
+        (fun _ _ _ => ih ((installed.preserve keepPtr).preserve keepDst))
 
 /-- Derive a whole stack arm by induction on its typed instructions.
     Only a successful result updates the destination's initialization bit. -/
@@ -411,6 +450,25 @@ theorem StackOps.run (ops : StackOps F args homes pc edge ret sources events bod
           (jump_to reg keep saved' bound normal)
       · intro l'' saved' _
         exact jump_to reg keep saved' unwind panic
+  | @diverge sources params regs events prep name callee dst result origins tail
+      gather early depth resolve site never dest =>
+      rw [← List.append_nil events] at valid
+      apply gather.run machine cells installed valid
+      intro l' _ _ vs read types actual _
+      apply invoke_at (args := args) (calls sources init site types actual) early
+        (depth l') (resolve l') read dest
+      intro v _ returns
+      rw [never] at returns
+      exact False.elim returns
+  | @dropCalls sources i a c code xs tail slot member steps _ ih =>
+      rw [reads_cons] at valid
+      obtain ⟨_,ready⟩ := (on_read (.inr rfl) slot).mp valid
+      have history : writes init ((i,⟨[],.move⟩) :: xs) = writes init xs := by
+        funext j
+        by_cases h : i = j <;> simp [writes,onLocal,h,wholeWrite]
+      rw [history] at jump
+      exact steps.run member (calls sources init) installed
+        (fun _ saved => ih saved ready jump)
   | @resume sources _ _ typeOf dest typed =>
       exact propagate_safe typeOf dest typed (exit sources init _ typed)
   | @returnValue sources y params regs events prep op origins gather dest safe compute =>
@@ -423,6 +481,9 @@ theorem StackOps.run (ops : StackOps F args homes pc edge ret sources events bod
       simp only [run_body,late_method,is_some,reserving,run_statement,Denotation.read,
         read,Language.bind]
       rfl
+  | @returnUnit sources result =>
+      have typed : HasType D F.result .unit := by rw [result]; exact ⟨rfl,_,rfl⟩
+      exact Triple.of_ret rfl (exit sources init .unit typed)
   | @test sources x events prep code arm origins gather test _ ih =>
       rw [← List.append_nil events] at valid jump
       rw [gather.writes] at jump
@@ -450,7 +511,7 @@ theorem StackOps.run (ops : StackOps F args homes pc edge ret sources events bod
   | @finish sources a x y ty result c bound slot typeOf layout tx resultTy dest wrap =>
       rw [reads_cons] at valid
       have ready := ((on_read (a := .move) (.inr rfl) bound).mp valid).1
-      obtain ⟨p,addr,home⟩ := installed _ _ _ slot
+      obtain ⟨p,addr,_,home⟩ := installed _ _ _ slot
       have loc : Located F l (.deref (.copy a) ty) p c := (Projection.base typeOf).locate addr
       rw [report,run_body]
       apply bind_when (read_home machine ready home loc layout tx)

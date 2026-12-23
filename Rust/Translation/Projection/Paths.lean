@@ -18,14 +18,25 @@ def scalarPlace (src : Rust.MIR.Function) (p : Place) : Bool :=
       | some .unit | some .bool | some (.int _) | some (.float _) => true
       | _ => false
 
--- Split a fallible call into two edge blocks after its statements.
--- Both evaluate the arguments. Only the successful edge writes a result.
-def sourceBlock (src : Rust.MIR.Function) (bb : Nat) : Option (Nat × Option Bool) := do
+def splitReportedUnwind (reported : Bool) (u : UnwindAction) : Bool :=
+  reported && (u matches .Cleanup _ | .Continue)
+
+-- Outcome-specific effects occur after the common statements. Both
+-- edges evaluate the operands. Only a successful call writes a result.
+def sourceBlock (src : Rust.MIR.Function) (bb : Nat)
+    (reported : BasicBlockId → Bool := fun _ => false)
+    : Option (Nat × Option Bool) := do
   let n := src.body.basicBlocks.size
   if bb < n then return (bb,none)
   let parent := (bb - n) / 2
   let b ← src.body.basicBlocks[parent]?
-  guard (b.terminator.kind matches .Call _ _ _ (some _) (.Cleanup _) ..)
+  let valid : Bool :=
+    match b.terminator.kind with
+    | .Call _ _ _ (some _) u .. =>
+        (u matches .Cleanup _) || splitReportedUnwind (reported parent) u
+    | .Drop _ _ u _ none => splitReportedUnwind (reported parent) u
+    | _ => false
+  guard valid
   return (parent,some ((bb - n) % 2 == 0))
 
 def outcomes (src : Rust.MIR.Function) (b : BasicBlock) (next : Nat) (u : UnwindAction)
@@ -66,6 +77,13 @@ def readAt {α : Type} (src : Rust.MIR.Function) (visit : Visitor α)
   if let .Assign dst (.Discriminant p) := st then
     if let some tag := statePlace src p then
       return (← visit tag .copy) ++ (← visit dst .write)
+    -- A tag read through a reference observes the referent's variant.
+    if p.projection matches #[.Deref] then
+      return (← visit p .inspect) ++ (← visit dst .write)
+  if let .Assign dst (.CopyForDeref p@⟨i,#[.Deref,.Field 0 _]⟩) := st then
+    if let some (.ref _ box) := src.body.locals[i]?.bind (src.types[·]?) then
+      if src.types[box]? matches some (.boxed _) then
+        return (← visit p .inspect) ++ (← visit dst .write)
   readStatement visit key st
 
 def inStorage (managed live : List LocalId) (p : Place) : Bool :=
@@ -82,7 +100,7 @@ def liveVisit {α : Type} (visit : Visitor α) (managed live : List LocalId) : V
     guard (inStorage managed live p)
     visit p access
 
--- Storage boundaries belong to the common prefix of a fallible call.
+-- Storage boundaries belong to the common prefix of a call or drop.
 -- Its edge blocks begin with the final stack of that prefix.
 def beforeTerm {α : Type} (original : Body) (src : Rust.MIR.Function)
     (visit : Visitor α) (parent offset : Nat) (onEdge : Bool) (b : BasicBlock)
@@ -127,8 +145,9 @@ def statementEvents {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
 
 def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
     (visit : Visitor α) (bb : BasicBlockId) (original : Body := src.body)
+    (reported : BasicBlockId → Bool := fun _ => false)
     : Option (List α × List BasicBlockId) := do
-  let (parent,branch) ← sourceBlock src bb
+  let (parent,branch) ← sourceBlock src bb reported
   let b ← src.body.basicBlocks[parent]?
   guard (parent != 0 || !b.cleanup)
   let (before,visit) ←
@@ -157,7 +176,16 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
         pure (← readOperand visit test,← outcomes src b next unwind)
     | .Drop p next unwind _ none => do
         let action := if withContracts && savedChild src p then Access.destroy else .move
-        pure (← visit p action,← outcomes src b next unwind)
+        let targets ← outcomes src b next unwind
+        if splitReportedUnwind (reported parent) unwind then
+          match branch with
+          | none =>
+              let start := src.body.basicBlocks.size + 2 * parent
+              pure ([],[start,start + 1])
+          | some normal =>
+              pure (← visit p action,if normal then [next] else targets.drop 1)
+        else
+          pure (← visit p action,targets)
     | .SwitchInt test arms => do
         let reads ← readOperand visit test
         let cases := arms.cases.toList.map fun (.Case _ next) => next
@@ -218,12 +246,15 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
             | _ => []
           pure (reads.flatten,targets)
         let targets ← outcomes src b next unwind
-        match targets,branch with
-        | [_,_],none =>
-            let start := src.body.basicBlocks.size + 2 * parent
-            pure ([],[start,start + 1])
-        | [_,handler],some false => pure (reads.flatten,[handler])
-        | _,_ => pure (reads.flatten ++ (← visit dest .write),[next])
+        if targets.length == 2 || splitReportedUnwind (reported parent) unwind then
+          match branch with
+          | none =>
+              let start := src.body.basicBlocks.size + 2 * parent
+              pure ([],[start,start + 1])
+          | some false => pure (reads.flatten,targets.drop 1)
+          | some true => pure (reads.flatten ++ (← visit dest .write),[next])
+        else
+          pure (reads.flatten ++ (← visit dest .write),[next])
     | .Call fn args dest (some next) unwind _ _ => do
         -- For scalar signatures a function pointer cannot transport a loan.
         -- Evaluate the callee before the arguments, just as in the typed body.
@@ -336,5 +367,18 @@ def checkPlaces (f : Rust.MIR.Function) (check : Visitor Unit) : Option Unit := 
   for bb in [:3 * src.body.basicBlocks.size] do
     if (sourceBlock src bb).isSome then
       let _ ← projectBlock true src check bb f.body
+
+-- A folded compiler temporary must be absent from every remaining use,
+-- including an index operand and a use on a cleanup edge.
+def unusedTemps (f : Rust.MIR.Function) (temps : Array LocalId) : Option Unit :=
+  checkPlaces f
+    fun p _ => do
+      guard
+        (!temps.contains p.localId
+          && p.projection.all
+              fun
+              | .Index i => !temps.contains i
+              | _ => true)
+      return []
 
 end Rust.Translation.Projection

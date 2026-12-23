@@ -93,13 +93,41 @@ deriving DecidableEq
 -- for one result enumerate possible shared references. Constraints
 -- name the input slots and their required lifetimes.
 structure Route where
-  inputs : List Input
+  arguments : List Input
   dest : Slot
   links : List (Slot × Slot)
   requires : List (Slot × Requirement) := []
   inactive : List Slot := []
   constants : List (Slot × Duration) := []
+  -- An effect with no result has at least one operand. With no operands
+  -- or result there is no reference flow to record.
+  effectInput : Option Input := none
 deriving DecidableEq
+
+def Route.inputs (r : Route) := r.effectInput.toList ++ r.arguments
+
+@[simp]
+theorem Route.inputs_mk (args dest links requires inactive constants effect)
+    : (Route.mk args dest links requires inactive constants effect).inputs
+      = effect.toList ++ args :=
+  rfl
+
+abbrev Route.writesResult (r : Route) := r.effectInput.isNone
+
+theorem Route.writes_of_inputs_nil {r : Route} (h : r.inputs = [])
+    : r.writesResult = true := by
+  cases w : r.effectInput <;> simp_all [Route.inputs]
+
+abbrev Route.underResult (r : Route) (slot : Slot) :=
+  if r.writesResult then Under r.dest slot else False
+
+theorem Route.under_of_underResult {r : Route} {s : Slot} (h : r.underResult s)
+    : Under r.dest s := by
+  cases w : r.writesResult <;> simp_all
+
+theorem Route.writes_of_underResult {r : Route} {s : Slot} (h : r.underResult s)
+    : r.writesResult = true := by
+  cases w : r.writesResult <;> simp_all
 
 def Route.views (r : Route) (s : Slot) : Option Reborrows :=
   r.requires.findSome?
@@ -130,15 +158,21 @@ def Route.lasting (r : Route) (mutable : Bool) :=
 def Route.threads (r : Route) :=
   r.constants.filterMap fun (s,d) => if d = .thread then some s else none
 
-def Route.events (r : Route) :=
-  r.inputs.map Input.event ++ [(r.dest.1,⟨r.dest.2,.write⟩)]
+@[simp]
+def Route.resultEvents (r : Route) : List Event :=
+  if r.writesResult then [(r.dest.1,⟨r.dest.2,.write⟩)] else []
 
-def Route.promote (i : Local) : Route := ⟨[],(i,[]),[],[],[],[((i,[]),.program)]⟩
+def Route.events (r : Route) := r.inputs.map Input.event ++ r.resultEvents
+
+theorem Route.events_ne_nil (r : Route) : r.events ≠ [] := by
+  cases effect : r.effectInput <;> simp [Route.events,Route.inputs,effect]
+
+def Route.promote (i : Local) : Route := ⟨[],(i,[]),[],[],[],[((i,[]),.program)],none⟩
 
 def Route.threadLocal (i : Local) : Route :=
-  ⟨[],(i,[]),[],[],[],[((i,[]),.thread)]⟩
+  ⟨[],(i,[]),[],[],[],[((i,[]),.thread)],none⟩
 
 def direct (i j : Local) (move : Bool) : Route :=
-  ⟨[⟨(i,[]),move⟩],(j,[]),[((i,[]),(j,[]))],[],[],[]⟩
+  ⟨[⟨(i,[]),move⟩],(j,[]),[((i,[]),(j,[]))],[],[],[],none⟩
 
 end Rust.Borrow.Flow

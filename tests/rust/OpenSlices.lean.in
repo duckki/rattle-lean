@@ -46,7 +46,7 @@ private def fn := (translated.lower[0]?.join).get (by decide +kernel)
 private def src := (facts 0).source c 0 (some fn)
 private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
 
-private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[]⟩
+private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[],none⟩
 private def start : List Step :=
   [.route metadata,.read 1 [] false,.read 3 [] false,.write 4 [],.read 4 [] true]
 private def finish : List Step :=
@@ -536,7 +536,7 @@ private def fn := (translated.lower[1]?.join).get (by decide +kernel)
 private def src := (facts 0).source c 1 (some fn)
 private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
 
-private def metadata : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+private def metadata : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[],none⟩
 private def start : List Step :=
   [.inspect 0 [],.write 3 [],.route metadata,.read 1 [] false,.read 4 [] false,.write 5 [],.read 5 [] true]
 private def finish : List Step :=

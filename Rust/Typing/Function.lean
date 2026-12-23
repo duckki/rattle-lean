@@ -2,6 +2,8 @@
 module
 
 public import Rust.Typing.References.Dispatch
+public import Rust.Typing.References.Nested
+public import Rust.Typing.References.Exchange
 public import Rust.Typing.Storage.Stack
 public import Rust.Typing.Storage.Dispatch
 public import Rust.Typing.Storage.Frame
@@ -23,6 +25,8 @@ inductive Inputs where
   | values
   | registers (args : RegisterTypes)
   | structured (params : Storage.Parameters)
+  | cell (source : Local) (offset : Nat)
+  | exchange (effect : Exchange)
 
 abbrev Inputs.reference (i : Local) (cap : Bool) (fields : List (Nat × Concrete)) :=
   Inputs.registers (.one i cap fields)
@@ -45,6 +49,7 @@ def args : Inputs → RegisterTypes
   | .values => .empty
   | .registers a => a
   | .structured p => p.args
+  | .cell .. | .exchange .. => .empty
 
 def sources : Inputs → Storage.Sources
   | .structured p => p.sources
@@ -57,6 +62,7 @@ def Matches (inputs : Inputs) (F : Frame D) (src : Source) (f : Language.Functio
   | .values => True
   | .registers a => ReferenceParameters F src f a
   | .structured p => p.Matches F src f
+  | .cell .. | .exchange .. => False
 
 end Inputs
 
@@ -79,6 +85,17 @@ inductive WellTyped (F : Frame D) (src : Source) (f : Language.Function)
       → Operations F f src args (fun _ _ _ => False) initialLocations
           (actions 0 events table) f.body
       → WellTyped F src f (.registers args)
+  | loadCell {i off events}
+    : i < f.parameters.length → local_type F i = some (.scalar .non_null)
+      → F.result = .scalar .non_null
+      → src.accesses f 0 = some (events,[])
+      → LoadCell F i off events f.body
+      → WellTyped F src f (.cell i off)
+  | exchange {effect}
+    : f.parameters.length = 2
+      → local_type F 0 = some pointerType → local_type F 1 = some pointerType
+      → F.result = effect.resultType → ExchangeBody F src f effect
+      → WellTyped F src f (.exchange effect)
   | dispatch {args pc arms count} {offsets : Nat → Locations → Prop}
     : ReferenceParameters F src f args
       → f.body = (toBlock pc 0 ⨾ .loop (Transfers.dispatch pc arms) ⨾ .skip) → 0 < count
@@ -107,11 +124,19 @@ inductive ValidInputs (laws : HolderLaws Z) (s : Checker.State) (around : Around
   | structured {p Q P}
     : Storage.ParameterInput Z s around f p Q P
       → ValidInputs laws s around goal f (.structured p)
+  | cell {i off P}
+    : CellInput Z s around f i off P → ValidInputs laws s around goal f (.cell i off)
+  | exchange {effect}
+    : ExchangeInput Z s around f effect
+      → ValidInputs laws s around goal f (.exchange effect)
 
 /-- A plain call has the carried resources. A declared cell call may also
     use the indicated arguments' cells, which it must restore. -/
 def SoundCalls (Z : Scene D S) : Inputs → Prop
-  | .values => True
+  | .values | .cell .. => True
+  | .exchange effect =>
+      effect.contract (D := D) S.logic (Rattle.Typing.activation S Z.typing).claim
+        Z.typing.carried
   | inputs =>
       let claim := (Rattle.Typing.activation S Z.typing).claim
       CallContracts D S.logic claim inputs.args Z.typing.carried

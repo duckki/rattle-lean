@@ -45,7 +45,7 @@ private def src := (facts 0).source crate 0
 private def fn := {(linkedFunction crate 0).get (by decide +kernel) with parameters := []}
 
 private def transfer : Route :=
-  ⟨[⟨(1,[]),true⟩],(0,[]),[],[],[],[((0,[]),.fresh)]⟩
+  ⟨[⟨(1,[]),true⟩],(0,[]),[],[],[],[((0,[]),.fresh)],none⟩
 
 -- A copied input cannot supply the ownership consumed by Box::leak.
 #guard (routesAt (leak (.Copy ⟨1,#[]⟩)) {} 1).isNone

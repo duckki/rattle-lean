@@ -1,0 +1,236 @@
+-- Local: Borrow a field from a Box containing a mutable reference on Rust 1.100.1.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.BorrowSafety.Overlap
+import Checks.RustBounds
+
+namespace BoxedReferences
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Tests.Rust.Bounds
+open Rattle.Language (local_types)
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 16384
+
+private def crate := rust_crate% "boxed_references.json"
+private def lowered := (linkedFunction crate 0).get (by decide +kernel)
+private theorem arity : lowered.parameters.length = 1 := by decide +kernel
+
+private def owner : Slot := (0,[])
+private def header : Path := .behind :: field 0
+private def member : Path := .behind :: field 1 ++ field 0
+private def stored : Slot := (0,member)
+
+private def copying (i : Nat) (p : Path) : Bool := decide (3 ≤ i ∧ i ≤ 13 ∧ p = [])
+private def writable (i : Nat) (p : Path) : Bool := decide (i = 0 ∧ p = member)
+
+-- Region 0 is the box receiver, 1 is the stored reference and 2 is the
+-- shorter result. The result's nested component retains region 1.
+private def facts (long : Bool) : BorrowEvidence where
+  permissions i p := ⟨copying i p,writable i p⟩
+  outlives i := i = 0
+  info :=
+    {
+      regions :=
+        {
+          region :=
+            fun s =>
+              if s == owner then
+                some 0
+              else if s == stored || s == (1,[.behind]) then
+                some 1
+              else if s == (1,[]) then
+                some (if long then 1 else 2)
+              else
+                none
+          bound := fun a b => (a = 1 ∧ b = 0) ∨ (a = 0 ∧ b = 2)
+        }
+    }
+
+private def src (long : Bool) := (facts long).source crate 0
+private def read (i : Nat) := Step.read i [] false
+private def bindLocal (i : Nat) := Step.write i []
+
+private def alignment : List Step :=
+  [
+    .inspect 0 header,
+    bindLocal 3,
+    read 3,
+    bindLocal 4,
+    read 4,
+    bindLocal 5,
+    bindLocal 6,
+    read 5,
+    read 6,
+    bindLocal 7,
+    read 7,
+    bindLocal 8,
+    read 8
+  ]
+
+private def nullCheck : List Step :=
+  [
+    read 3,
+    bindLocal 9,
+    read 9,
+    bindLocal 10,
+    read 10,
+    bindLocal 11,
+    read 11,
+    bindLocal 12,
+    read 12,
+    bindLocal 13,
+    read 13
+  ]
+
+private def loan : Loan := ⟨0,1,13,member,true⟩
+private def ret : List Step := [.borrow loan,.giveBack 1]
+private def trace := alignment ++ (nullCheck ++ ret)
+
+private theorem row0 (long : Bool)
+    : (src long).accesses lowered 0 = some (alignment.flatMap Step.source,[1]) := by
+  cases long <;> decide +kernel
+
+private theorem row1 (long : Bool)
+    : (src long).accesses lowered 1 = some (nullCheck.flatMap Step.source,[2]) := by
+  cases long <;> decide +kernel
+
+private theorem row2 (long : Bool)
+    : (src long).accesses lowered 2 = some (ret.flatMap Step.source,[]) := by
+  cases long <;> decide +kernel
+
+private def entry (r : Bool) := initialAt (src r) 1
+private def issued (r : Bool) := issue (entry r) loan false
+private def old (s : Slot) : Origin := ⟨some (.input s),[],true⟩
+private def outer : Origin := ⟨some (.input owner),[13],true⟩
+
+theorem component_origins
+    : (issued false).lookup (1,[]) = some outer
+      ∧ (issued false).lookup (1,[.behind]) = some (old stored) := by
+  with_unfolding_all exact ⟨rfl,rfl⟩
+
+private theorem ownerReady (exclusive : Bool)
+    : ViaSlot (src false) (entry false) owner exclusive :=
+  ⟨
+    old owner,
+    true,
+    by with_unfolding_all rfl,
+    ⟨rfl,by simp [old]⟩,
+    by decide +kernel,
+    fun _ => rfl
+  ⟩
+
+private theorem passesAlignment
+    : Follows (src false) lowered (entry false) alignment
+      ∧ alignment.foldl Flow.update (entry false) = entry false := by
+  obtain ⟨flow,keeps⟩ := scalarChecks (src := src false) (f := lowered) (entry false) (alignment.drop 1) (by decide +kernel)
+  refine ⟨⟨?_,flow⟩,keeps⟩
+  exact (ite_eq_right (by decide +kernel : ¬ (src false).contains 0 header = true)).mpr
+    ⟨by decide +kernel,ownerReady false,trivial⟩
+
+private theorem resultKind {p : Path} {m : Bool} (h : (src false).kind (1,p) = some m)
+    : (p = [] ∨ p = [.behind]) ∧ m = true := by
+  cases p with
+  | nil =>
+      have ref : (src false).kind (1,[]) = some true := by decide +kernel
+      rw [ref] at h
+      exact ⟨.inl rfl,(Option.some.inj h).symm⟩
+  | cons a p =>
+      have fs : (src false).fields 1 = [([.behind],true)] := by decide +kernel
+      change List.lookup (a :: p) ((src false).fields 1) = some m at h
+      rw [fs] at h
+      by_cases path : a :: p = [.behind]
+      · rw [path] at h
+        exact ⟨.inr path,(Option.some.inj h).symm⟩
+      · have different : (a :: p == [.behind]) = false := by simpa using path
+        simp [List.lookup,different] at h
+
+private theorem passesReturn : Follows (src false) lowered (entry false) ret := by
+  have shorter : Outlives (src false).regions 0 2 := .declared (.inr ⟨rfl,rfl⟩)
+  refine ⟨
+    ⟨rfl,by decide,by decide +kernel,⟨ownerReady true,trivial⟩,⟨0,rfl,shorter⟩⟩,
+    ?_,
+    trivial
+  ⟩
+  rw [Flow.Allowed,arity]
+  refine ⟨rfl,?_⟩
+  intro p m h
+  obtain ⟨(rfl|rfl),rfl⟩ := resultKind h
+  · refine ⟨outer,.input owner,component_origins.1,⟨rfl,?_⟩,rfl,by decide,rfl,⟨0,rfl,shorter⟩⟩
+    exact fun k mem => (List.mem_singleton.mp mem).symm ▸ ⟨loan,rfl⟩
+  · exact ⟨old stored,.input stored,component_origins.2,⟨rfl,by simp [old]⟩,
+      rfl,by decide,rfl,⟨1,rfl,.refl _⟩⟩
+
+theorem borrow_safe : Rust.BorrowSafe (src false) lowered := by
+  refine line (a := alignment) (b := nullCheck) (c := ret) (js := [1]) (ks := [2])
+    (by simp) (by simp) ?_ ?_ ?_
+  · refine ⟨fun b => b = 0 ∨ b = 1 ∨ b = 2,.inl rfl,?_⟩
+    have cap (xs : List Step) (h : (xs.flatMap Step.events).all (·.1 < (local_types lowered).length)) :=
+      fun i u mem => of_decide_eq_true (List.all_eq_true.mp h (i,u) mem)
+    rintro _ (rfl|rfl|rfl)
+    · exact ⟨alignment,[1],rfl,row0 false,by simp,cap _ (by decide +kernel),by simp [alignment,read,bindLocal],
+        by decide +kernel,by simp⟩
+    · exact ⟨nullCheck,[2],rfl,row1 false,by simp,cap _ (by decide +kernel),by simp [nullCheck,read,bindLocal],
+        by decide +kernel,by simp⟩
+    · refine ⟨ret,[],rfl,row2 false,by simp,cap _ (by decide +kernel),?_,by decide +kernel,?_⟩
+      · intro i mem
+        simp [ret] at mem
+        obtain rfl := mem
+        exact ⟨rfl,rfl⟩
+      · simp [arity,ret]
+  · rw [Flow.initial,arity]
+    change Follows (src false) lowered (entry false) (alignment ++ (nullCheck ++ ret))
+    obtain ⟨flow,align⟩ := passesAlignment
+    obtain ⟨checks,preserved⟩ := scalarChecks (src := src false) (f := lowered) (entry false) nullCheck (by decide +kernel)
+    rw [follows_append,align,follows_append,preserved]
+    exact ⟨flow,checks,passesReturn⟩
+  · intro i bound
+    rw [arity]
+    have all : (List.range (local_types lowered).length).all (fun i =>
+        localCheck (copying i) (writable i) (decide (i < 1)) (uses trace i)) := by decide +kernel
+    exact checkedLocal (List.all_eq_true.mp all i (List.mem_range.mpr bound))
+
+private theorem tooLong : ¬ Outlives (src true).regions 0 1 := by
+  intro longer
+  have preserve {a b} (bound : Outlives (src true).regions a b) : a ≠ 1 → b ≠ 1 := by
+    induction bound with
+    | refl => exact id
+    | declared h => rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide
+    | trans _ _ ih jh => exact jh ∘ ih
+  exact preserve longer (by decide) rfl
+
+theorem extended_result_rejected : ¬ Rust.BorrowSafe (src true) lowered := by
+  rintro ⟨g,⟨⟨live,start,rows⟩,follows⟩,_⟩
+  obtain ⟨a,js,g0,raw0,next0,_,_,routes0,_⟩ := rows 0 start
+  obtain ⟨events0,rfl⟩ := Prod.mk.inj (Option.some.inj (raw0.symm.trans (row0 true)))
+  obtain ⟨b,ks,g1,raw1,next1,_,_,routes1,_⟩ := rows 1 (next0 1 (.head _))
+  obtain ⟨events1,rfl⟩ := Prod.mk.inj (Option.some.inj (raw1.symm.trans (row1 true)))
+  obtain ⟨c,stop,g2,raw2,_,_,_,_,_⟩ := rows 2 (next1 2 (.head _))
+  obtain ⟨events2,rfl⟩ := Prod.mk.inj (Option.some.inj (raw2.symm.trans (row2 true)))
+  have flow := follows _ (.edge g0 (.head _) (.edge g1 (.head _) (.stop g2 (List.prefix_refl _))))
+  rw [follows_append,Flow.initial,arity] at flow
+  have empty0 : routing a 0 = [] := Option.some.inj (routes0.symm.trans (by decide +kernel))
+  have first := observations_unchanged flow.1 (events0 ▸ (by decide +kernel)) empty0 (fun _ => rfl)
+  rw [first,follows_append] at flow
+  have empty1 : routing b 0 = [] := Option.some.inj (routes1.symm.trans (by decide +kernel))
+  have second := observations_unchanged flow.2.1 (events1 ▸ (by decide +kernel)) empty1 (fun _ => rfl)
+  rw [second] at flow
+  have issue := leading_exclusive flow.2.2 events2 (fun _ => rfl)
+  have fits := issue.2.2.2.2
+  change (src true).regions.Satisfies (some (.input owner)) (some 1) at fits
+  obtain ⟨n,name,bound⟩ := fits
+  change some 0 = some n at name
+  cases name
+  exact tooLong bound
+
+-- Keep the compiler's Box temporary live after the borrow. The rewrites
+-- may remove it only when the pointer capture is its sole use.
+private def reusedTemp : Rust.MIR.Function :=
+  Id.run do
+    let mir := crate[0]'(by decide +kernel)
+    let some cast := mir.body.basicBlocks[0]?.bind (·.statements[1]?) | return mir
+    let blocks :=
+      mir.body.basicBlocks.modify 2 fun b => {b with statements := b.statements.push cast}
+    return {mir with body := {mir.body with basicBlocks := blocks}}
+
+example : sourceEvents reusedTemp (facts false).info 2 = none := by decide +kernel
+
+end BoxedReferences

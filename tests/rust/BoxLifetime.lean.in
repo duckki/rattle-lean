@@ -15,7 +15,7 @@ private def fn :=
   {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.non_null]}
 private def payload : Slot := (1,field 1)
 private def input : Slot := (0,[])
-private def pack : Route := ⟨[⟨input,true⟩],(1,[]),[(input,payload)],[],[],[]⟩
+private def pack : Route := ⟨[⟨input,true⟩],(1,[]),[(input,payload)],[],[],[],none⟩
 private def graph : Graph Step
   | 0 => some ([.route pack],[1])
   | 1 => some ([.giveBack 1],[])

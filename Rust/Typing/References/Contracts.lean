@@ -43,6 +43,9 @@ def ResultRule.Holds (D : Declarations) (result : Concrete) (vs : List Value) (w
   | .reportAlias payload n =>
       ∃ r, w = outcome result r ∧ ∀ a, r = some a → HasType D payload a ∧ vs[n]? = some a
 
+/-- The callee has no normal result under this contract. -/
+def ResultRule.never : ResultRule := .related fun _ _ => False
+
 /-- Each pair identifies an argument position in the callee and the
     caller parameter whose reference supplies that argument. -/
 structure CellCall where
@@ -97,17 +100,23 @@ inductive ArgumentTypes (D : Declarations) : List Concrete → List Value → Pr
 def ResultRule.project (n off : Nat) : ResultRule :=
   .related fun vs w => ∃ p, vs[n]? = some (.ptr p) ∧ w = .ptr (offset_by p off)
 
-/-- The result contract fixes the arity, type and origin of each component. -/
-def ResultRule.product (D : Declarations) (parent : Concrete)
+/-- The result contract fixes the variant, arity, type and origin of each component. -/
+def ResultRule.variant (D : Declarations) (parent : Concrete) (tag : Nat)
     (fields : List (Concrete × ResultRule))
     : ResultRule :=
   .related
     fun vs w =>
       ∃ ws,
-        w = .aggregate parent 0 (to_values ws)
+        w = .aggregate parent tag (to_values ws)
         ∧ ArgumentTypes D (fields.map Prod.fst) ws
         ∧ ∀ (i : Nat) (f : Concrete × ResultRule),
             fields[i]? = some f → ∃ v, ws[i]? = some v ∧ f.2.Holds D f.1 vs v
+
+/-- A product uses the sole variant of its aggregate. -/
+def ResultRule.product (D : Declarations) (parent : Concrete)
+    (fields : List (Concrete × ResultRule))
+    : ResultRule :=
+  .variant D parent 0 fields
 
 /-- Select one complete outcome, including all fields of a product. -/
 def ResultRule.choice (D : Declarations) (result : Concrete) (rules : List ResultRule)

@@ -190,7 +190,7 @@ private theorem Operations.no_binding {args edge}
   induction ops with
   | @borrow _ _ _ _ m => intro _ _ _ h; cases m <;> cases h
   | @ret _ m => intro _ _ _ h; cases m <;> cases h
-  | activate | load | jump | forward | routedCall => intro _ _ _ h; cases h
+  | activate | load | jump | forward | routedCall | diverge => intro _ _ _ h; cases h
   | assign input _ plain _ _ | call _ _ _ _ input _ plain _ _ =>
       apply input.no_binding
       intro _ _ _ h _; cases h; exact plain

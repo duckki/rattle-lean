@@ -222,25 +222,32 @@ private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Env
           simp only [writeThrough] at eq
           split at eq
           · exact h _ _ eq
+          let slot := (if r.writesResult then view env r.dest else id) s
+          change (route env r).lookup slot = some o at eq
           simp only [Route.lasting,List.append_eq_nil_iff] at empty
           simp only [route,empty.1,List.not_mem_nil,↓reduceIte] at eq
-          split at eq
-          · exact h _ _ eq
-          · split at eq
-            · split at eq
-              · rename_i present
-                cases eq
-                refine ⟨by simp,?_⟩
-                rintro rfl
-                have no : r.statics = [] := empty.2
-                rw [no] at present
-                contradiction
-              · split at eq
-                · cases eq; simp
+          cases found : r.links.find? (fun pair => pair.2 == slot) with
+          | some pair => exact h _ _ (by simpa only [found] using eq)
+          | none =>
+              simp only [found] at eq
+              by_cases result : r.underResult slot
+              · rw [ite_eq_left result] at eq
+                by_cases present : slot ∈ r.statics
+                · rw [ite_eq_left present] at eq
+                  cases eq
+                  refine ⟨by simp,?_⟩
+                  rintro rfl
+                  have no : r.statics = [] := empty.2
+                  rw [no] at present
+                  contradiction
+                · rw [ite_eq_right present] at eq
+                  split at eq
+                  · cases eq; simp
+                  · contradiction
+              · rw [ite_eq_right result] at eq
+                split at eq
                 · contradiction
-            · split at eq
-              · contradiction
-              · exact h _ _ eq
+                · exact h _ _ eq
       | _ => exact h
 
 /-- Each unconditional reference in a returned product must independently satisfy

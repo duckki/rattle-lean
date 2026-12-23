@@ -2,10 +2,16 @@
 import Rust.Tools.Import
 import Rust.Translation.Projection.Borrow
 import Rust.Proofs.BorrowSafety.Overlap
+import Rust.Proofs.Compatibility.Boundary
 
 namespace Lifetimes
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
 open Rattle.Language (Function local_types)
+open Rattle.Language (Body Declarations Concrete)
+open scoped Rattle.Language
+open Rattle.Sep.Statements Rust.References
+open Rust.Transfers (FrameMatches)
+open Rattle Rattle.Checker Rattle.Triples.State Rattle.Ownership
 set_option maxHeartbeats 3000000
 
 private def crate := rust_crate% "lifetimes.json"
@@ -34,6 +40,34 @@ private def facts (i result : Nat) : BorrowEvidence where
 
 private def src (i result : Nat) := (facts i result).source crate i
 private def old (p : Path) : Origin := ⟨some (.input (0,p)),[],true⟩
+
+private abbrev ptr := Concrete.scalar .non_null
+
+private def loadCellBody (scratch dest : Nat) (tail : Body) : Body :=
+  .assign scratch (.load (.deref (.copy 0) .non_null))
+    ⨾ .assign dest (.operand (.copy scratch)) ⨾ tail
+
+private def returnCellBody := loadCellBody 2 1 (.return (.copy 1) ⨾ .skip)
+
+private theorem pointerLocal {D : Declarations} {F : Frame D} {f : Function} {i : Nat}
+    (locals : F.locals = local_types f) (type : (local_types f)[i]? = some .non_null)
+    : local_type F i = some ptr := by
+  rw [local_type,locals,type]
+  rfl
+
+private theorem pointerResult {D : Declarations} {F : Frame D} {f : Function}
+    (type : f.result = .non_null)
+    (result : Denotation.concrete (context_for F) f.result = some F.result)
+    : F.result = ptr := by
+  rw [type] at result
+  exact (Option.some.inj result).symm
+
+section
+variable {C : Type} {D : Declarations} {interpret : C → Pred C} {claims : RunClaims}
+  {api : Rust.Boundary.Interface}
+  {base : Scene D (Stored.setting interpret D claims (Rust.Boundary.contracts C D api))}
+  {st : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+  {laws : HolderLaws (Rust.Boundary.scene base)} {P : Rattle.Language.Value → Pred C}
 
 private theorem via {s : Source} {p : Path} {m b : Bool} (k : s.kind (0,p) = some m)
     (ex : b = true → m = true) : ViaSlot s (initialAt s 1) (0,p) b :=
@@ -78,6 +112,18 @@ private theorem no_extension (i : Nat) :
     | trans _ _ ih jh => exact jh ∘ ih
   exact mono out (by decide) rfl
 
+private def resultLifetime (long : Bool) : Nat := if long then 1 else 2
+
+private theorem compareLifetimes {i : Nat} {f : Function}
+    (short : Rust.BorrowSafe (src i 2) f) (tooLong : ¬ Rust.BorrowSafe (src i 1) f)
+    (long : Bool)
+    : Rust.BorrowSafe (src i (resultLifetime long)) f ↔
+      Outlives (src i (resultLifetime long)).regions 0 (resultLifetime long) := by
+  cases long
+  · exact ⟨fun _ => .declared (.inr ⟨rfl,rfl⟩),fun _ => short⟩
+  · exact ⟨fun safe => False.elim (tooLong safe),
+      fun bound => False.elim (no_extension i ⟨0,rfl,bound⟩)⟩
+
 namespace Direct
 private def f := (linkedFunction crate 0).get (by decide +kernel)
 private def steps : List Step := [.borrow (loan 1),.giveBack 1]
@@ -119,6 +165,36 @@ theorem too_long : ¬ Rust.BorrowSafe (src 0 1) f := by
   have ok := first_loan safe raw
   rw [Flow.initial,arity] at ok
   exact no_extension 0 (ok.2.2.2.2.2.2 _ (.head _))
+
+theorem typed {D : Declarations} (F : Frame D) (long : Bool)
+    (locals : F.locals = local_types f) (ret : F.result = ptr)
+    : Rust.WellTyped F (src 0 (if long then 1 else 2)) f (.cell 0 0) := by
+  refine .loadCell (events := [(0,⟨[.behind,.behind],.lend 1⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)])
+    (by decide +kernel) (pointerLocal locals (by decide +kernel)) ret ?_ ?_
+  · cases long <;> decide +kernel
+  · rw [show f.body = returnCellBody by decide +kernel]
+    exact .load (t := 2) (j := 1) (CellRead.lend 1)
+      (pointerLocal locals (by decide +kernel)) (pointerLocal locals (by decide +kernel)) .direct
+
+theorem entry_safe
+    (frame : FrameMatches (Rust.Boundary.scene base) st around f)
+    (input : ReferenceTo (Rust.Boundary.scene base) st 0 (NestedReference D P))
+    : Safe laws st around goal (.about .to_go_on (.before_body f.body .in_function)) :=
+  Rust.Compatibility.memory_type_soundness
+    (typed _ false frame.locals (pointerResult (by decide +kernel) frame.result))
+    shorten (.cell ⟨frame,input,FitsOffset.base⟩) trivial
+
+theorem lifetime_comparison (long : Bool)
+    (frame : FrameMatches (Rust.Boundary.scene base) st around f)
+    (holder : ReferenceTo (Rust.Boundary.scene base) st 0 (NestedReference D P))
+    : Safe laws st around goal (.about .to_go_on (.before_body f.body .in_function))
+      ∧ (Rust.BorrowSafe (src 0 (resultLifetime long)) f ↔
+        Outlives (src 0 (resultLifetime long)).regions 0 (resultLifetime long)) := by
+  have input : Rust.Boundary.InputsAt (Rust.Boundary.scene base) st around f (.cell 0 0) :=
+    .cell ⟨frame,holder,FitsOffset.base⟩
+  exact ⟨Rust.Compatibility.cell_entry_of_typing
+    (typed _ long frame.locals (pointerResult (by decide +kernel) frame.result)) input.valid,
+    compareLifetimes shorten too_long long⟩
 
 end Direct
 
@@ -184,13 +260,101 @@ example : ¬ CanIssue (src 1 1) (consume (before 1) (0,[])) take := by
   intro ok
   exact no_extension 1 (ok.2.2.2.2.2.2 _ (.head _))
 
+theorem typed {D : Declarations} (F : Frame D) (long : Bool) (off : Nat)
+    (locals : F.locals = local_types f) (ret : F.result = ptr)
+    (fieldProjection : Projection F 2 (.field_of (.deref (.copy 2) (.generic 2)) 0 1)
+      (.behind :: field 1) (.scalar (.int .u32)) off)
+    : Rust.WellTyped F (src 1 (if long then 1 else 2)) f (.cell 0 off) := by
+  refine .loadCell (events := steps.flatMap Step.source)
+    (by decide +kernel) (pointerLocal locals (by decide +kernel)) ret ?_ ?_
+  · cases long <;> decide +kernel
+  · let body := loadCellBody 3 2
+      (.assign 1 (.address_of (.field_of (.deref (.copy 2) (.generic 2)) 0 1))
+        ⨾ .return (.copy 1) ⨾ .skip)
+    rw [show f.body = body by decide +kernel]
+    exact .load (t := 3) (j := 2) (CellRead.lend 1)
+      (pointerLocal locals (by decide +kernel)) (pointerLocal locals (by decide +kernel))
+      (.project (j := 1) (key := 2) fieldProjection (pointerLocal locals (by decide +kernel)))
+
+private def lowered := (Rust.translate crate).toOption.get (by decide +kernel)
+
+-- Use the translated declaration list for the kernel's layout computation.
+private def decls : Declarations :=
+  { lowered.program.declarations with
+    types := fun i => do
+      let d ← lowered.declarations.find? (fun item => item.id == i)
+      match d.item with
+      | .type_definition t => some t
+      | _ => none }
+private def inst := (Rattle.Language.instantiate decls f.generics []).get (by decide +kernel)
+
+-- Derive the byte offset from the translated tuple declaration.
+private theorem projection {F : Frame decls} (env : F.environment = inst)
+    : Projection F 2 (.field_of (.deref (.copy 2) (.generic 2)) 0 1)
+        (.behind :: field 1) (.scalar (.int .u32)) 4 := by
+  let u32 := Concrete.scalar (.int .u32)
+  let pair := Concrete.instance_of 4 (Rattle.Language.to_args [u32,u32])
+  let shape := (Rattle.Language.shape_of decls pair).get (by decide +kernel)
+  let fields := shape.variants.head!
+  have oneVariant : shape.variants = [fields] := by
+    have len : shape.variants.length = 1 := by decide +kernel
+    obtain ⟨row,get⟩ := List.length_eq_one_iff.mp len
+    change shape.variants = [shape.variants.head!]
+    rw [get]
+    rfl
+  let index : 1 < fields.length := by decide +kernel
+  let part := fields[1]'index
+  have offset : 0 + part.offset = 4 := by decide +kernel
+  rw [← offset]
+  refine .fieldOf (n := 1) (c := u32)
+    (.base (i := 2) (c := pair) (by
+      change Rattle.Language.concrete_type decls.target F.environment (.generic 2) = some pair
+      rw [env]
+      decide +kernel))
+    ?_ (shape := shape) (fields := fields) (part := part) (types := [u32,u32])
+    (Option.some_get _).symm oneVariant (List.getElem?_eq_getElem index)
+    (by decide +kernel) (by decide +kernel)
+  have valid : (Rattle.Language.layout_of decls pair).isSome = true := by decide +kernel
+  obtain ⟨layout,eq⟩ := Option.isSome_iff_exists.mp valid
+  simp [HasLayout,layout_for,eq]
+
+theorem entry_safe
+    {base : Scene decls (Stored.setting interpret decls claims (Rust.Boundary.contracts C decls api))}
+    {laws : HolderLaws (Rust.Boundary.scene base)}
+    (input : CellOwnership (Rust.Boundary.scene base) st around f 0 4 P)
+    (env : Rattle.Language.instantiate decls f.generics [] = some base.typing.frame.environment)
+    : Safe laws st around goal (.about .to_go_on (.before_body f.body .in_function)) := by
+  have instantiated : base.typing.frame.environment = inst :=
+    Option.some.inj (env.symm.trans (by decide +kernel))
+  exact Rust.Compatibility.memory_type_soundness
+    (typed _ false 4 input.frame.locals (pointerResult (by decide +kernel) input.frame.result)
+      (projection instantiated))
+    project (.cell input) trivial
+
+theorem lifetime_comparison
+    {base : Scene decls (Stored.setting interpret decls claims (Rust.Boundary.contracts C decls api))}
+    {laws : HolderLaws (Rust.Boundary.scene base)} (long : Bool)
+    (ownership : CellOwnership (Rust.Boundary.scene base) st around f 0 4 P)
+    (env : Rattle.Language.instantiate decls f.generics [] = some base.typing.frame.environment)
+    : Safe laws st around goal (.about .to_go_on (.before_body f.body .in_function))
+      ∧ (Rust.BorrowSafe (src 1 (resultLifetime long)) f ↔
+        Outlives (src 1 (resultLifetime long)).regions 0 (resultLifetime long)) := by
+  have instantiated : base.typing.frame.environment = inst :=
+    Option.some.inj (env.symm.trans (by decide +kernel))
+  have input : Rust.Boundary.InputsAt (Rust.Boundary.scene base) st around f (.cell 0 4) :=
+    .cell ownership
+  exact ⟨Rust.Compatibility.cell_entry_of_typing
+    (typed _ long 4 ownership.frame.locals
+      (pointerResult (by decide +kernel) ownership.frame.result) (projection instantiated))
+    input.valid, compareLifetimes project too_long long⟩
+
 end Project
 
 namespace Shared
 private def s := src 2 1
 private def f := (linkedFunction crate 2).get (by decide +kernel)
 private def copy : Route :=
-  ⟨[⟨(0,[.behind]),false⟩],(1,[]),[((0,[.behind]),(1,[]))],[],[],[]⟩
+  ⟨[⟨(0,[.behind]),false⟩],(1,[]),[((0,[.behind]),(1,[]))],[],[],[],none⟩
 
 -- Copying a shared payload does not borrow its cell for the result lifetime.
 theorem shared : Rust.BorrowSafe s f := by
@@ -226,5 +390,24 @@ theorem shared : Rust.BorrowSafe s f := by
     | 0 => exact ⟨⟨⟨rfl,rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
     | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
     | _ + 2 => trivial
+
+theorem typed {D : Declarations} (F : Frame D)
+    (locals : F.locals = local_types f) (ret : F.result = ptr)
+    : Rust.WellTyped F s f (.cell 0 0) := by
+  refine .loadCell (events := [.route copy,.giveBack 1].flatMap Step.source)
+    (by decide +kernel) (pointerLocal locals (by decide +kernel)) ret (by decide +kernel) ?_
+  rw [show f.body = returnCellBody by decide +kernel]
+  exact .load (t := 2) (j := 1) CellRead.copy (pointerLocal locals (by decide +kernel))
+    (pointerLocal locals (by decide +kernel)) .direct
+
+theorem entry_safe
+    (frame : FrameMatches (Rust.Boundary.scene base) st around f)
+    (input : ReferenceTo (Rust.Boundary.scene base) st 0 (NestedReference D P))
+    : Safe laws st around goal (.about .to_go_on (.before_body f.body .in_function)) :=
+  Rust.Compatibility.memory_type_soundness
+    (typed _ frame.locals (pointerResult (by decide +kernel) frame.result))
+    shared (.cell ⟨frame,input,FitsOffset.base⟩) trivial
+
 end Shared
+end
 end Lifetimes

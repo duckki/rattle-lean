@@ -38,6 +38,10 @@ inductive InputsAt (Z : Scene D S) (s : Checker.State) (around : Around)
   | structured {p : Storage.Parameters} {Q P}
     : Storage.ParameterOwnership Z s around f p.taken (fun _ : Unit => p) Q (fun _ => P)
       → InputsAt Z s around f (.structured p)
+  | cell {i off P}
+    : CellOwnership Z s around f i off P → InputsAt Z s around f (.cell i off)
+  | exchange {effect}
+    : ExchangeOwnership Z s around f effect → InputsAt Z s around f (.exchange effect)
 
 /-- A borrowed footprint is indexed by the callee argument, independently of caller locals. -/
 structure Loan where
@@ -75,7 +79,8 @@ def Declared (api : Interface) (args : RegisterTypes) :=
         ∧ args.returns site.callee = resultRule payload
 
 def Uses (api : Interface) : Inputs → Prop
-  | .values => True
+  | .values | .cell .. => True
+  | .exchange effect => effect.callee = none
   | inputs => Declared api inputs.args
 
 def borrowed (C : Type) (D : Declarations) (vs : List Value) : List Loan → Pred C
@@ -116,6 +121,16 @@ structure Effect (C : Type) where
   rule : ResultRule
   pre : List Value → Pred C
   post : List Value → Value → Pred C
+
+/-- Register one exchange at its actual arguments and old cell contents.
+    The rest of the caller's ownership is framed around this contract. -/
+def exchangeEffect (e : Exchange) (left right old oldRight : Pointer) : Effect C where
+  params := [pointerType,pointerType]
+  result := e.resultType
+  rule := .related fun _ w => w = e.resultValue old
+  pre vs :=
+    given (vs = [.ptr left,.ptr right]) (e.before (D := D) left right old oldRight)
+  post _ _ := e.after (D := D) left right old oldRight
 
 /-- The effectful counterpart of `contracts`. As with a signature row,
     the callee must establish every registered instance at linking time. -/

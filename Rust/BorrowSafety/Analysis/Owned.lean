@@ -11,7 +11,8 @@ open Places
 -- be absent. Every incoming reference must keep its own region and kind.
 def transfer (s : Source) (n : Nat) (r : Route) : Bool :=
   decide
-    (r.dest = (n,[])
+    (r.writesResult = true
+      ∧ r.dest = (n,[])
       ∧ r.constants = []
       ∧ r.requires = []
       ∧ (r.links.map Prod.snd).Nodup

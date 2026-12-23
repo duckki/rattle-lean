@@ -150,21 +150,32 @@ pub fn decoy(_: u32) -> u32 { 42 }
     (out / "calls-open.json").write_text(run(EXPORTER, calls, "--open"))
 
 
-def check_lifetimes(out):
-    """Use the same bodies as the Lean proofs, changing only their result lifetimes."""
-    capture("lifetimes", [], out)
-    source = (FIXTURES / "lifetimes.rs").read_text()
-    invalid = out / "too_long.rs"
-    invalid.write_text(source.replace("-> &'r mut", "-> &'b mut"))
+def check_lifetimes(out, stem, extensions, roots=()):
+    """Lengthen the result lifetime and any matching borrow ascription."""
+    capture(stem, roots, out)
+    source = (FIXTURES / f"{stem}.rs").read_text()
+    invalid = out / f"{stem}_too_long.rs"
+    invalid.write_text(source.replace("&'r mut", "&'b mut"))
     result = subprocess.run(
         [*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=metadata", "--error-format=json",
-         invalid, "-o", out / "too_long.rmeta"],
+         invalid, "-o", invalid.with_suffix(".rmeta")],
         capture_output=True, text=True, cwd=ROOT,
     )
     errors = [d["message"] for d in map(json.loads, result.stderr.splitlines())
               if d.get("level") == "error" and d.get("spans")]
-    if not result.returncode or errors != ["lifetime may not live long enough"] * 2:
-        raise ValueError(f"expected both lifetime extensions to fail: {result.stderr}")
+    if not result.returncode or errors != ["lifetime may not live long enough"] * extensions:
+        raise ValueError(f"expected lifetime extensions in {stem} to fail: {result.stderr}")
+
+
+def check_cursor(out):
+    capture("cursor", ["next"], out)
+    result = subprocess.run(
+        [*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=metadata", "--cfg=direct_cursor",
+         FIXTURES / "cursor.rs", "-o", out / "direct_cursor.rmeta"],
+        capture_output=True, text=True, cwd=ROOT,
+    )
+    if not result.returncode or "lifetime may not live long enough" not in result.stderr:
+        raise ValueError(f"expected the direct cursor to fail its lifetime check: {result.stderr}")
 
 
 def open_captures(out):
@@ -221,7 +232,29 @@ def open_captures(out):
     ]:
         (out / f"{entry}.json").write_text(run(EXPORTER, FIXTURES / "permissions.rs", entry))
     capture("effects", [], out)
-    check_lifetimes(out)
+    capture("exchange_calls", ["replace_call", "swap_call", "replace_impl", "swap_impl"], out)
+    capture("call_outcomes", [], out)
+    for name, entries in [
+        ("options", ["choose", "forward"]),
+        ("terminal", ["stop", "terminal"]),
+        ("continue", ["publish_then_check", "publish_forward"]),
+        ("drop", ["Drop::Publish", "publish_on_drop", "-Cpanic=abort"]),
+    ]:
+        (out / f"call_{name}.json").write_text(run(EXPORTER, FIXTURES / "call_outcomes.rs", *entries))
+    check_lifetimes(out, "lifetimes", 2)
+    check_lifetimes(out, "boxed_references", 1)
+    check_lifetimes(out, "recursive_reborrow", 3, ("pick",))
+    recursive = FIXTURES / "recursive_reborrow.rs"
+    (out / "recursive_box_move.json").write_text(run(EXPORTER, recursive, "pick_from"))
+    (out / "recursive_box_forward.json").write_text(run(EXPORTER, recursive, "relay", "pick_after_call"))
+    capture("drop_outcomes", ["Drop::PublishOutcome", "publish_outcome"], out)
+    (out / "drop_pair.json").write_text(run(
+        EXPORTER, FIXTURES / "drop_outcomes.rs", "Drop::Mark", "drop_pair", "-Cpanic=abort",
+    ))
+    outcome_test = out / "drop_outcomes"
+    run(*RUSTC, "--edition=2021", "--test", FIXTURES / "drop_outcomes.rs", "-o", outcome_test)
+    run(outcome_test)
+    check_cursor(out)
     capture("permissions", ["indicator", "reading"], out)
     (out / "cell-effects.json").write_text(run(
         EXPORTER, FIXTURES / "permissions.rs", "hand_off", "rotate_ports", "test_lamps", "update_lamp",
@@ -233,7 +266,9 @@ def open_captures(out):
     for name in [
         "OpenBorrow", "OpenFields", "OpenReturned", "OpenProduct", "OpenSwitch",
         "OpenSlices", "OpenArguments", "Replace", "PlaceAccess", "LoopJoin", "Forwarding",
-        "SliceReferences", "SliceUpdates", "IndexSelection", "Lifetimes", "Swap", "Calls", "Effects", "CallView",
+        "SliceReferences", "SliceUpdates", "IndexSelection", "Lifetimes", "Swap", "ExchangeCalls",
+        "Calls", "Effects", "CallView", "Cursor", "BoxedReferences", "RecursiveReborrow", "CallOutcomes",
+        "RecursiveBoxMove", "DropOutcomes",
     ]:
         proof = out / f"{name}.lean"
         proof.write_text((FIXTURES / f"{name}.lean.in").read_text())
@@ -241,9 +276,14 @@ def open_captures(out):
     print("Checked open borrow coverage and entry safety for calls, returned references, "
           "product fields, switches and slice accesses")
     print("Checked open and linked mem::replace routes and linked entry safety")
-    print("Checked reference-cell swaps, linked swap entry safety and direct call effects")
+    print("Checked exchange typing, registered callee contracts and linked Rattle no-fault proofs")
     print("Checked split, retained and correlated call effects, repeated receivers and typed field views")
-    print("Checked nested lifetime shortening, rejected extensions and shared payload copies")
+    print("Checked nested lifetime shortening, rejected extensions, shared copies and Rattle entry safety")
+    print("Checked the linked-list cursor's lifetime bound, lasting store and borrowed Box projection")
+    print("Checked distinct result and stored-reference lifetimes through a borrowed Box")
+    print("Checked Rattle loan guards and lifetime bounds for a selected field of a recursive Box")
+    print("Checked optional results, diverging calls, unwind effects and destructor writeback")
+    print("Checked destructor exit effects, product drop calls and whole recursive Box receiver moves")
     print("Checked borrow and typing proofs for place accesses, loop joins, transfers and slices")
 
     binding = out / "callable.json"

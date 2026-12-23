@@ -63,7 +63,8 @@ private def right : Loan := ⟨0,3,2,second,true⟩
 private def pack (move : Bool) : Route :=
   ⟨
     [⟨(2,[]),move⟩,⟨(3,[]),move⟩],(1,[]),
-    [((2,[]),(1,field 0)),((3,[]),(1,field 1))],[],[],[]
+    [((2,[]),(1,field 0)),((3,[]),(1,field 1))],[],[],[],
+    none
   ⟩
 
 private def steps : List Step :=
@@ -436,7 +437,7 @@ private def phases : BorrowInfo where
   activations := [(1,0)]
   call _ _ := some {returns := []}
 
-private def invoke : Route := ⟨[⟨(2,[]),true⟩,⟨(3,[]),false⟩],(1,[]),[],[],[],[]⟩
+private def invoke : Route := ⟨[⟨(2,[]),true⟩,⟨(3,[]),false⟩],(1,[]),[],[],[],[],none⟩
 
 private def argument : List Step :=
   let a := {fieldLoan with child := 2, mutable := true}
@@ -649,7 +650,7 @@ def facts (consume : Bool) (_ : Nat) : BorrowEvidence where
   info := {moved := fun bb n => consume && bb == 0 && n == 2}
 
 private def call (consume : Bool) : Route :=
-  ⟨[⟨(0,[]),consume⟩,⟨(2,[]),true⟩],(1,[]),[],[],[],[]⟩
+  ⟨[⟨(0,[]),consume⟩,⟨(2,[]),true⟩],(1,[]),[],[],[],[],none⟩
 
 -- Literal Copy would duplicate a mutable reference. No graph, including
 -- one with different loan ends, can authorize this call operand.
@@ -777,7 +778,7 @@ private def src (own : Bool) :=
     {call := fun _ _ => some {returns := []}}
 
 private def invoke (i : Nat) : Route :=
-  ⟨[⟨(i,[]),true⟩],(1,[]),[],[((i,[]),.outsideFrame)],[],[]⟩
+  ⟨[⟨(i,[]),true⟩],(1,[]),[],[((i,[]),.outsideFrame)],[],[],none⟩
 
 private def result (own : Bool) : Option Rattle.Machine.Outcome := do
   let mir ← (Rust.translate (crate own)).toOption
@@ -889,7 +890,7 @@ private def get (owner temp key : Nat) (unique : Bool) : Loan :=
   ⟨owner,temp,key,field 0 ++ [.behind],unique⟩
 
 private def pack (temp dst : Nat) : Route :=
-  ⟨[⟨(temp,[]),true⟩],(dst,[]),[((temp,[]),(dst,field 0))],[],[],[]⟩
+  ⟨[⟨(temp,[]),true⟩],(dst,[]),[((temp,[]),(dst,field 0))],[],[],[],none⟩
 
 -- The second reborrow crosses the first wrapper's field. Each move
 -- consumes a fresh reference temporary and leaves the owner intact.

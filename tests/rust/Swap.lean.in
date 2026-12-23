@@ -3,8 +3,7 @@ import Rust.Tools.Import
 import Rust.Translation.Projection.Borrow
 import Rust.Proofs.BorrowSafety.Routes
 import Checks.RustBounds
-import Rust.Proofs.Compatibility.Instructions.Ownership
-import Rust.Proofs.Compatibility.RuntimeEntry
+import Rust.Proofs.Compatibility.Typing
 
 namespace CellSwap
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
@@ -42,7 +41,7 @@ private def swap (k : Form) : Route :=
   let y := x + 1
   ⟨
     [⟨(x,[]),true⟩,⟨(y,[]),true⟩],(x - 1,[]),[],
-    [(cell y,.install (cell x)),(cell x,.install (cell y))],[],[]
+    [(cell y,.install (cell x)),(cell x,.install (cell y))],[],[],none
   ⟩
 
 private def start (k : Form) : List Step :=
@@ -290,171 +289,85 @@ open Rust.References Rust.Compatibility Rust.Proofs Rust.Transfers Rust.Instruct
 open CellSwap
 set_option maxHeartbeats 4000000
 
-private abbrev ptr := Concrete.scalar .non_null
-private def place (i : Local) := Place.deref (.copy i) .non_null
-
-private def arms :=
-  Arms.arm [0]
-    (.assign 3 (.operand (.copy 0))
-      ⨾ .assign 4 (.operand (.copy 1))
-      ⨾ .assign 5 (.load (place 3))
-      ⨾ .assign 6 (.load (place 4))
-      ⨾ .store (place 3) (.copy 6)
-      ⨾ .store (place 4) (.copy 5)
-      ⨾ .assign 2 (.operand (.constant .unit 0))
-      ⨾ toBlock 7 1
-      ⨾ .skip)
-    (.arm [1] (.return (.constant .unit 0) ⨾ .skip) (.otherwise (.unreachable ⨾ .skip)))
-
 private def code := f .exclusive
 
-private theorem shape : code.body = (toBlock 7 0 ⨾ .loop (dispatch 7 arms) ⨾ .skip) := by
-  decide +kernel
+private def effect := Exchange.mk .swap (.scalar (.int .u32)) true none
 
 example : (f .shared).body = code.body := by decide +kernel
 
-private theorem copy {D : Declarations} {F : Frame D} {l : Locals} {i j : Local}
-    {p : Pointer} (dest : local_type F j = some ptr) (get : l i = some (.ptr p))
-    (typed : HasType D ptr (.ptr p))
-    : (run_statement (context_for F) F.locals (.assign j (.operand (.copy i)))
-        l).raw.out.1
-      = .ret (.normally (Denotation.update l j (.ptr p))) := by
-  apply assign_value dest typed _ (fun _ => rfl)
-  simp [evaluate,Denotation.read,get]
-
-private theorem locate {D : Declarations} {F : Frame D} {l : Locals} {p : Pointer}
-    {i : Local} (get : l i = some (.ptr p))
-    : Located F l (place i) p ptr := by
-  refine ⟨?_,fun _ => rfl⟩
-  intro k
-  simp [place,with_place,Denotation.read,get,as_pointer,Language.bind,concrete,ptr]
-  rfl
+theorem typed {D : Declarations} (F : Frame D) (locals : F.locals = local_types code)
+    (result : F.result = .scalar .unit)
+    : Rust.WellTyped F (s .exclusive) code (.exchange effect) := by
+  have pointerSlot (i : Local) (hi : i ∈ [0,1,3,4,5,6]) : local_type F i = some pointerType := by
+    have present : (local_types code)[i]? = some .non_null := by
+      simp at hi
+      rcases hi with rfl|rfl|rfl|rfl|rfl|rfl <;> decide +kernel
+    rw [local_type,locals,present]
+    rfl
+  refine .exchange (by decide +kernel) (pointerSlot 0 (by decide)) (pointerSlot 1 (by decide))
+    result (.swap (a := 3) (b := 4) (x := 5) (y := 6) (dst := 2) (pc := 7) (k := 1) (j := 2)
+      rfl rfl (by decide) (by decide) (by decide) (by decide) ?_ ?_ ?_ ?_ ?_)
+  · rw [local_type,locals,show (local_types code)[7]? = some (.int .u32) by decide +kernel]
+    rfl
+  · intro i h
+    apply pointerSlot
+    simp at h
+    rcases h with rfl|rfl|rfl|rfl <;> decide
+  · rw [local_type,locals,show (local_types code)[2]? = some .unit by decide +kernel]
+    rfl
+  · unfold Exchange.source
+    decide +kernel
+  · decide +kernel
 
 variable {C : Type} {D : Declarations} {interpret : C → Pred C}
   {claims : RunClaims} {contracts : Contracts C}
   {Z : Scene D (Stored.setting interpret D claims contracts)} {laws : HolderLaws Z}
   {state : Checker.State} {around : Around} {goal : Ends → Models → Prop}
 
-private theorem flip (A B K : Pred C) : A ∗ B ∗ K = B ∗ A ∗ K := by
-  rw [← sep_assoc,sep_comm A B,sep_assoc]
+private abbrev payload (C : Type) (D : Declarations) := Writable C D (.scalar (.int .u32))
 
--- The same payload predicate applies to both pointers. It travels with
--- its pointer, regardless of which cell contains that pointer on exit.
-theorem entry_safe (payload : Value → Pred C)
+theorem entry_safe
     (frame : FrameMatches Z state around code)
-    (left : ReferenceTo Z state 0 (NestedReference D payload))
-    (right : ReferenceTo Z state 1 (NestedReference D payload))
+    (left : ReferenceTo Z state 0 (NestedReference D (payload C D)))
+    (right : ReferenceTo Z state 1 (NestedReference D (payload C D)))
     (result
       : ∀ a b,
           Entails
-            (NestedReference D payload (.ptr a)
-              ∗ NestedReference D payload (.ptr b)
+            (NestedReference D (payload C D) (.ptr a)
+              ∗ NestedReference D (payload C D) (.ptr b)
               ∗ Z.typing.carried)
-            ((activation (Stored.setting interpret D claims contracts) Z.typing).post
-              .unit))
+            ((activation (Stored.setting interpret D claims contracts) Z.typing).post .unit))
     : Safe laws state around goal
         (.about .to_go_on (.before_body code.body .in_function)) := by
-  let F := Z.typing.frame
-  have slot (i : Nat) (hi : i ∈ [0,1,3,4,5,6]) : local_type F i = some ptr := by
-    have present : (local_types code)[i]? = some .non_null := by
-      simp at hi
-      rcases hi with rfl|rfl|rfl|rfl|rfl|rfl <;> decide +kernel
-    rw [local_type,show F.locals = _ from frame.locals,present]
-    rfl
-  have pc : local_type F 7 = some (.scalar (.int .u32)) := by
-    rw [local_type,show F.locals = _ from frame.locals,
-      show (local_types code)[7]? = some (.int .u32) by decide +kernel]
-    rfl
-  have unitSlot : local_type F 2 = some (.scalar .unit) := by
-    rw [local_type,show F.locals = _ from frame.locals,
-      show (local_types code)[2]? = some .unit by decide +kernel]
-    rfl
-  have unitTy : HasType D (.scalar .unit) .unit := ⟨rfl,_,rfl⟩
-  have ret : F.result = .scalar .unit := by
-    have h := frame.result
-    rw [show code.result = .unit by decide +kernel] at h
-    exact (Option.some.inj h).symm
-  obtain ⟨g,checked⟩ := borrow .exclusive
-  apply dispatch_compatibility _ code 2 g checked
-  intro W hw _ ended _ l knows
-  obtain ⟨base,args,types,openHolder⟩ := prepare_registers (roots := [0,1])
-    (P := fun _ => NestedReference D payload) frame (by decide)
-    (by
-      intro i h
-      simp only [List.mem_cons,List.not_mem_nil,or_false] at h
-      rcases h with rfl|rfl <;> exact ⟨by decide +kernel,slot _ (by decide)⟩)
-    (by
-      intro i h
-      simp at h
-      rcases h with rfl|rfl
-      · exact left
-      · exact right) hw knows ended
-  let start := held (hypotheses Z.typing (Checker.context_of Z state around W []) ended)
-  let own : OwnershipAt C := fun i _ regs =>
-    if i = 0 then
-      given (regs 0 = some (.ptr (base 0)) ∧ regs 1 = some (.ptr (base 1))) start
-    else
-      NestedReference D payload (.ptr (base 0)) ∗ NestedReference D payload (.ptr (base 1))
-        ∗ Z.typing.carried
-  let height := fun regs : Locals => 1 - (((regs 7).bind as_bits).getD 0)
-  rw [shape]
-  refine .start (.decreasing _ (measure height).wf) own ⟨by decide,rfl⟩ pc ?_ ?_
-  · exact fun _ _ h => ⟨⟨args 0 (by decide),args 1 (by decide)⟩,h⟩
-  intro i point hi _ xs next row _ regs sel
-  change i < 2 at hi
-  rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl
-  · obtain ⟨_,atZero,rows⟩ := checked.1.1
-    obtain ⟨_,_,first,events,_⟩ := rows 0 atZero
-    have firstBlock : (s .exclusive).accesses (f .exclusive) 0 =
-        some ((CellSwap.start .exclusive).flatMap Rust.Borrow.Flow.Step.source,[1]) := by decide +kernel
-    have succ := (Prod.mk.inj (Option.some.inj (row.symm.trans first))).2.trans
-      (Prod.mk.inj (Option.some.inj (events.symm.trans firstBlock))).2
-    subst next
-    apply with_fact
-    rintro ⟨a,b⟩
-    apply openHolder
-    simp only [bundle,sep_emp,sep_assoc]
+  have ret := frame.result
+  rw [show code.result = .unit by decide +kernel] at ret
+  refine type_soundness _ _ _ (typed _ frame.locals (Option.some.inj ret).symm)
+    (.exchange ⟨⟨frame,?_⟩,?_⟩) (by simp [Rust.SoundCalls,Exchange.contract,effect])
+    (borrow .exclusive) (progress_of_order [0,1] (by decide +kernel))
+  · intro i h
+    simp at h
+    rcases h with rfl|rfl
+    · exact left
+    · exact right
+  · intro a b oldA oldB _ view bank h
+    apply result a b view bank
     rw [NestedReference.frame]
-    apply unpack
-    intro x
-    rw [flip (payload _),flip (ReferenceCell _ _ _ _),NestedReference.frame]
-    apply unpack
-    intro y
-    rw [flip (payload _),flip (ReferenceCell _ _ _ _)]
-    apply body_sound
-    apply body_assign (copy (slot 3 (by decide)) a (types 0 (by decide)))
-    apply body_assign (copy (slot 4 (by decide)) (i := 1) _ (types 1 (by decide)))
-    · apply body_load_cell (m := claims) rfl (locate rfl) (slot 5 (by decide))
-      intro tx
-      rw [flip (ReferenceCell _ _ _ _)]
-      apply body_load_cell (m := claims) rfl (locate rfl) (slot 6 (by decide))
-      intro ty
-      rw [flip (ReferenceCell _ _ _ _)]
-      apply body_store_cell (m := claims) rfl (locate rfl) rfl ty
-      rw [flip (ReferenceCell _ _ _ _)]
-      apply body_store_cell (m := claims) rfl (locate rfl) rfl tx
-      apply body_assign (assign_value unitSlot unitTy rfl (fun _ => rfl))
-      apply jump _ _ pc (by decide)
-      intro _ _ h
-      refine ⟨?_,1,_,⟨.direct (by simp) (by decide),.int .u32 (.pos 1),rfl,rfl⟩,?_⟩
-      · obtain ⟨v,get,bits⟩ := sel
-        change as_bits v = some 0 at bits
-        change 0 < height regs
-        simp [height,get,bits]
-      · simp only [own,ite_eq_right (by decide : (1 : Nat) ≠ 0)]
-        rw [NestedReference.frame]
-        refine ⟨y,?_⟩
-        dsimp only
-        rw [flip (payload _),flip (ReferenceCell _ _ _ _),NestedReference.frame]
-        refine ⟨x,?_⟩
-        dsimp only
-        rw [flip (payload (.ptr x)),flip (payload (.ptr x)) (payload (.ptr y))]
-        exact h
-    · exact b
-  · apply body_sound
-    apply body_return (F := F) (l := regs) (op := .constant .unit 0) (v := .unit) rfl
-    intro v bank h
-    exact ⟨by change HasType D F.result _; rw [ret]; exact unitTy,
-      result (base 0) (base 1) v bank h⟩
+    refine ⟨oldB,?_⟩
+    dsimp only
+    let A := ReferenceCell C D a oldB ∗ payload C D (.ptr oldB)
+    rw [show ReferenceCell C D a oldB ∗ payload C D (.ptr oldB)
+        ∗ NestedReference D (payload C D) (.ptr b) ∗ Z.typing.carried =
+        NestedReference D (payload C D) (.ptr b) ∗ (A ∗ Z.typing.carried) by unfold A; ac_rfl]
+    rw [NestedReference.frame]
+    refine ⟨oldA,?_⟩
+    dsimp only
+    change ((ReferenceCell C D a oldB ∗ ReferenceCell C D b oldA)
+      ∗ payload C D (.ptr oldA) ∗ payload C D (.ptr oldB) ∗ Z.typing.carried).holds view bank at h
+    unfold A
+    rw [show ReferenceCell C D b oldA ∗ payload C D (.ptr oldA)
+        ∗ (ReferenceCell C D a oldB ∗ payload C D (.ptr oldB)) ∗ Z.typing.carried =
+      (ReferenceCell C D a oldB ∗ ReferenceCell C D b oldA)
+        ∗ payload C D (.ptr oldA) ∗ payload C D (.ptr oldB) ∗ Z.typing.carried by ac_rfl]
+    exact h
 
 end SwapEntry

@@ -22,7 +22,8 @@ theorem setup_of_prologue {l : Locals} {P : Pred C} {Q : Flow → Pred C}
   induction plan generalizing l P Q with
   | stack x ty inner ih =>
       obtain ⟨slot,ty,ok,layout,rest⟩ := ok
-      exact .stack slot ok layout (fun p hp => ih (rest p hp))
+      refine .stack slot ok layout fun p hp => ih (rest p ?_)
+      exact Storage.address_type hp.1 (Nat.lt_of_le_of_lt (Nat.le_add_right ..) hp.2)
   | store place a tail ih =>
       obtain ⟨_,step,rest⟩ := ok
       exact .store step.sound (ih rest)
@@ -81,6 +82,8 @@ theorem runtime_entry_soundness
       | values h => exact h.locals
       | registers h => exact h.frame.locals
       | structured h => exact h.frame.locals
+      | cell h => exact h.frame.locals
+      | exchange h => exact h.frame.locals
     exact type_soundness _ _ _ (typed.wellTyped good (same.trans locals) arity shape)
       valid calls borrow progress
   · intro src g checked ok

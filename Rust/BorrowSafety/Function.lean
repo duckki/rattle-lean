@@ -281,7 +281,7 @@ def writeBack (env : Environment) (slot : Slot) : Slot × Requirement → Option
   | _ => none
 
 def installedFrom (env : Environment) (r : Route) (slot : Slot) : Option Slot := do
-  guard (!slot.2.isEmpty && r.dest.2.isEmpty)
+  guard (!slot.2.isEmpty && (!r.writesResult || r.dest.2.isEmpty))
   guard (slot ∉ r.links.map Prod.fst ∧ slot ∉ r.links.map Prod.snd)
   r.requires.findSome? (writeBack env slot)
 
@@ -295,7 +295,7 @@ def ProjectedReceiver (src : Source) (env : Environment) (r : Route) (s cell : S
     ∧ env.origins cell.1 = some (originOf env ⟨owner,cell.1,k,path,true⟩)
     ∧ Through src env owner true [] path
     ∧ path.contains .behind = true
-    ∧ owner ≠ r.dest.1
+    ∧ (if r.writesResult then owner ≠ r.dest.1 else True)
     ∧ (∀ a ∈ r.inputs, a.slot.1 ≠ owner)
     ∧ let target := (owner,path ++ cell.2.drop 1)
       src.kind target = src.kind cell
@@ -466,9 +466,9 @@ def Uniform (src : Source) (env : Environment) (r : Route) :=
 
 def CanRoute (src : Source) (env : Environment) (r : Route) :=
   (∀ a ∈ r.inputs, OperandOk src env a)
-  ∧ (Side.behind ∉ r.dest.2 ∨ StoreThrough src env r)
+  ∧ (Side.behind ∉ (if r.writesResult then r.dest.2 else []) ∨ StoreThrough src env r)
   ∧ ((r.links.map Prod.snd).Nodup ∨ Uniform src env r)
-  ∧ (∀ item ∈ src.components r.dest,
+  ∧ (∀ item ∈ (if r.writesResult then src.components r.dest else []),
       if item.1 ∈ r.inactive then
         src.conditional r.dest item.1 = true
       else if item.1 ∈ r.constants.map Prod.fst then
@@ -478,7 +478,7 @@ def CanRoute (src : Source) (env : Environment) (r : Route) :=
   ∧ (∀ s dst,
       (s,dst) ∈ r.links
       → FromInput r s
-        ∧ Under r.dest dst
+        ∧ r.underResult dst
         ∧ (if env.absent s then
               src.conditional r.dest dst = true
             else
@@ -496,7 +496,7 @@ def CanRoute (src : Source) (env : Environment) (r : Route) :=
                     else
                       m = true → DirectTransfer r s dst)))
   ∧ (∀ dst ∈ r.constants.map Prod.fst,
-      Under r.dest dst
+      r.underResult dst
       ∧ src.kind dst = some (decide (dst ∈ r.fresh))
       ∧ dst ∉ r.inactive
       ∧ dst ∉ r.links.map Prod.snd
@@ -528,7 +528,7 @@ def route (env : Environment) (r : Route) : Environment :=
           match r.links.find? (fun pair => pair.2 == slot) with
           | some pair => transferBounds env r pair.1 kind
           | none =>
-              if Under r.dest slot
+              if r.underResult slot
                   || r.inputs.any (fun a => a.move && decide (Under a.slot slot)) then
                 []
               else
@@ -538,7 +538,7 @@ def route (env : Environment) (r : Route) : Environment :=
           match r.links.find? (fun pair => pair.2 == slot) with
           | some pair => env.absent pair.1
           | none =>
-              if Under r.dest slot then
+              if r.underResult slot then
                 decide (slot ∈ r.inactive)
               else if r.inputs.any (fun a => a.move && decide (Under a.slot slot)) then
                 false
@@ -549,7 +549,7 @@ def route (env : Environment) (r : Route) : Environment :=
           match r.links.find? (fun pair => pair.2 == slot) with
           | some pair => env.lookup pair.1
           | none =>
-              if Under r.dest slot then
+              if r.underResult slot then
                 if slot ∈ r.fresh then
                   some ⟨some .fresh,[],true⟩
                 else if slot ∈ r.statics then
@@ -583,23 +583,24 @@ def view (env : Environment) (dest s : Slot) : Slot :=
 
 def writeThrough (env : Environment) (r : Route) : Environment :=
   let next := route env r
+  let resultView := if r.writesResult then view env r.dest else id
   {
     next with
       lookup :=
         fun s =>
           match installedFrom env r s with
           | some input => env.lookup input
-          | none => next.lookup (view env r.dest s)
+          | none => next.lookup (resultView s)
       lenders :=
         fun s kind =>
           match installedFrom env r s with
           | some input => transferBounds env r input kind
-          | none => next.lenders (view env r.dest s) kind
+          | none => next.lenders (resultView s) kind
       absent :=
         fun s =>
           match installedFrom env r s with
           | some _ => false
-          | none => next.absent (view env r.dest s)
+          | none => next.absent (resultView s)
   }
 
 abbrev Root.Within (arity : Nat) : Root → Prop

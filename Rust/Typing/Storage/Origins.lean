@@ -46,16 +46,21 @@ def HoldsValue (D : Declarations) (base : Local → Pointer)
     (o : Origin) (c : Concrete) (v : Value) :=
   HasType D c v ∧ o.Holds base v
 
-/-- Record all field values and their origins, including nested products.
-    No new ownership is introduced when a product is assembled. -/
-def Origin.product (D : Declarations) (parent : Concrete) (types : List Concrete)
-    (os : List Origin)
+/-- Record a variant and the origins of the fields it actually contains. -/
+def Origin.variant (D : Declarations) (parent : Concrete) (tag : Nat)
+    (types : List Concrete) (os : List Origin)
     : Origin :=
   .refined
     fun base v =>
       ∃ vs,
-        v = .aggregate parent 0 (to_values vs)
+        v = .aggregate parent tag (to_values vs)
         ∧ ArgumentTypes D types vs
         ∧ Origins base os vs
+
+/-- A product uses the sole variant of its aggregate. -/
+def Origin.product (D : Declarations) (parent : Concrete) (types : List Concrete)
+    (os : List Origin)
+    : Origin :=
+  .variant D parent 0 types os
 
 end Rust.Storage

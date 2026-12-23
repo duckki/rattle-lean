@@ -46,7 +46,8 @@ private theorem loan_or_finish (m : Bool) (ok : Follows src f env xs)
           contradiction
       | route r =>
           cases t : r.inputs with
-          | nil => cases m <;> simp [Step.source,Step.events,Route.events,t] at eq
+          | nil =>
+              cases m <;> simp [Step.source,Step.events,Route.events,t,Route.writes_of_inputs_nil t] at eq
           | cons op _ =>
               cases m <;> cases g : op.move <;>
                 simp [Step.source,Step.events,Route.events,t,Input.event,readMode,g] at eq
@@ -65,6 +66,15 @@ private theorem starts_loan (m : Bool) (ok : Follows src f env xs)
     rw [empty] at bad
     contradiction
 
+/-- A leading exclusive borrow with no active loans must be legal in
+    the environment before its two source events. -/
+theorem leading_exclusive (ok : Follows src f env xs)
+    (raw : xs.flatMap Step.source = (i,⟨p,.lend k⟩) :: (j,⟨[],.write⟩) :: tail)
+    (empty : ∀ key, env.active key = none)
+    : CanIssue src env ⟨i,j,k,p,true⟩ := by
+  obtain ⟨_,rfl,_⟩ := starts_loan true ok (by simp) raw empty
+  exact ok.1
+
 /-- A leading exclusive borrow must meet its lifetime at issue.
     No placement of loan ends can change the initial origins. -/
 theorem first_loan (ok : Rust.BorrowSafe src f) {next}
@@ -74,8 +84,7 @@ theorem first_loan (ok : Rust.BorrowSafe src f) {next}
   obtain ⟨xs,edges,found,source,_⟩ := rows 0 start
   have eq := (Prod.mk.inj (Option.some.inj (source.symm.trans raw))).1
   have follows := flow _ (.stop found (List.prefix_refl _))
-  obtain ⟨_,rfl,_⟩ := starts_loan true follows (by simp) eq
-  exact follows.1
+  exact leading_exclusive follows eq (fun _ => rfl)
 
 /-- Two consecutive exclusive borrows through a fresh temporary
     require the second lifetime with the first loan still active. -/
@@ -147,7 +156,8 @@ private theorem starts_write (ok : Follows src f env xs)
       | route r =>
           cases t : r.inputs with
           | nil =>
-              simp [Step.source,Step.events,Route.events,t] at eq
+              have writes := Route.writes_of_inputs_nil t
+              simp [Step.source,Step.events,Route.events,t,writes] at eq
               obtain ⟨⟨rfl,rfl⟩,rest⟩ := eq
               have empty : r.links = [] := by
                 cases g : r.links with
@@ -155,10 +165,11 @@ private theorem starts_write (ok : Follows src f env xs)
                 | cons pair _ =>
                     obtain ⟨a,mem,_⟩ := (ok.1.2.2.2.2.1 pair.1 pair.2 (by rw [g]; exact .head _)).1
                     simp [t] at mem
-              refine .inl ⟨_,xs,rfl,rest,by simp [Step.events,Route.events,t],rfl,?_⟩
+              refine .inl
+                ⟨_,xs,rfl,rest,by simp [Step.events,Route.events,t,writes],rfl,?_⟩
               intro j diff
               simp [update,Environment.origins,writeThrough,installedFrom,guard,failure,
-                view,route,empty,t,Under,diff]
+                view,route,empty,t,Under,diff,writes]
           | cons op _ =>
               cases g : op.move <;>
                 simp [Step.source,Step.events,Route.events,t,Input.event,readMode,g] at eq
@@ -190,7 +201,7 @@ private theorem starts_read (empty : ∀ key, env.active key = none)
           · exact deref h
       | route r =>
           obtain ⟨first,rest,t⟩ := List.exists_cons_of_ne_nil (show r.inputs ≠ [] from by
-            intro t; simp [Step.source,Step.events,Route.events,t] at eq)
+            intro t; simp [Step.source,Step.events,Route.events,t,Route.writes_of_inputs_nil t] at eq)
           have ok := h.1 first (by rw [t]; exact .head _)
           simp only [Step.source,Step.events,Route.events,t,List.flatMap_cons,
             List.map_cons,List.cons_append,List.cons.injEq,Input.event,Prod.mk.injEq,
@@ -296,7 +307,9 @@ private theorem no_steps (none : ∀ key, env.active key = Option.none)
           obtain ⟨_,_,bad,_⟩ := ok.1
           rw [none] at bad
           contradiction
-      | _ => simp [Step.source,Step.events,Route.events] at eq
+      | route r =>
+          exact (r.events_ne_nil (List.append_eq_nil_iff.mp eq).1).elim
+      | _ => simp [Step.source,Step.events] at eq
 
 -- An inserted loan end can invalidate an origin but cannot turn a
 -- reference into a local into an external reference.
@@ -313,7 +326,9 @@ private theorem local_origin {s : Slot}
           obtain ⟨o,found,root⟩ := localRef
           simp only [update,expire,found,Option.map_some,Option.some.injEq]
           split <;> exact ⟨_,rfl,root⟩
-      | _ => simp [Step.source,Step.events,Route.events] at empty
+      | route r =>
+          exact (r.events_ne_nil (List.append_eq_nil_iff.mp empty).1).elim
+      | _ => simp [Step.source,Step.events] at empty
 
 /-- An entry block cannot take a shared reference to its own local
     and immediately pass it as a tail argument. The result need not

@@ -16,7 +16,12 @@ variable {base : Local → Pointer} {C : Type} {D : Declarations}
 /-- Each address register still points at the allocation for its source local. -/
 def Installed (D : Declarations) (base : Local → Pointer)
     (homes : Homes) (slots : Slots C) (l : Locals) :=
-  ∀ i a c, (i,a,c) ∈ homes → ∃ p, l a = some (.ptr p) ∧ Home D base slots i c p
+  ∀ i a c,
+    (i,a,c) ∈ homes
+    → ∃ p,
+        l a = some (.ptr p)
+        ∧ (0 < p.address ∧ p.address + (layout_for D c).size < address_space D.target)
+        ∧ Home D base slots i c p
 
 theorem Installed.preserve {x : Local} {v : Value}
     (haveSlots : Installed D base homes slots l) (keep : Preserves homes x)
@@ -40,20 +45,21 @@ theorem Installed.stack {i a c p} (haveSlots : Installed D base homes slots l)
     (constant : LocalTo homes slots)
     (fresh : ∀ j b d, (j,b,d) ∈ homes → i ≠ j)
     (keep : Preserves homes a)
+    (bounds : 0 < p.address ∧ p.address + (layout_for D c).size < address_space D.target)
     : Installed D base ((i,a,c) :: homes) (extend D base slots i c p)
         (Denotation.update l a (.ptr p)) := by
   intro j b d member
   rcases List.mem_cons.mp member with eq | old
   · obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj eq |>.imp_right Prod.mk.inj
-    refine ⟨p,by simp [Denotation.update,eqb],?_⟩
+    refine ⟨p,by simp [Denotation.update,eqb],bounds,?_⟩
     intro sources init
     refine ⟨_,rfl,?_⟩
     intro o
     have same : slots (replace sources j o) (Transfers.set init j) = slots sources init :=
       constant _ _ _ _ (fun k r t h => by simp [replace,Transfers.set,Ne.symm (fresh k r t h)])
     simp [extend,same,Transfers.set,contents,replace]
-  obtain ⟨q,addr,home⟩ := haveSlots _ _ _ old
-  refine ⟨q,by simp [Denotation.update,eqb,keep _ _ _ old,addr],?_⟩
+  obtain ⟨q,addr,valid,home⟩ := haveSlots _ _ _ old
+  refine ⟨q,by simp [Denotation.update,eqb,keep _ _ _ old,addr],valid,?_⟩
   intro sources init
   obtain ⟨rest,before,after⟩ := home sources init
   refine ⟨

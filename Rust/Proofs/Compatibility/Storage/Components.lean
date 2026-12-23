@@ -62,10 +62,10 @@ theorem Selection.read (sel : Selection F homes sources i place path c o)
             (slots sources init)) := by
   cases sel with
   | whole mem typeOf =>
-      obtain ⟨_,addr,home⟩ := inv _ _ _ mem
+      obtain ⟨_,addr,_,home⟩ := inv _ _ _ mem
       exact read_home machine ready home ((Projection.base typeOf).locate addr) layout dest
   | @field a parent place path off c o n mem proj part =>
-      obtain ⟨p,addr,home⟩ := inv _ _ _ mem
+      obtain ⟨p,addr,_,home⟩ := inv _ _ _ mem
       obtain ⟨rest,eq,_⟩ := home sources init
       rw [eq,ready]
       apply (Read.load_from (accept := HoldsValue D base o c) (fun _ h => h.1)

@@ -22,7 +22,7 @@ private def slot (deep : Bool) (i : Nat) : Flow.Slot :=
   (0,(if deep then [.behind,.behind] else [.behind]) ++ elementSlot i)
 
 private def put (deep : Bool) (i : Nat) : Route :=
-  ⟨[⟨(2,[]),!deep⟩,⟨(1,[]),false⟩],slot deep i,[((2,[]),slot deep i)],[],[],[]⟩
+  ⟨[⟨(2,[]),!deep⟩,⟨(1,[]),false⟩],slot deep i,[((2,[]),slot deep i)],[],[],[],none⟩
 
 -- The unretagged pointer can be folded into the store only if no
 -- other statement uses it, even as the destination of a later store.
@@ -48,7 +48,7 @@ private def zero : BorrowInfo where
   moved b n := b == 1 && n == 0
 
 private def storeFirst : Route :=
-  ⟨[⟨(1,[]),true⟩,⟨(3,[]),false⟩],slot false 0,[((1,[]),slot false 0)],[],[],[]⟩
+  ⟨[⟨(1,[]),true⟩,⟨(3,[]),false⟩],slot false 0,[((1,[]),slot false 0)],[],[],[],none⟩
 
 private def modified (early : Bool) : Rust.MIR.Function :=
   let b := literal.body.basicBlocks[0]'(by decide +kernel)
@@ -91,7 +91,7 @@ private def facts (output := 0) : BorrowEvidence where
 private def s := (facts 0).source leading 0
 private def f := (linkedFunction leading 0).get (by decide +kernel)
 private def loan : Loan := ⟨0,1,5,elem ++ [.behind],true⟩
-private def metaRoute : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+private def metaRoute : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[],none⟩
 
 private def start : List Step :=
   [
@@ -336,7 +336,7 @@ private theorem valid (d : Bool) (i : Nat) (lt : i < 4)
           simp [slot,elementSlot,field,Through,parents,dereferences,root,next,a,b,List.replicate_succ]
   refine ⟨?_,.inr ⟨chain.1,?_⟩,.inl (by simp [put]),?_,?_,by simp [put],by simp [put]⟩
   · intro v mem
-    simp only [put,List.mem_cons,List.not_mem_nil,or_false] at mem
+    simp [put] at mem
     rcases mem with rfl|rfl
     · rw [OperandOk,ite_eq_left contains]
       refine ⟨trivial,?_⟩

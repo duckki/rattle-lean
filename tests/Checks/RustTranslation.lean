@@ -485,6 +485,6 @@ private def clear (tag : Nat) :=
 #guard (result (clear 2)).isNone
 #guard
   routesAt (clear 0) {} 0
-  == some [(0,⟨[],(0,[]),[],[],[(0,.right :: Rust.Borrow.Places.field 0)],[]⟩)]
+  == some [(0,⟨[],(0,[]),[],[],[(0,.right :: Rust.Borrow.Places.field 0)],[],none⟩)]
 
 end Tests.Rust.Translation

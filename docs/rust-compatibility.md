@@ -98,7 +98,7 @@ final moves, loan ends and region bounds separately from the instructions.
 | [Direct calls](../tests/rust/Calls.lean.in) | An explicit two-field exchange contract suffices for the caller's `BorrowSafe`. Repeated slice calls check origin transfer for a chosen index. |
 | [`set_slot`, `swap_slot`, `set_then_get`, `clear_ends`](../tests/rust/SliceUpdates.lean.in) | [Indexed updates](rust-coverage.md#distinguishing-slice-elements) preserve unrelated origins. The read after the write covers both equality cases. Two exclusive loans remain live in the slice pattern. |
 | [`set_panel`, `forward_set`, `leading`](../tests/rust/IndexSelection.lean.in) | Every in-bounds array slot supports an exclusive move or a shared copy through the corresponding mutable path. A returned mutable reborrow requires both the outer and element lifetime evidence. |
-| [`shorten`, `project`, `shared`](../tests/rust/Lifetimes.lean.in) | Both direct and field reborrows admit a shorter lifetime. Extending either beyond the enclosing cell refutes `BorrowSafe`. Copying out a shared reference keeps its own lifetime. |
+| [`shorten`, `project`, `shared`](../tests/rust/Lifetimes.lean.in) | All three imported bodies have typing, borrow and conditional Rattle entry safety proofs. Extending either mutable reborrow beyond the enclosing cell refutes `BorrowSafe`. Copying out a shared reference keeps its own lifetime. |
 | [`indicator`](../tests/rust/CallView.lean.in) | `WellTyped` for the linked body given a matching frame and a projected result contract. Its mutable argument supplies a shared field. The contract specifies the byte offset. |
 | [`panel`, `attach`](../tests/rust/Effects.lean.in) | One source supplies disjoint views in a return or two stores. An overlapping exclusive view fails. The stores keep their loan keys live through exit. |
 | [`refresh`, `reconnect`](../tests/rust/Effects.lean.in) | The result borrows the replacement or returns the updated receiver. The rule rejects a stale child and a lifetime extension, including an extension attempted by a later move. |
@@ -113,6 +113,18 @@ a conditional store and for a reborrow of an installed value. Those
 proofs require registered contracts and typed arguments. The caller's
 `BorrowSafe` proof by itself establishes neither the contract nor a
 whole-body typing derivation.
+
+The [call outcomes fixture](../tests/rust/CallOutcomes.lean.in) checks a
+variant-specific result contract, including the absence of a reference
+payload. A terminal call has a `WellTyped` derivation when its registered
+contract rules out every normal result. Stack typing covers a sequence of
+returning destructor calls within one home. Each callee has a registered
+contract, and each projected address fits the allocation established by
+the stack prologue. The source graph records a single move of the product.
+The [pair fixture](../tests/rust/DropOutcomes.lean.in) proves `WellTyped`
+for the whole lowered caller with two generated field calls. Reporting
+destructors and drop glue that branches, loops, or frees heap allocations
+still require their own typed instruction derivations.
 
 In `retry`, temporary 5 is uninitialized on entry and moved out on
 the back edge. Its recorded location changes from `(5,0)` to `(0,0)`.
@@ -164,10 +176,62 @@ The theorem makes three assumptions about the comparison.
 With exact trace correspondence and the return contract,
 [`analysis_transfers`](../Rust/Proofs/Compatibility/Dataflow.lean) also
 establishes the necessity of the two static conditions.
+
+For the two mutable [lifetime fixtures](../tests/rust/Lifetimes.lean.in),
+the comparison fixes the lowered body, access row, caller ownership and
+outlives declarations. The result region is the only change. Rattle
+entry safety follows from the same typing and input premises in both
+cases. For these fixtures, `BorrowSafe` holds exactly when the outer
+cell's region outlives the result region. The copy of a shared payload
+uses its own lifetime. The cell-load rule alone cannot distinguish
+the two mutable signatures.
+
 For general MIR, entry safety cannot recover erased operand modes,
 reference origins, region bounds or evidence for every static path.
 The [loan characterization](../Rust/Proofs/BorrowSafety/Function.lean)
 still requires a coherent graph for those facts.
+
+### Linked-list cursor
+
+The cursor in [*Borrow Calculus*, §2](https://arxiv.org/html/2612.35978v1#S2)
+reborrows the head and tail through `&'a mut &'b mut List`, writes the tail
+back into the cursor, and returns the head for `'b`. Rust 1.100.1 rejects
+that spelling because `'a` need not outlive `'b`. The
+[Lean fixture](../tests/rust/Cursor.lean.in) proves the same requirement
+for the head. Giving its temporary no region defers the check until
+the head is forwarded to the result.
+
+With equal regions, the modeled store is permitted exactly when the
+tail loan is marked as lasting beyond the frame. The store preserves
+the outstanding head loan. This is a `StoreThrough` assignment to the
+original cursor cell. `CanInstall` governs writeback through a borrowed
+call receiver.
+
+The [compiler-accepted version](../tests/rust/cursor.rs) uses
+`mem::replace` with a placeholder to obtain the old node as an owned
+mutable reference. The [linked proof](../tests/rust/Cursor.lean.in)
+establishes `BorrowSafe` for the whole imported function. The proof
+checks both branches, including the tail store and the head return with
+a shorter cursor lifetime. It uses the explicit `mem::replace` route
+and marks the loans needed by the installed tail as lasting.
+
+The [borrow projection](../Rust/Translation/Projection/Box.lean) recovers
+the path through a borrowed `Box` from rustc's pointer temporaries. It
+follows the same receiver across a single-entry chain of register
+operations and pointer checks. The projection records a header read
+when the compiler's temporary `Box` has no remaining uses. The linked
+body executes the original checks. The cursor fixture tests rejection
+when an edge bypasses the pointer capture or the receiver is rebound.
+
+The [boxed reference fixture](../tests/rust/BoxedReferences.lean.in)
+borrows a mutable reference field inside `&mut Box<(&mut u32, u32)>`.
+The returned reference to the field is rooted in the receiver and has
+its shorter lifetime. The stored reference behind it retains its own
+origin and lifetime. Lean proves `BorrowSafe` for the imported function
+and rejects extending the outer result to the stored reference's
+lifetime. The compiler comparison checks the
+[Rust fixture](../tests/rust/boxed_references.rs) with each result lifetime.
+Abstract recursive payload summaries remain opaque to pointer projection.
 
 ## Runtime entry soundness
 
@@ -324,6 +388,13 @@ into a `WellTyped` derivation and projecting the facts for `BorrowSafe`
 remain separate obligations. In particular, layout and encoding lemmas
 connect the translated types to Rattle's memory operations.
 
+| Premise | Evidence available from Rust | Additional Lean obligation |
+| --- | --- | --- |
+| `WellTyped` | Instantiated types, layouts, MIR instructions and control flow | Match the lowered operations and establish their typing rules. For a field projection, validate the offset against the translated layout. |
+| `BorrowSafe` | Source permissions, move and loan information, and outlives constraints | Show that the projected accesses satisfy the borrow judgment with those facts. A typing derivation for an address computation gives no license to extend its lifetime. |
+| `ValidInputs` | Parameter types describe the caller's obligations | Interpret the actual arguments as holders. Dereferencing a reference cell requires its initialized bytes and the ownership of the stored reference. |
+| `SoundCalls` | Resolved callee and instantiated signature | Justify the callee's resource contract. Ownership-changing calls also need the relation between the input resources and each outcome. A signature does not identify which reference is returned or which cell is overwritten. |
+
 [`memory_type_soundness`](../Rust/Proofs/Compatibility/Boundary.lean)
 specializes the main theorem further when a typed return and recovery
 of the empty ledger suffice. Two inputs replace the general contracts.
@@ -333,6 +404,10 @@ of the empty ledger suffice. Two inputs replace the general contracts.
   Structured parameters account for all their components. Lean derives
   `ValidInputs`, including the return entailment. A non-null machine
   pointer alone cannot supply ownership.
+  For a reference cell, [`CellOwnership`](../Rust/Typing/References/Nested.lean)
+  supplies the holder and the representability of the returned offset.
+  Offset zero follows from the pointer type. The typed-return boundary
+  supplies the return entailment and the fragment has no call premise.
 * [`Rust.Boundary.Uses`](../Rust/Typing/Boundary.lean) looks up instantiated callees,
   argument and result types, the optional success/unwind payload and
   borrowed fields by argument position. Lean constructs the Rattle
@@ -354,8 +429,8 @@ promises the same address as its argument. The [negative test](../tests/Checks/R
 shows that even declaring every signature cannot establish an exact
 `alias` rule through `Uses`. A proof that follows the original reference
 after the call must justify that stronger behavior separately. The
-signature table also omits ownership-changing returns. Those use the
-[instruction rules](#calls-that-change-ownership). A typed Rattle
+signature table omits ownership-changing returns. Those require
+[explicit effect contracts](#calls-that-change-ownership). A typed Rattle
 pointer result alone gives no permission to dereference it.
 
 ### Linking and execution
@@ -428,6 +503,14 @@ premise. It does not recover Rust's aliasing restrictions from execution.
   [`Forward.typed`](../tests/Checks/RustTyping.lean) uses the access and
   region projection of `forward_ref` with a register implementation. The
   test rejects a different pointer even when it has the same Rattle type.
+* **Reference-cell loads** use the pointer stored in a borrowed cell as the
+  base for a return or field projection. The input holder supplies the
+  cell and the resources of the stored reference. A field projection
+  requires its layout and a representable result address. The lifetime
+  fixtures type the same lowered instructions for both result lifetimes.
+  The borrow judgment distinguishes which lifetime is permitted.
+  [Typing rules](../Rust/Typing/References/Nested.lean) and
+  [imported fixtures](../tests/rust/Lifetimes.lean.in).
 * **Calls** resolve to a fixed callee. [`CallAt`](../Rust/Typing/References/Contracts.lean)
   checks the measure, ledger, precondition and result rule at the actual
   arguments. Ordinary calls use the thread's carried resources. The
@@ -963,6 +1046,30 @@ returning a reborrow of the installed value and returning one argument
 while storing the other. They assume the corresponding callee contracts.
 An ordinary type signature cannot establish these relations.
 
+[`WellTyped.exchange`](../Rust/Typing/Function.lean) checks replacement
+and swap for reference-valued cells on the normal return path. The
+typing rule matches the complete source route, including all installations,
+against the lowered call or the intrinsic's loads and stores.
+`ExchangeOwnership` supplies the input
+holders. The result entailment names the new cell contents and retains
+both referents. For a call instruction, `SoundCalls` requires the exact
+result pointer or unit and the exact cell updates. The callee borrows
+the cell ownership. The caller frames out the referents.
+
+The [non-inlined fixtures](../tests/rust/ExchangeCalls.lean.in) prove
+`WellTyped`, `BorrowSafe`, and conditional Rattle entry safety for
+imported Rust calls to replacement and swap implementations.
+[`exchange_sound_calls`](../Rust/Proofs/Compatibility/Boundary.lean)
+instantiates `SoundCalls` from explicitly registered exchange
+contracts. [`exchange_meets`](../Rust/Proofs/Compatibility/Boundary.lean)
+checks a registry row against the actual callee denotation, including
+argument checking, frame reservation and the return type check.
+The linked fixture discharges every registered row for the two
+wrappers and their two implementations. Rattle adequacy then gives
+`NoFault` for any invocation with the required initial resources.
+Removing the installation from a source route fails the typing rule
+with the same call and return instructions.
+
 The [instruction rules](../Rust/Proofs/Compatibility/Instructions/Ownership.lean)
 apply directly to `Instructions.body`, the arm judgment in
 `Instructions.Conditions`. The destination register selects the result
@@ -1004,9 +1111,9 @@ referent goes to the result.
 
 `CounterExchange.entry_safe` derives Rattle entry `Safe` given a matching
 frame, the two typed argument holders and a postcondition that accepts
-the restored receiver and returned reference. This uses the instruction
-judgment directly. The `WellTyped` fragments are unchanged. The static
-rule consumes the outer receiver.
+the restored receiver and returned reference. It uses the
+`WellTyped.exchange` derivation and the general type soundness
+theorem. The static rule consumes the outer receiver.
 
 For a plain link from an exclusive payload inside a borrowed cell,
 [`DirectTransfer`](../Rust/BorrowSafety/Function.lean) requires either
@@ -1026,9 +1133,12 @@ previous origin and installs the incoming reference in the parent view.
 [`installed_after_expiry`](../Rust/Proofs/BorrowSafety/Routes.lean) proves
 that ending the temporary loan preserves the installation. An expired
 receiver or an insufficient input lifetime fails the call rule.
-This establishes `BorrowSafe` on the linked body. Deriving Rattle entry
-safety for this indexed caller still requires its own typing and resource
-argument.
+The [in-bounds arm proof](../tests/rust/SliceUpdates.lean.in) checks the
+actual address calculation and strict index subtractions, then applies
+the same replacement rule to the selected cell. The displaced reference
+reaches the result register, and all resources outside the cell stay
+in the frame. Whole-function typing still needs a proof connecting the
+guard and its panic edge to that arm.
 
 ### Exchanging references
 
@@ -1054,9 +1164,10 @@ read case only the right input may supply the result. The negative
 control omits one write and fails even with both loans still live.
 
 `SwapEntry.entry_safe` derives Rattle entry `Safe` for `exchange_handles`.
-The assumptions are a matching frame, two `NestedReference` argument
-holders with the same payload predicate, and a postcondition that
-accepts both reassembled holders and the unit result. The
+Its `WellTyped.exchange` derivation checks both writes and the unit
+return. The assumptions are a matching frame, two `NestedReference`
+argument holders owning the declared payloads, and a postcondition
+that accepts both reassembled holders and the unit result. The
 [instruction proofs](../Rust/Proofs/Compatibility/Instructions/Ownership.lean)
 load both exact pointers before either store. Each store changes one
 cell while preserving both referents. The continuation pairs each

@@ -32,7 +32,7 @@ private def src := evidence.source crate 0
 private def view : Reborrows := ⟨[((1,[]),field 1)],none⟩
 
 private def pass : Route :=
-  ⟨[⟨(0,[]),true⟩],(1,[]),[((0,[]),(1,[]))],[((0,[]),.views view)],[],[]⟩
+  ⟨[⟨(0,[]),true⟩],(1,[]),[((0,[]),(1,[]))],[((0,[]),.views view)],[],[],none⟩
 
 private def old : Origin := ⟨some (.input (0,[])),[],true⟩
 

@@ -70,7 +70,7 @@ theorem open_covered (env) : OpenCrateCoverage source env facts := open_coverage
 private def fs := ((routeInput RustMir.source[2]).map Prod.snd).getD []
 
 example : familyRoute fs
-    ⟨[⟨(0,[]),true⟩],(1,[]),[((0,memberPath 1),(1,memberPath 2))],[],[],[]⟩ = false :=
+    ⟨[⟨(0,[]),true⟩],(1,[]),[((0,memberPath 1),(1,memberPath 2))],[],[],[],none⟩ = false :=
   by decide +kernel
 
 -- Keep the route unchanged but require the second recursive field to
@@ -84,7 +84,7 @@ private def bad (i : Nat) :=
 
 private def relay : Route :=
   let paths := [memberPath 1, memberPath 2, .right :: field 1, second]
-  ⟨[⟨(0,[]),true⟩],(1,[]),paths.map (fun p => ((0,p),(1,p))),[],[],[]⟩
+  ⟨[⟨(0,[]),true⟩],(1,[]),paths.map (fun p => ((0,p),(1,p))),[],[],[],none⟩
 
 theorem independent : ¬ LinkedCrateCoverage source bad := by
   intro all

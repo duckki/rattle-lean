@@ -55,7 +55,7 @@ private def fan (second : Path) : Route :=
   ⟨
     moves 1,
     param 1,[(param 0,atField 1 0),(param 0,atField 1 1)],
-    [(param 0,.views (view second))],[],[]
+    [(param 0,.views (view second))],[],[],none
   ⟩
 
 private def src := (facts 1 1 (summary (field 1))).source crate 0
@@ -90,6 +90,7 @@ private theorem legal : CanRoute src env r := by
     obtain rfl := List.mem_singleton.mp mem
     exact ⟨⟨_,true,rfl,ready,rfl,by simp⟩,by simp⟩
   · intro v mem
+    change v ∈ src.components r.dest at mem
     rw [show src.components r.dest = [(atField 1 0,true),(atField 1 1,false)]
       by decide +kernel] at mem
     simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
@@ -168,7 +169,7 @@ private def step (whole : Bool) : Route :=
   ⟨
     moves 2,
     param 2,(if whole then [(param 0,param 2)] else []) ++ [(param 1,dest whole)],
-    [(param 1,.install (cell 0)),(param 1,.views (view whole))],[],[]
+    [(param 1,.install (cell 0)),(param 1,.views (view whole))],[],[],none
   ⟩
 
 private def src (whole : Bool) (escape : Bool := false) :=
@@ -256,10 +257,12 @@ theorem legal (w : Bool) : CanRoute (src w) (before w) (step w) := by
     all_goals apply parameter; cases w <;> decide +kernel
   · intro d mem
     cases w
-    · rw [show (src false).components (step false).dest = [(param 2,true)] by decide +kernel] at mem
+    · change d ∈ (src false).components (step false).dest at mem
+      rw [show (src false).components (step false).dest = [(param 2,true)] by decide +kernel] at mem
       obtain rfl := List.mem_singleton.mp mem
       exact ⟨_,.head _⟩
-    · rw [show (src true).components (step true).dest = [(param 2,true),(cell 2,true)] by decide +kernel] at mem
+    · change d ∈ (src true).components (step true).dest at mem
+      rw [show (src true).components (step true).dest = [(param 2,true),(cell 2,true)] by decide +kernel] at mem
       simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
       rcases mem with rfl|rfl
       · exact ⟨_,.head _⟩
@@ -399,7 +402,7 @@ private def row : Route :=
     param 3,[],[
       (param 2,.install (cell 0)),(param 2,.install (cell 1)),
       (param 2,.views view)
-    ],[],[]
+    ],[],[],none
   ⟩
 
 example : src.routes 0 = some [(0,row)] := by decide +kernel
@@ -433,7 +436,7 @@ private def code := (linkedFunction crate 7).get (by decide +kernel)
 private def loan (i : Nat) : Loan := ⟨2,4 + i,1 + 2 * i,.behind :: field i,true⟩
 
 private def store (i : Nat) : Route :=
-  ⟨[⟨param (4 + i),true⟩],cell i,[(param (4 + i),cell i)],[],[],[]⟩
+  ⟨[⟨param (4 + i),true⟩],cell i,[(param (4 + i),cell i)],[],[],[],none⟩
 
 private def publish (i : Nat) : List Step := [.borrow (loan i),.route (store i)]
 
@@ -494,6 +497,7 @@ private theorem writes (i : Nat) (h : i = 0 ∨ i = 1)
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
       exact ⟨rfl,_,incoming,permanent⟩
   · intro v mem
+    change v ∈ sink.components (store i).dest at mem
     rw [show sink.components (store i).dest = [(cell i,true)] by
       rcases h with rfl|rfl <;> decide +kernel] at mem
     obtain rfl := List.mem_singleton.mp mem
@@ -551,7 +555,7 @@ theorem borrow : Rust.BorrowSafe sink code := by
 -- The same field loan can be passed to a setter. The call and direct
 -- store require exactly the same evidence for the escaping loan.
 private def setter : Route :=
-  ⟨[⟨param 0,true⟩,⟨param 4,true⟩],param 3,[],[(param 4,.install (cell 0))],[],[]⟩
+  ⟨[⟨param 0,true⟩,⟨param 4,true⟩],param 3,[],[(param 4,.install (cell 0))],[],[],none⟩
 
 example : CanInstall sink (during 0) setter (param 4) (cell 0) := by
   refine ⟨
@@ -597,7 +601,7 @@ private def p := e.projectCalls crate 8 [(facts 9 1 (either 2 1)).info.call]
 private def branch (a b : Nat) : Route :=
   ⟨
     [⟨param 0,true⟩,⟨param 1,false⟩,⟨param 2,false⟩,⟨param 3,false⟩],
-    param 4,[(param b,param 4)],[(param a,.install (cell 0))],[],[]
+    param 4,[(param b,param 4)],[(param a,.install (cell 0))],[],[],none
   ⟩
 
 -- Two whole effects, never the four combinations of two independent choices.
@@ -624,6 +628,7 @@ theorem both (a b : Nat) (h : a = 1 ∧ b = 2 ∨ a = 2 ∧ b = 1)
     rcases mem with rfl|rfl|rfl|rfl
     all_goals apply parameter; decide +kernel
   · intro d mem
+    change d ∈ src.components (branch a b).dest at mem
     rw [show src.components (branch a b).dest = [(param 4,false)]
       by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide +kernel] at mem
     obtain rfl := List.mem_singleton.mp mem
@@ -757,7 +762,7 @@ private def r (b : Nat) : Route :=
   ⟨
     [⟨param (4 + b),true⟩,⟨param (arg b),true⟩],
     param (dst b),[(cell (4 + b),param (dst b))],
-    [(param (arg b),.install (cell (4 + b)))],[],[]
+    [(param (arg b),.install (cell (4 + b)))],[],[],none
   ⟩
 
 private def row (b : Nat) : List Step := [.borrow (a b),.route (r b),.finish 0 (b + 1)]
@@ -834,6 +839,7 @@ private theorem legal (b : Nat) (h : b = 0 ∨ b = 1) : CanRoute src (during b) 
       rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
       exact ⟨⟨_,_,incoming,ready _,mode,by simp⟩,by simp⟩
   · intro item hit
+    change item ∈ src.components (r b).dest at hit
     rw [show src.components (r b).dest = [(param (dst b),true)]
       by rcases h with rfl|rfl <;> decide +kernel] at hit
     obtain rfl := List.mem_singleton.mp hit

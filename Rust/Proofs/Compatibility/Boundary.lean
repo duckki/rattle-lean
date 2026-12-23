@@ -8,6 +8,7 @@ public import Rust.Proofs.Compatibility.Typing
 namespace Rust.Boundary
 open Rattle Rattle.Language Rattle.Assertions Rattle.Checker Rattle.Triples
 open Rattle.Triples.State Rattle.Denotation Rattle.Ownership Rattle.Typing
+open Rattle.Sep.Statements (Frame context_for)
 open Rust.References Rust.Transfers
 
 variable {C : Type} {D : Declarations} {S : Setting (space C)} {Z : Scene D S}
@@ -38,6 +39,13 @@ theorem InputsAt.valid {laws : HolderLaws (scene Z)}
       exact discard
   | registers own => exact .registers ⟨own,fun _ w _ => give _ w⟩
   | structured own => exact .structured ⟨own,fun _ _ w _ => give _ w⟩
+  | cell own => exact .cell ⟨own,fun _ _ => by rw [← sep_assoc]; exact give _ _⟩
+  | exchange own =>
+      refine .exchange ⟨own,?_⟩
+      intro left right old oldRight _
+      unfold Exchange.frame
+      rw [← sep_assoc,← sep_assoc]
+      exact give _ _
 
 private theorem borrowed_eq (C : Type) (D : Declarations) (args : RegisterTypes)
     (site : CellCall) (base : Local → Pointer) (vs : List Value)
@@ -94,11 +102,94 @@ theorem Effect.transfer (interpret : C → Pred C) (claims : RunClaims) (me : Na
     rw [sep_emp]
     exact entails_refl _
 
+theorem exchange_contract {interpret : C → Pred C} {claims : RunClaims}
+    {api : Callee → Effect C → Prop} {effect : Rust.References.Exchange}
+    (me : Nat)
+    (registered
+      : ∀ target,
+          effect.callee = some target
+          → ∀ left right old oldRight,
+              api target (exchangeEffect (D := D) effect left right old oldRight))
+    : let L := (Stored.setting interpret D claims (effectContracts D api)).logic
+      effect.contract (D := D) L ⟨me,partial_fold⟩ (L.obligations me []) := by
+  intro _ target found left right old oldRight lt rt
+  have exactArgs : ArgumentTypes D (exchangeEffect (D := D) (C := C) effect
+      left right old oldRight).params [.ptr left,.ptr right] := .cons lt (.cons rt .nil)
+  have call := Effect.transfer interpret claims me
+    (registered target found left right old oldRight) exactArgs
+  have eq (P : Pred C) : given True P = P :=
+    assertion_eq (fun _ _ h => h.2) (fun _ _ h => ⟨trivial,h⟩)
+  simpa only [exchangeEffect,eq] using call
+
+/-- Instantiate the registered resource transition at the actual call.
+    Linking must justify each registered instance by the callee's body. -/
+theorem exchange_sound_calls {interpret : C → Pred C} {claims : RunClaims}
+    {api : Callee → Effect C → Prop} {effect : Rust.References.Exchange}
+    (base : Scene D (Stored.setting interpret D claims (effectContracts D api)))
+    (registered
+      : ∀ target,
+          effect.callee = some target
+          → ∀ left right old oldRight,
+              api target (exchangeEffect (D := D) effect left right old oldRight))
+    : SoundCalls (partialScene base) (.exchange effect) :=
+  exchange_contract base.typing.thread.id registered
+
+/-- A typed implementation meets the selected registry row. The precondition
+    pins the actual arguments, so a row registered for different pointers
+    cannot be used to execute the exchange. -/
+theorem exchange_meets {interpret : C → Pred C} {claims : RunClaims}
+    {api : Callee → Effect C → Prop} {effect : Rust.References.Exchange} {F : Frame D}
+    {f : Language.Function} {src : Borrow.Flow.Source} {callee : Callee} {vs : List Value}
+    {result : Concrete} {left right old oldRight : Pointer} (me : Nat)
+    (row : (effectContracts (C := C) D api).Ghost (.call callee vs result))
+    (specified : row.val = exchangeEffect (D := D) effect left right old oldRight)
+    (typed : ExchangeBody F src f effect)
+    (env : Denotation.context_of D f callee.generic_args = some (context_for F))
+    (locals : F.locals = local_types f) (params : f.parameters = [.non_null,.non_null])
+    (ret : concrete (context_for F) f.result = some F.result)
+    (out : F.result = effect.resultType)
+    (registered
+      : ∀ target,
+          effect.callee = some target
+          → ∀ a b x y, api target (exchangeEffect (D := D) effect a b x y))
+    : let L := (Stored.setting interpret D claims (effectContracts D api)).logic
+      Triple L ⟨me,L.fold (.call callee vs result) row⟩
+        (L.pre me (.call callee vs result) row)
+        (denotation D f callee.generic_args vs result)
+        (L.post me (.call callee vs result) row) := by
+  intro L
+  obtain ⟨contract,_,rfl,args⟩ := row
+  change contract = _ at specified
+  subst contract
+  let P : Pred C := effect.before (D := D) left right old oldRight
+  let ledger := L.obligations me []
+  have pre :
+      given (vs = [.ptr left,.ptr right]) P ∗ ledger =
+        given (vs = [.ptr left,.ptr right]) (P ∗ ledger) := by
+    apply assertion_eq
+    · rintro v b ⟨x,y,h,⟨eq,p⟩,q⟩
+      exact ⟨eq,x,y,h,p,q⟩
+    · rintro v b ⟨eq,x,y,h,p,q⟩
+      exact ⟨x,y,h,⟨eq,p⟩,q⟩
+  change Triple L ⟨me,partial_fold⟩ (given (vs = [.ptr left,.ptr right]) P ∗ ledger) _ _
+  rw [pre]
+  apply Rust.Proofs.with_fact
+  intro eq
+  subst vs
+  cases args with
+  | cons leftTy rest =>
+      cases rest with
+      | cons rightTy _ =>
+          exact typed.denotes (machineClaims := claims) rfl (exchange_contract me registered)
+            env locals params ret out leftTy rightTy
+
 theorem sound_calls (h : Uses api inputs) : SoundCalls (partialScene base) inputs := by
   suffices registers :
     ∀ args, Declared api args → SoundCalls (partialScene base) (.registers args) by
     cases inputs with
     | values => trivial
+    | cell => trivial
+    | exchange effect => exact fun _ call => by rw [h] at call; contradiction
     | registers args => exact registers args h
     | structured p => exact registers p.args h
   intro args declared

@@ -78,13 +78,14 @@ private def child (i : Nat) : Path := .right :: field i ++ field 1
 private def paths := [field 0, child 0, child 1]
 
 private def transport (pre : Path) : Route :=
-  ⟨[arg 0],(1,[]),paths.map (fun p => ((0,p),(1,pre ++ p))),[],[],[]⟩
+  ⟨[arg 0],(1,[]),paths.map (fun p => ((0,p),(1,pre ++ p))),[],[],[],none⟩
 
 private def node : Route :=
   ⟨
     [arg 0,arg 1],(2,[]),
     [((0,field 1),(2,child 0)),((1,field 1),(2,child 1))],[],
-    [(2,field 0)],[]
+    [(2,field 0)],[],
+    none
   ⟩
 
 theorem linked : LinkedFrames crate := (frame_check _).mp (by decide +kernel)

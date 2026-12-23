@@ -4,6 +4,8 @@ module
 public import Rust.Correctness.Compatibility
 public import Rust.Proofs.Compatibility.Dataflow
 public import Rust.Proofs.Compatibility.Storage.Dispatch
+public import Rust.Proofs.Compatibility.References.Nested
+public import Rust.Proofs.Compatibility.References.Exchange
 
 @[expose] public section
 namespace Rust.Compatibility
@@ -51,6 +53,19 @@ variable {C : Type} {D : Declarations} {interpret : C → Pred C}
   {laws : HolderLaws Z} {s : Checker.State} {around : Around}
   {goal : Ends → Models → Prop}
 
+/-- A typed reference-cell return justifies the Rattle instructions from
+    the input holder and result contract, independently of source lifetimes. -/
+theorem cell_entry_of_typing {src : Source} {f : Language.Function} {i off : Nat}
+    (typed : WellTyped Z.typing.frame src f (.cell i off))
+    (input : ValidInputs laws s around goal f (.cell i off))
+    : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)) := by
+  cases input with
+  | cell own =>
+      cases typed with
+      | stack args _ => exact False.elim args
+      | loadCell param reference result _ load =>
+          exact own.safe param reference result load
+
 /-- Recover the loan schedule from borrow safety. For dispatch, combine
     the typed arms and boundary contracts with the supplied progress proof. -/
 theorem type_soundness : Correctness.TypeSoundness laws s around goal := by
@@ -84,10 +99,18 @@ theorem type_soundness : Correctness.TypeSoundness laws s around goal := by
             (program.resources entry checked progress)
       | registers input => exact program.safe arg input calls checked progress
       | structured input => exact program.structured arg input calls checked progress
+      | cell _ => contradiction
+      | exchange _ => contradiction
   | direct arg row plain ops =>
       obtain ⟨_,checked⟩ := borrow
       cases valid with
       | registers input => exact input.safe calls arg checked row plain ops
+  | loadCell param source result _ body =>
+      cases valid with
+      | cell input => exact input.safe param source result body
+  | exchange arity left right result body =>
+      cases valid with
+      | exchange input => exact input.safe arity left right result body calls
   | dispatch arg body positive first zero slot plain ops =>
       obtain ⟨g,checked⟩ := borrow
       cases valid with

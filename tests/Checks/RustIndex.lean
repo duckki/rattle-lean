@@ -39,7 +39,11 @@ private def elem (n : Nat) : Slot := (0,elementSlot n)
 private def result : Slot := (2,[])
 
 private def get : Route :=
-  ⟨[⟨(1,[]),false⟩,⟨(0,[.left]),false⟩],result,[(elem 0,result),(elem 1,result)],[],[],[]⟩
+  ⟨
+    [⟨(1,[]),false⟩,⟨(0,[.left]),false⟩],
+    result,[(elem 0,result),(elem 1,result)],[],[],[],
+    none
+  ⟩
 
 private def src := (facts 0).source #[mir] 0
 

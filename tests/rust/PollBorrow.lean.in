@@ -14,7 +14,7 @@ private def fn :=
   {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.generic 5,.non_null]}
 
 private def transfer (a : Slot) (i : Nat) (p : Path) : Route :=
-  ⟨[⟨a,true⟩],(i,[]),[(a,(i,p))],[],[],[]⟩
+  ⟨[⟨a,true⟩],(i,[]),[(a,(i,p))],[],[],[],none⟩
 private def ctx := transfer (1,[]) 6 []
 private def resume := transfer (6,[]) 5 (field 0)
 private def pin := transfer (0,field 0) 4 []

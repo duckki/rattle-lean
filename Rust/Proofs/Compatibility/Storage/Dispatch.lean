@@ -65,7 +65,7 @@ private theorem StackProgram.setup {initial : Sources} {args : RegisterTypes}
           (layout_for D c).size ∗ slots initial init := by simp [more,extend,contents,empty]
       dsimp only
       rw [← start]
-      refine ih (slots := more) core ?_ ?_ ?_ (inv.stack constant fresh keep) ?_ ?_
+      refine ih (slots := more) core ?_ ?_ ?_ (inv.stack constant fresh keep hp) ?_ ?_
       · intro j t get param
         have lt : j < f.parameters.length := of_decide_eq_true param
         simpa [Denotation.update,eqb,show j ≠ a by omega] using ready j t get param
@@ -86,7 +86,7 @@ private theorem StackProgram.setup {initial : Sources} {args : RegisterTypes}
       exact Assertions.frame release_contents
         (Assertions.frame (entails_refl _) (exit t u v hv))
   | @spill homes init i a ty c body member bound slot typeOf layout storable _ ih =>
-      obtain ⟨_,addr,home⟩ := inv _ _ _ member
+      obtain ⟨_,addr,_,home⟩ := inv _ _ _ member
       obtain ⟨v,read,hv⟩ := ready _ _ slot (decide_eq_true bound)
       obtain ⟨store,same⟩ := refs i c v bound slot storable read
       exact Rust.Storage.spill (m := claims) rfl home addr typeOf layout store read hv same

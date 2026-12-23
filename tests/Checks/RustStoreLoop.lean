@@ -39,7 +39,7 @@ def mir : Rust.MIR.Function :=
 private def cell : Slot := (0,[.behind])
 private def value : Slot := (2,[])
 private def result : Slot := (3,[])
-private def copyRef (a b : Slot) : Route := ⟨[⟨a,false⟩],b,[(a,b)],[],[],[]⟩
+private def copyRef (a b : Slot) : Route := ⟨[⟨a,false⟩],b,[(a,b)],[],[],[],none⟩
 private def store := copyRef value cell
 private def load := copyRef cell result
 

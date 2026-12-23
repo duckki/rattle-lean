@@ -117,7 +117,7 @@ private theorem header {s : Source} {outer inner move : Bool}
   · obtain rfl := List.mem_singleton.mp h
     exact ⟨via b (by simp),by simp [elements]⟩
 
-private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[]⟩
+private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[],none⟩
 
 private def start : List Step :=
   [.route metadata,.read 1 [] false,.read 3 [] false,.write 4 [],.read 4 [] true]
@@ -190,7 +190,7 @@ end Read
 namespace Store
 private def fn := (linkedFunction store 0).get (by decide +kernel)
 private def src := (evidence true).source store 0
-private def fromRaw : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+private def fromRaw : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[],none⟩
 
 private def prepare : List Step :=
   [
@@ -279,7 +279,7 @@ example : ¬ src.regions.Satisfies (some (.input (0,[]))) (src.regions.region (2
   exact Nat.zero_ne_one ((Option.some.inj h).trans (equal bound))
 
 private def choose : Route :=
-  ⟨[⟨(1,[]),false⟩,⟨(0,elements),false⟩],(2,[]),[((0,elements),(2,[]))],[],[],[]⟩
+  ⟨[⟨(1,[]),false⟩,⟨(0,elements),false⟩],(2,[]),[((0,elements),(2,[]))],[],[],[],none⟩
 
 private def last := [Step.route choose,.giveBack 2]
 private def beforeChoice := consume (writeThrough (initialAt src 2) metadata) (4,[])

@@ -185,14 +185,18 @@ theorem untouched_input
               by simp [update,consume,Under,diff]
             ⟩
         | route r =>
-            have diff : r.dest.1 ≠ s.1 :=
-              ((plain (r.dest.1,⟨r.dest.2,.write⟩)
-                (List.mem_append_left _ (List.mem_append_right _ (.head _)))).resolve_left (by intro h; contradiction)).1
+            have away : ¬ r.underResult s := by
+              intro hit
+              have writes := r.writes_of_underResult hit
+              have event : (r.dest.1,⟨r.dest.2,.write⟩) ∈ r.events := by
+                simp [Route.events,writes]
+              exact ((plain _ (List.mem_append_left _ event)).resolve_left (by intro h; contradiction)).1
+                (r.under_of_underResult hit).1
             have miss : r.links.find? (fun pair => pair.2 == s) = none := by
               apply List.find?_eq_none.mpr
               rintro ⟨x,y⟩ h
               have sub := (ok.1.2.2.2.2.1 x y h).2.1
-              exact fun eq => diff (sub.1.trans (congrArg Prod.fst (eq_of_beq eq)))
+              exact fun eq => away (eq_of_beq eq ▸ sub)
             have keep : r.inputs.any (fun a => a.move && decide (Under a.slot s)) = false := by
               simp only [List.any_eq_false, Bool.and_eq_true,decide_eq_true_eq]
               intro a h
@@ -202,12 +206,11 @@ theorem untouched_input
               · simp
               simp [Input.event,readMode,m] at access
               simp [Under,access]
-            have same : view env r.dest s = s := by
+            have same : (if r.writesResult then view env r.dest else id) s = s := by
               have inactive : owners env r.dest.1 = [] := by
                 unfold owners
                 cases env.origins r.dest.1 <;> simp [empty]
-              simp [view,inactive]
-            have away : ¬ Under r.dest s := fun h => diff h.1
+              cases r.writesResult <;> simp [view,inactive]
             exact ⟨
               empty,
               by

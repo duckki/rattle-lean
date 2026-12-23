@@ -1,0 +1,134 @@
+-- Local: Check whole receiver moves before a recursive Box field reborrow.
+import Rust.Tools.Import
+import Rust.Proofs.BorrowSafety.Families
+import Checks.RustBounds
+
+namespace RecursiveBoxMove
+open Rust.Translation Rust.Borrow.Flow Rust.Borrow.Places Tests.Rust.Bounds
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 16384
+
+private def crate := rust_crate% "recursive_box_move.json"
+private def mir := crate[0]'(by decide +kernel)
+private def fn := (linkedFunction crate 0).get (by decide +kernel)
+
+private def chosenArg (first : Bool) : Nat := if first then 0 else 1
+private def payload : Path := .behind :: field 1
+private def leaf : Path := payload ++ field 0
+private def child : Path := payload ++ (.right :: field 0 ++ field 1)
+private def movedTo : Slot := (4,[])
+private def moveBox (first : Bool) : Route :=
+  let i := chosenArg first
+  ⟨[⟨(i,[]),true⟩],movedTo,[((i,[]),movedTo),((i,leaf),(4,leaf)),((i,child),(4,child))],[],[],[],none⟩
+
+private def facts : BorrowInfo where
+  moved b n := (b == 2 && n == 0) || (b == 6 && n == 2)
+  regions :=
+    {region := fun s =>
+      if s.2.isEmpty && [0,1,4].contains s.1 then some 0
+      else if s == (5,[]) || s == (7,[]) then some 2
+      else some 1,
+     bound := fun a b => a = 0 ∧ b = 2}
+
+private def src := borrowSource crate 0 (fun _ _ => ⟨False,False⟩) (fun _ => False) facts
+private def entry := initialAt src 3
+private def transferred (first : Bool) := update entry (.route (moveBox first))
+private def nodeLoan : Loan := ⟨4,5,18,payload,true⟩
+private def leafLoan : Loan := ⟨5,7,11,.behind :: field 0,true⟩
+private def inputOrigin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
+
+example : sourceEvents mir facts 1 = some ((moveBox true).events,[3]) := by decide +kernel
+example : sourceEvents mir facts 2 = some ((moveBox false).events,[3]) := by decide +kernel
+example : routesAt mir facts 1 = some [(0,moveBox true)] := by decide +kernel
+example : routesAt mir facts 2 = some [(0,moveBox false)] := by decide +kernel
+example : routesAt mir {} 2 = none := by decide +kernel
+example : (sourceEvents mir facts 9).map (fun x => x.1.head?) =
+    some (some (4,⟨payload,.lend 18⟩)) := by decide +kernel
+example : (sourceEvents mir facts 6).map (fun x => x.1.head?) =
+    some (some (5,⟨.behind :: field 0,.lend 11⟩)) := by decide +kernel
+
+private theorem moveAllowed (first : Bool) : CanRoute src entry (moveBox first) := by
+  refine ⟨?_,.inl (by simp [moveBox,movedTo]),.inl (by cases first <;> decide),?_,?_,
+    by simp [moveBox],by simp [moveBox]⟩
+  · intro a mem
+    change a ∈ [⟨(chosenArg first,[]),true⟩] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact entryOperand (by cases first <;> decide)
+      (by cases first <;> decide +kernel) (by cases first <;> decide +kernel)
+  · intro item mem
+    change item ∈ src.components movedTo at mem
+    rw [show src.components movedTo = [(movedTo,true),((4,leaf),true),((4,child),true)] by decide +kernel] at mem
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+    rcases mem with rfl|rfl|rfl
+    · exact ⟨(chosenArg first,[]),.head _⟩
+    · exact ⟨(chosenArg first,leaf),.tail _ (.head _)⟩
+    · exact ⟨(chosenArg first,child),.tail _ (.tail _ (.head _))⟩
+  · intro s d mem
+    change (s,d) ∈ [((chosenArg first,[]),movedTo),((chosenArg first,leaf),(4,leaf)),
+      ((chosenArg first,child),(4,child))] at mem
+    simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
+    rcases mem with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩
+    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,[]),true,
+        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨0,by cases first <;> rfl,.refl _⟩,
+        fun _ => by cases first <;> decide⟩
+    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,leaf),true,
+        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨1,by cases first <;> rfl,.refl _⟩,
+        fun _ => by cases first <;> decide⟩
+    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,child),true,
+        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨1,by cases first <;> rfl,.refl _⟩,
+        fun _ => by cases first <;> decide⟩
+
+private theorem issues (first : Bool) : CanIssue src (transferred first) nodeLoan := by
+  refine ⟨rfl,by decide,by decide +kernel,⟨?_,trivial⟩,?_⟩
+  · exact ⟨inputOrigin (chosenArg first,[]),true,by cases first <;> with_unfolding_all rfl,
+      ⟨rfl,by simp [inputOrigin]⟩,by decide +kernel,id⟩
+  · cases first <;> with_unfolding_all exact ⟨0,rfl,.declared ⟨rfl,rfl⟩⟩
+
+private def viewed (first : Bool) := issue (transferred first) nodeLoan false
+
+private theorem issuesLeaf (first : Bool) : CanIssue src (viewed first) leafLoan := by
+  refine ⟨rfl,by decide,by decide +kernel,⟨?_,trivial⟩,?_⟩
+  · refine ⟨⟨some (.input (chosenArg first,[])),[18],true⟩,true,
+      by cases first <;> with_unfolding_all rfl,⟨rfl,?_⟩,by decide +kernel,id⟩
+    intro k mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨nodeLoan,rfl⟩
+  · cases first <;> with_unfolding_all exact ⟨0,rfl,.declared ⟨rfl,rfl⟩⟩
+
+theorem either_receiver_can_be_reborrowed (first : Bool)
+    : Follows src fn entry [.route (moveBox first),.borrow nodeLoan,.borrow leafLoan]
+      ∧ (issue (viewed first) leafLoan false).lookup (7,[.behind])
+        = some (inputOrigin (chosenArg first,leaf)) := by
+  exact ⟨⟨moveAllowed first,issues first,issuesLeaf first,trivial⟩,
+    by cases first <;> with_unfolding_all rfl⟩
+
+private def families := ((routeInput mir).map Prod.snd).getD []
+
+theorem moved_family (first : Bool) (p : Path) (member : Slot)
+    : Family.Owns (transferred first) (4,child) p member
+      ↔ Family.Owns entry (chosenArg first,child) p member := by
+  have hit : (families.lookup (chosenArg first,child)).isSome := by cases first <;> decide +kernel
+  let label := (families.lookup (chosenArg first,child)).get hit
+  exact (family_move families (moveBox first) (chosenArg first,child) (4,child) label src entry
+    (by cases first <;> decide +kernel) (Option.some_get hit).symm
+    (.tail _ (.tail _ (.head _))) (moveAllowed first) (by simp [moveBox,movedTo])).1 p member
+
+private def forwardedCrate := rust_crate% "recursive_box_forward.json"
+private def forwarded := forwardedCrate[1]'(by decide +kernel)
+private def forwardedPaths := [[],leaf,child]
+
+-- The generic callee returns its whole argument. Its contract transports
+-- the exposed fields and the opaque child as well as the receiver itself.
+private def forwardedInfo : BorrowInfo where
+  moved b n := b == 0 && n == 0
+  call _ id := if id == 0 then some {returns := forwardedPaths.map fun p => ((0,p),p)} else none
+
+example : (linkedFunction forwardedCrate 1).isSome := by decide +kernel
+example : routesAt forwarded forwardedInfo 0 = some [(0,⟨[⟨(0,[]),true⟩],(2,[]),
+    forwardedPaths.map (fun p => ((0,p),(2,p))),[],[],[],none⟩)] := by decide +kernel
+example : (sourceEvents forwarded forwardedInfo 7).isSome := by decide +kernel
+
+end RecursiveBoxMove

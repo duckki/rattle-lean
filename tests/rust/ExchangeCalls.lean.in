@@ -1,0 +1,384 @@
+-- Local: Type imported calls that change reference-cell contents.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.Compatibility.Boundary
+import Rust.Proofs.Adequacy
+import Checks.RustBounds
+
+namespace ExchangeCalls
+open Rattle Rattle.Language Rattle.Sep.Statements Rattle.Assertions Rattle.Checker
+open Rattle.Triples.State Rattle.Ownership Rust.References Rust.Compatibility
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open scoped Rattle.Language
+set_option maxHeartbeats 6000000
+
+private def crate := rust_crate% "exchange_calls.json"
+
+private def index : ExchangeKind → Nat
+  | .replace => 0
+  | .swap => 1
+
+private def callee (k : ExchangeKind) : Callee := ⟨index k + 2,[]⟩
+
+private def effect (k : ExchangeKind) : Exchange := ⟨k,.scalar (.int .u32),true,some (callee k)⟩
+
+private def summary : ExchangeKind → CallSummary
+  | .replace => .replace
+  | .swap => .swap
+
+private def facts (k : ExchangeKind) (contract : CallSummary) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives _ := True
+  info := {
+    call := fun b i => if b == 0 && i == index k + 2 then some contract else none
+    moved := fun b i => b == 0 && i < 2
+    regions := {region := fun
+      | (0,[.behind]) | (1,[.behind]) | (2,[]) => some 1
+      | (1,[]) => if k = .replace then some 1 else none
+      | _ => none}
+  }
+
+private def fn (k : ExchangeKind) :=
+  (linkedFunction crate (index k)).get (by cases k <;> decide +kernel)
+
+private def src (k : ExchangeKind) := (facts k (summary k)).source crate (index k)
+private theorem arity (k : ExchangeKind) : (fn k).parameters.length = 2 := by cases k <;> decide +kernel
+private def route (k : ExchangeKind) := (effect k).route 0 1 2
+private def tail : ExchangeKind → List Step
+  | .replace => [.giveBack 2]
+  | .swap => []
+
+theorem typed {D : Declarations} (F : Frame D) (k : ExchangeKind)
+    (locals : F.locals = local_types (fn k)) (result : F.result = (effect k).resultType)
+    : Rust.WellTyped F (src k) (fn k) (.exchange (effect k)) := by
+  have ptr (i : Nat) (h : i < 2) : local_type F i = some pointerType := by
+    have type : (local_types (fn k))[i]? = some .non_null := by
+      rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl <;> cases k <;> decide +kernel
+    rw [local_type,locals,type]; rfl
+  refine .exchange (arity k) (ptr 0 (by decide)) (ptr 1 (by decide)) result
+    (.call (name := .function (index k + 2) []) (target := callee k) (dst := 2) (pc := 3)
+      rfl rfl (fun _ => rfl) (fun _ => rfl) ?_ (by decide) (by decide) (by decide) ?_ ?_ ?_)
+  · rw [local_type,locals]
+    cases k
+    · rw [show (local_types (fn .replace))[2]? = some .non_null by decide +kernel]; rfl
+    · rw [show (local_types (fn .swap))[2]? = some .unit by decide +kernel]; rfl
+  · rw [local_type,locals,show (local_types (fn k))[3]? = some (.int .u32) by
+      cases k <;> decide +kernel]; rfl
+  · unfold Exchange.source
+    cases k <;> decide +kernel
+  · cases k <;> decide +kernel
+
+private def missingInstallation (k : ExchangeKind) : Source :=
+  { src k with routes := fun b =>
+      if b = 0 then some [(0,{route k with requires := []})] else (src k).routes b }
+
+-- The same callee and return route cannot justify a missing cell write.
+example {D : Declarations} (F : Frame D) (k : ExchangeKind) :
+    ¬ Rust.WellTyped F (missingInstallation k) (fn k) (.exchange (effect k)) := by
+  intro typed
+  cases typed with
+  | stack args _ => contradiction
+  | exchange _ _ _ _ body =>
+    have hasCall : (effect k).callee ≠ none := by simp [effect]
+    cases body with
+    | replace _ noCall _ _ _ _ _ _ _ _ _ => exact hasCall noCall
+    | swap _ noCall _ _ _ _ _ _ _ _ _ => exact hasCall noCall
+    | call _ _ _ _ _ _ _ _ _ row _ =>
+      have table := (List.cons.inj (Option.some.inj row.1)).1
+      have count := congrArg (fun item : Nat × Route => item.2.requires.length) table
+      cases k <;> exact Nat.noConfusion count
+
+private def root (slot : Flow.Slot) : Origin := ⟨some (.input slot),[],true⟩
+
+private theorem live {k : ExchangeKind} {i : Nat} {p : Path} {write : Bool}
+    (param : i < 2) (kind : (src k).kind (i,p) = some true) :
+    ViaSlot (src k) (initialAt (src k) 2) (i,p) write :=
+  ⟨root (i,p),true,by simp [initialAt,param,kind,root],⟨rfl,by simp [root]⟩,kind,fun _ => rfl⟩
+
+private theorem inputOk (k : ExchangeKind) (i : Nat) (param : i < 2)
+    : OperandOk (src k) (initialAt (src k) 2) ⟨(i,[]),true⟩ := by
+  have kind : (src k).kind (i,[]) = some true := by
+    rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl <;> cases k <;> decide +kernel
+  have hasRef : (src k).contains i [] = true := by
+    rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl <;> cases k <;> decide +kernel
+  simp only [OperandOk,hasRef,↓reduceIte]
+  refine ⟨trivial,?_⟩
+  intro item mem
+  have contents : (src k).components (i,[]) =
+      ((i,[]),true) :: if k = .swap ∨ i = 0 then [((i,[.behind]),true)] else [] := by
+    rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl <;> cases k <;> decide +kernel
+  rw [contents] at mem
+  rcases List.mem_cons.mp mem with equal | rest
+  · subst item
+    exact ⟨live param kind,by simp⟩
+  · by_cases nested : k = .swap ∨ i = 0
+    · rw [ite_eq_left nested] at rest
+      obtain rfl := List.mem_singleton.mp rest
+      refine ⟨live param ?_,by simp⟩
+      rcases nested with rfl|rfl
+      · rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl <;> decide +kernel
+      · cases k <;> decide +kernel
+    · exact False.elim (List.not_mem_nil ((ite_eq_right nested) ▸ rest))
+
+private theorem valid (k : ExchangeKind) : CanRoute (src k) (initialAt (src k) 2) (route k) := by
+  refine ⟨?_,.inl (by cases k <;> decide),.inl (by cases k <;> decide),?_,?_,?_,?_⟩
+  · intro a mem
+    rw [show (route k).inputs = [⟨(0,[]),true⟩,⟨(1,[]),true⟩] by cases k <;> rfl] at mem
+    simp at mem
+    rcases mem with rfl|rfl
+    · exact inputOk k 0 (by decide)
+    · exact inputOk k 1 (by decide)
+  · cases k
+    · intro c mem
+      change c ∈ [((2,[]),true)] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨_,.head _⟩
+    · exact fun _ h => False.elim (List.not_mem_nil h)
+  · cases k
+    · intro a b mem
+      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+      exact ⟨⟨_,.head _,by decide⟩,by decide,root (0,[.behind]),true,rfl,
+        ⟨rfl,by simp [root]⟩,rfl,rfl,⟨1,rfl,.refl _⟩,fun _ => by decide⟩
+    · exact fun _ _ h => False.elim (List.not_mem_nil h)
+  · cases k <;> exact fun _ h => False.elim (List.not_mem_nil h)
+  · intro slot req h
+    cases k
+    · obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+      refine ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,.head _,by simp [route,effect,Exchange.route,Route.views,holder],
+        by
+          simp only [parents,dereferences,List.filterMap_cons,List.filterMap_nil]
+          split <;> simp,
+        ⟨live (by decide) rfl,trivial⟩,.inl ⟨_,rfl⟩,true,1,.input (1,[]),
+        rfl,rfl,rfl,⟨[],rfl,rfl⟩,⟨1,rfl,.refl _⟩,
+        by simp [route,effect,Exchange.route],
+        ?_,by simp [route,effect,Exchange.route,Route.views,Consumed,Under]⟩
+      rw [show (src .replace).components (0,[.behind]) = [((0,[.behind]),true)] by decide +kernel]
+      simp [route,effect,Exchange.route]
+    · change (slot,req) ∈ [((1,[.behind]),.install (0,[.behind])),
+        ((0,[.behind]),.install (1,[.behind]))] at h
+      simp at h
+      rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
+      · refine ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,.head _,by simp [route,effect,Exchange.route,Route.views,holder],
+        by
+          simp only [parents,dereferences,List.filterMap_cons,List.filterMap_nil]
+          split <;> simp,
+          ⟨live (by decide) rfl,trivial⟩,.inl ⟨_,rfl⟩,true,1,.input (1,[.behind]),
+          rfl,rfl,rfl,⟨[],rfl,rfl⟩,⟨1,rfl,.refl _⟩,
+          by simp [route,effect,Exchange.route],?_,
+          by simp [route,effect,Exchange.route,Route.views,Consumed,Under]⟩
+        rw [show (src .swap).components (0,[.behind]) = [((0,[.behind]),true)] by decide +kernel]
+        simp [route,effect,Exchange.route]
+      · refine ⟨⟨_,.head _,by decide⟩,by decide,.tail _ (.head _),by simp [route,effect,Exchange.route,Route.views,holder],
+        by
+          simp only [parents,dereferences,List.filterMap_cons,List.filterMap_nil]
+          split <;> simp,
+          ⟨live (by decide) rfl,trivial⟩,.inl ⟨_,rfl⟩,true,1,.input (0,[.behind]),
+          rfl,rfl,rfl,⟨[],rfl,rfl⟩,⟨1,rfl,.refl _⟩,
+          by simp [route,effect,Exchange.route],?_,
+          by simp [route,effect,Exchange.route,Route.views,Consumed,Under]⟩
+        rw [show (src .swap).components (1,[.behind]) = [((1,[.behind]),true)] by decide +kernel]
+        simp [route,effect,Exchange.route]
+
+theorem borrow (k : ExchangeKind) : Rust.BorrowSafe (src k) (fn k) := by
+  refine Tests.Rust.Bounds.indexed (xs := [.route (route k)]) (ys := tail k)
+    (by cases k <;> decide +kernel) (by cases k <;> decide +kernel)
+    (by cases k <;> decide +kernel) (by cases k <;> decide +kernel)
+    (by cases k <;> decide +kernel) (by simp) ?_ ?_ ?_ ?_
+  · cases k <;> simp [tail]
+  · cases k <;> rw [arity]
+    · exact fun _ => rfl
+    · exact fun h => Bool.noConfusion h
+  · rw [Flow.initial,arity]
+    refine ⟨valid k,?_⟩
+    cases k
+    · refine ⟨⟨(arity .replace).symm,?_⟩,trivial⟩
+      intro p m kind
+      cases p with
+      | nil =>
+        exact ⟨root (0,[.behind]),.input (0,[.behind]),rfl,⟨rfl,by simp [root]⟩,rfl,
+          by rw [arity]; decide,trivial,⟨1,rfl,.refl _⟩⟩
+      | cons => contradiction
+    · trivial
+  · rw [arity]
+    have moved (p : Path → Permissions) : Accepts p (fun _ => available) [⟨[],.move⟩] :=
+      ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    intro i _
+    match i with
+    | 0 | 1 => cases k <;> exact moved _
+    | 2 =>
+      cases k
+      · change AcceptsFrom _ false [⟨[],.write⟩,⟨[],.move⟩]
+        exact moved _
+      · change AcceptsFrom _ false [⟨[],.write⟩]
+        trivial
+    | _ + 3 => cases k <;> trivial
+
+variable {C : Type} {D : Declarations} {interpret : C → Pred C}
+  {claims : RunClaims} {contracts : Contracts C}
+  {Z : Scene D (Stored.setting interpret D claims contracts)} {laws : HolderLaws Z}
+  {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+
+/-- The compiler kept these calls. Their declared contracts remain premises
+    even though the callers have independent typing and borrow proofs. -/
+theorem entry_safe (k : ExchangeKind) (input : ExchangeInput (Rust.partialScene Z) s around (fn k) (effect k))
+    (calls : Rust.SoundCalls (Rust.partialScene Z) (.exchange (effect k)))
+    : Safe (show HolderLaws (Rust.partialScene Z) from {laws with}) s around goal
+      (.about .to_go_on (.before_body (fn k).body .in_function)) := by
+  have ret := input.frame.result
+  have ht : Z.typing.frame.result = (effect k).resultType := by
+    cases k
+    · rw [show (fn .replace).result = .non_null by decide +kernel] at ret
+      exact (Option.some.inj ret).symm
+    · rw [show (fn .swap).result = .unit by decide +kernel] at ret
+      exact (Option.some.inj ret).symm
+  exact safety_compatibility (laws := laws) _ _ _
+    (typed _ k input.frame.locals ht) (.exchange input) calls (borrow k)
+
+example (k : ExchangeKind) {api : Callee → Rust.Boundary.Effect C → Prop}
+    (base : Scene D (Stored.setting interpret D claims (Rust.Boundary.effectContracts D api)))
+    (registered : ∀ left right old oldRight,
+      api (callee k) (Rust.Boundary.exchangeEffect (D := D) (effect k) left right old oldRight))
+    : Rust.SoundCalls (Rust.partialScene base) (.exchange (effect k)) := by
+  apply Rust.Boundary.exchange_sound_calls base
+  intro target eq
+  change some (callee k) = some target at eq
+  cases Option.some.inj eq
+  exact registered
+
+namespace Linked
+open Rattle.Denotation (Program enter tree_for)
+open Rattle.Triples (Triple)
+open Rattle.Sep.Adequate (Bodies Support Initialized)
+open Rust.Boundary (Effect exchangeEffect effectContracts)
+
+private def lowered := (Rust.translate crate).toOption.get (by decide +kernel)
+private def program : Program := lowered.program
+private abbrev decls := program.declarations
+
+private def item (impl : Bool) (k : ExchangeKind) : Callee :=
+  ⟨index k + if impl then 2 else 0,[]⟩
+
+private def body (impl : Bool) (k : ExchangeKind) :=
+  (linkedFunction crate (item impl k).id).get (by cases impl <;> cases k <;> decide +kernel)
+
+private def spec (impl : Bool) (k : ExchangeKind) : Exchange :=
+  if impl then {effect k with callee := none} else effect k
+
+private def source (impl : Bool) (k : ExchangeKind) :=
+  if impl then
+    let e := facts k (summary k)
+    let moved (b i : Nat) := decide (k = ExchangeKind.replace) && b == 0 && i < 2
+    let inlineEvidence : BorrowEvidence := {e with info := {e.info with moved := moved}}
+    inlineEvidence.source crate (item true k).id
+  else src k
+
+private def frame (impl : Bool) (k : ExchangeKind) : Frame decls where
+  valid := ⟨⟨3,rfl⟩,⟨4,rfl⟩,⟨3,rfl⟩,⟨12,rfl⟩,by decide,by decide⟩
+  known := ⟨decls.types,decls.impls,fun _ _ h => h,fun _ _ h => h,0,Nat.zero_le _⟩
+  environment := (instantiate decls (body impl k).generics []).getD []
+  locals := local_types (body impl k)
+  result := (spec impl k).resultType
+
+private theorem found (impl : Bool) (k : ExchangeKind) :
+    program.functions (item impl k).id = some (body impl k) := by
+  change (Std.HashMap.ofList (lowered.functions.map fun f => (f.id,f.item)))[(item impl k).id]? =
+    some (body impl k)
+  apply Std.HashMap.getElem?_ofList_of_mem (k := (item impl k).id) (by simp)
+  · decide +kernel
+  · let i := (item impl k).id
+    let bound : i < lowered.functions.length := by cases impl <;> cases k <;> decide +kernel
+    let entry := lowered.functions[i]'bound
+    have read : lowered.functions[i]? = some entry := List.getElem?_eq_getElem bound
+    have id : entry.id = i := by cases impl <;> cases k <;> decide +kernel
+    have hi : i < crate.size := by cases impl <;> cases k <;> decide +kernel
+    have load : (Rust.translate crate).toOption = some lowered := (Option.some_get _).symm
+    have same : linkedFunction crate i = some entry.item := by
+      simp [linkedFunction,hi,load,read,id,guard]
+    refine List.mem_map.mpr ⟨entry,List.getElem_mem bound,?_⟩
+    exact Prod.ext id (Option.some.inj (same.symm.trans (Option.some_get _).symm))
+
+private theorem environment (impl : Bool) (k : ExchangeKind) :
+    Rattle.Denotation.context_of decls (body impl k) (item impl k).generic_args =
+      some (context_for (frame impl k)) := by
+  let args := instantiate decls (body impl k).generics []
+  have existsEnv : args.isSome = true := by cases impl <;> cases k <;> decide +kernel
+  obtain ⟨env,eq⟩ := Option.isSome_iff_exists.mp existsEnv
+  change Language.bind args (fun e => some (Rattle.Denotation.Context.mk decls e)) =
+    some (Rattle.Denotation.Context.mk decls (args.getD []))
+  rw [eq]
+  rfl
+
+private theorem slot (impl : Bool) (k : ExchangeKind) (i : Nat) (ty : Ty)
+    (h : (local_types (body impl k))[i]? = some ty) :
+    local_type (frame impl k) i = concrete_type decls.target (frame impl k).environment ty := by
+  change (local_types (body impl k))[i]?.bind _ = _
+  rw [h]
+  rfl
+
+private theorem implementation (impl : Bool) (k : ExchangeKind) :
+    ExchangeBody (frame impl k) (source impl k) (body impl k) (spec impl k) := by
+  cases impl
+  · cases typed (frame false k) k rfl rfl with
+    | stack m _ => contradiction
+    | exchange _ _ _ _ body => exact body
+  · cases k
+    · refine .replace (a := 3) (b := 4) (old := 5) (dst := 2) (pc := 6)
+        rfl rfl (by decide) (by decide) (by decide) (by decide) (by decide) ?_ ?_ ?_ ?_
+      · exact slot _ _ 6 (.int .u32) (by decide +kernel)
+      · intro i h
+        simp at h
+        rcases h with rfl|rfl|rfl|rfl <;> exact slot _ _ _ .non_null (by decide +kernel)
+      · unfold Exchange.source
+        decide +kernel
+      · decide +kernel
+    · refine .swap (a := 3) (b := 4) (x := 5) (y := 6) (dst := 2) (pc := 7) (k := 1) (j := 2)
+        rfl rfl (by decide) (by decide) (by decide) (by decide) ?_ ?_ ?_ ?_ ?_
+      · exact slot _ _ 7 (.int .u32) (by decide +kernel)
+      · intro i h
+        simp at h
+        rcases h with rfl|rfl|rfl|rfl <;> exact slot _ _ _ .non_null (by decide +kernel)
+      · exact slot _ _ 2 .unit (by decide +kernel)
+      · unfold Exchange.source
+        decide +kernel
+      · decide +kernel
+
+/-- The only registered entries are the imported wrappers and their two
+    implementations. Each instantiated row records the old cell contents. -/
+private inductive Registry (C : Type) : Callee → Effect C → Prop where
+  | exchange (impl : Bool) (k : ExchangeKind) (a b x y : Pointer) :
+    Registry C (item impl k) (exchangeEffect (D := decls) (spec impl k) a b x y)
+
+private def logic (interpret : C → Pred C) (claims : RunClaims) :=
+  (Stored.setting interpret decls claims (effectContracts decls (Registry C))).logic
+
+theorem bodies (interpret : C → Pred C) (claims : RunClaims)
+    (platform : program.system_calls = claims.system_calls) : Bodies (logic interpret claims) program where
+  target := rfl
+  platform := platform
+  meets := by
+    rintro ⟨target,vs,result⟩ me ⟨contract,registered,resultEq,args⟩
+    cases registered with
+    | exchange impl k a b x y =>
+        rw [enter,found]
+        change Triple _ _ _ (Rattle.Denotation.denotation decls (body impl k)
+          (item impl k).generic_args vs result) _
+        refine Rust.Boundary.exchange_meets me _ rfl (implementation impl k) (environment impl k) rfl
+          (by cases impl <;> cases k <;> decide +kernel) (by cases impl <;> cases k <;> decide +kernel) rfl ?_
+        intro target resolves a b x y
+        cases impl
+        · have eq : some (item true k) = some target := resolves
+          cases Option.some.inj eq
+          exact .exchange true k a b x y
+        · contradiction
+
+/-- All registered callee rows are discharged by imported bodies. The
+    invocation still needs the initial machine and contract resources. -/
+theorem no_fault (interpret : C → Pred C) (claims : RunClaims)
+    {support : Support (logic interpret claims)} {invocation : Rattle.Denotation.Invocation}
+    (platform : program.system_calls = claims.system_calls)
+    (init : Initialized support program invocation) : Rust.NoFault program invocation :=
+  Rust.Proofs.no_fault (bodies interpret claims platform) init
+
+end Linked
+
+end ExchangeCalls

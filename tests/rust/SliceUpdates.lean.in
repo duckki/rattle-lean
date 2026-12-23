@@ -3,6 +3,7 @@ import Rust.Tools.Import
 import Rust.Translation.Projection.Import
 import Rust.Proofs.BorrowSafety.Indices
 import Rust.Proofs.BorrowSafety.Routes
+import Rust.Proofs.Compatibility.References.Exchange
 import Checks.RustBounds
 
 namespace SliceUpdates
@@ -67,7 +68,7 @@ private def facts (exchange : Bool) (lifetime := 1) : BorrowEvidence where
         }
     }
 
-private def metadata (n : Nat) : Route := ⟨[⟨(n,[]),true⟩],(n + 1,[]),[],[],[],[]⟩
+private def metadata (n : Nat) : Route := ⟨[⟨(n,[]),true⟩],(n + 1,[]),[],[],[],[],none⟩
 
 private def check (n : Nat) : List Step :=
   [
@@ -81,14 +82,14 @@ private def check (n : Nat) : List Step :=
   ]
 
 private def put : Route :=
-  ⟨[⟨incoming,true⟩,⟨(1,[]),false⟩],cell,[(incoming,cell)],[],[],[]⟩
+  ⟨[⟨incoming,true⟩,⟨(1,[]),false⟩],cell,[(incoming,cell)],[],[],[],none⟩
 
 private def loan : Loan := ⟨0,4,4,atIndex 0,true⟩
 
 private def take : Route :=
   ⟨
     [⟨(4,[]),true⟩,⟨incoming,true⟩],(3,[]),[((4,[.behind]),(3,[]))],
-    [(incoming,.install (4,[.behind]))],[],[]
+    [(incoming,.install (4,[.behind]))],[],[],none
   ⟩
 
 private def exchange : List Step :=
@@ -129,10 +130,10 @@ private def pairInfo (same : Bool) : BorrowInfo where
   indices := .stable [(2,0),(3,if same then 0 else 1)]
 
 private def writeShared : Route :=
-  ⟨[⟨(3,[]),false⟩,⟨(1,[]),false⟩],cell,[((3,[]),cell)],[],[],[]⟩
+  ⟨[⟨(3,[]),false⟩,⟨(1,[]),false⟩],cell,[((3,[]),cell)],[],[],[],none⟩
 
 private def getShared (i : Nat) : Route :=
-  ⟨[⟨(2,[]),false⟩,⟨(0,atIndex i),false⟩],(4,[]),[((0,atIndex i),(4,[]))],[],[],[]⟩
+  ⟨[⟨(2,[]),false⟩,⟨(0,atIndex i),false⟩],(4,[]),[((0,atIndex i),(4,[]))],[],[],[],none⟩
 
 -- Check both equivalence classes of the two dynamic arguments.
 example (same : Bool)
@@ -475,6 +476,83 @@ example : ¬ CanRoute ((facts true 2).source swap 0) during take := by
     | declared h => exact False.elim h
     | trans _ _ a b => exact a.trans b
   exact absurd (equal out) (by decide)
+
+section Lowered
+open Rattle Rattle.Language Rattle.Sep.Statements Rattle.Assertions
+open Rattle.Triples Rattle.Triples.State Rattle.Ownership
+open Rattle.Denotation (run_body Locals Flow offset_by usize_value)
+open Rust.References Rust.Proofs Rust.Transfers Rust.Instructions
+open scoped Rattle.Language
+
+private def selected : SliceReceiver := ⟨0,1,17,15,21,4⟩
+
+private def exchangeArm (code : Body) : Body :=
+  match code with
+  | .seq _ (.seq (.loop (.seq (.switch _ arms) .skip)) .skip) => blockAt 1 arms
+  | _ => .unreachable ⨾ .skip
+
+private theorem selected_arm : exchangeArm f.body =
+    selected.prepare (replaceFrom 4 2 12 13 14 3 (toBlock 11 2 ⨾ .skip)) := by
+  decide +kernel
+
+variable {C : Type} {D : Declarations} {F : Frame D} {L : Logic (space C)}
+  {claim : Claim} {claims : RunClaims} {l : Locals} {K : Pred C}
+
+private theorem reg {i : Local} {ty : Ty} (frame : F.locals = local_types f)
+    (slot : (local_types f)[i]? = some ty) :
+    local_type F i = Rattle.Denotation.concrete (context_for F) ty := by
+  rw [local_type,frame,slot]
+  rfl
+
+private theorem receiverTyped (frame : F.locals = local_types f) : selected.Typed F :=
+  ⟨reg frame (ty := .usize) (by decide +kernel),
+    reg frame (ty := .non_null) (by decide +kernel),
+    reg frame (ty := .non_null) (by decide +kernel),
+    reg frame (ty := .non_null) (by decide +kernel),by decide,by decide⟩
+
+/-- The imported in-bounds arm uses the same cell update as a registered
+    replacement. The receiver is the selected element, the old pointer
+    is in the return register, and all other resources stay framed. -/
+theorem indexed_exchange {headerTy : Concrete} {base incomingValue oldValue : Pointer}
+    {i n : Nat} (frame : F.locals = local_types f)
+    (machine : L.machine_state = machine_state C claims)
+    (header : l 0 = some (.aggregate headerTy 0
+      (to_values [.ptr base,usize_value (context_for F) n])))
+    (index : l 1 = some (usize_value (context_for F) i))
+    (incomingRead : l 2 = some (.ptr incomingValue))
+    (len : n < address_space D.target) (bound : i < n)
+    (dataTy : HasType D pointerType (.ptr base))
+    (fits : HasType D pointerType (.ptr (offset_by base (i * (layout_for D pointerType).size))))
+    (incomingTy : HasType D pointerType (.ptr incomingValue))
+    : let cellAddress := offset_by base (i * (layout_for D pointerType).size)
+      Rust.BorrowSafe s f ∧
+      Triple L claim (ReferenceCell C D cellAddress oldValue ∗ K)
+        (run_body (context_for F) F.locals (exchangeArm f.body) l)
+        (fun flow => match flow with
+          | .normally regs =>
+              given (regs 11 = some (.int .u32 (.pos 2)) ∧ regs 3 = some (.ptr oldValue)
+                  ∧ HasType D pointerType (.ptr oldValue))
+                (ReferenceCell C D cellAddress incomingValue ∗ K)
+          | _ => never) := by
+  dsimp only
+  refine ⟨borrow,?_⟩
+  rw [selected_arm]
+  apply (receiverTyped frame).run header index len bound dataTy fits
+  intro regs found preserved
+  have readIncoming : regs 2 = some (.ptr incomingValue) :=
+    (preserved 2 (by decide)).trans incomingRead
+  apply body_sound
+  refine replace_from machine ?_ (a := 12) (b := 13) (x := 14) (dst := 3)
+    (by decide) (by decide) found readIncoming fits incomingTy ?_
+  · intro x h
+    simp at h
+    rcases h with rfl|rfl|rfl|rfl <;> exact reg frame (ty := .non_null) (by decide +kernel)
+  · intro after result oldTy
+    apply jump _ _ (reg frame (i := 11) (ty := .int .u32) (by decide +kernel)) (by decide)
+    intro _ _ owns
+    exact ⟨⟨by simp [Denotation.update,eqb],by simpa [Denotation.update,eqb] using result,oldTy⟩,owns⟩
+
+end Lowered
 end Swap
 
 namespace Ends

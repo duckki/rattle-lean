@@ -1,0 +1,358 @@
+-- Local: Check a destructor's distinct exits and a product's generated drop glue.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.Typing
+import Rust.Proofs.Compatibility.References.Products
+import Checks.RustBounds
+
+namespace DropOutcomes
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Tests.Rust.Bounds
+open Rattle.Language (local_types)
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 16384
+
+private def crate := rust_crate% "drop_outcomes.json"
+private def caller := crate[1]'(by decide +kernel)
+private def fn := (linkedFunction crate 1).get (by decide +kernel)
+private theorem arity : fn.parameters.length = 4 := by decide +kernel
+
+private def input : Slot := (0,[])
+private def inputCell : Slot := (0,[.behind])
+private def home : Slot := (5,[])
+private def receiver : Slot := (5,field 0)
+private def cell : Slot := (5,field 0 ++ [.behind])
+private def fromArg (failed : Bool) : Slot := (if failed then 2 else 1,[])
+private def fromField (failed : Bool) : Slot := (5,field (fromArg failed).1)
+private def origin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
+
+private def effect (failed : Bool) : CallEffects :=
+  {installs := [((0,(fromField failed).2),(0,cell.2))]}
+
+private def info : BorrowInfo where
+  moved b i := b == 0 && i == 0
+  dropEffects b := if b == 0 then some ⟨effect false,some (effect true)⟩ else none
+  regions :=
+    {region := fun s => if s == input || s == receiver then some 0 else some 1}
+
+private def copying (i : Nat) (_ : Path) := decide (1 ≤ i ∧ i ≤ 3)
+private def src := borrowSource crate 1 (fun i p => ⟨copying i p,False⟩) (fun _ => False) info
+
+private def pack : Route :=
+  ⟨[⟨input,true⟩,⟨fromArg false,false⟩,⟨fromArg true,false⟩,⟨(3,[]),false⟩],home,
+    [(input,receiver),(inputCell,cell),(fromArg false,fromField false),
+      (fromArg true,fromField true)],[],[],[],none⟩
+
+private def drop (failed : Bool) : Route :=
+  ⟨[],home,[],[(fromField failed,.install cell)],[],[],some ⟨home,true⟩⟩
+
+private def graph : Graph Step
+  | 0 => some ([.route pack],[2,3])
+  | 1 => some ([],[])
+  | 2 => some ([.route (drop false)],[1])
+  | 3 => some ([.route (drop true)],[])
+  | _ => none
+
+example : sourceEvents caller info 0 = some (pack.events,[2,3]) := by decide +kernel
+example : routesAt caller info 0 = some [(0,pack)] := by decide +kernel
+example : routesAt caller info 2 = some [(0,drop false)] := by decide +kernel
+example : routesAt caller info 3 = some [(0,drop true)] := by decide +kernel
+example : (drop true).events = (drop false).events := rfl
+
+-- A single summary cannot describe the distinction between these edges.
+private def common : BorrowInfo := {info with dropEffects := fun _ => some ⟨effect false,none⟩}
+
+example : routesAt caller common 0 = some [(0,pack),(5,drop false)] := by decide +kernel
+example : sourceEvents caller common 3 = none := by decide +kernel
+
+private theorem packAllowed : CanRoute src (initialAt src 4) pack := by
+  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack],by simp [pack]⟩
+  · intro a mem
+    change a ∈ [⟨input,true⟩,⟨fromArg false,false⟩,⟨fromArg true,false⟩,⟨(3,[]),false⟩] at mem
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+    rcases mem with rfl|rfl|rfl|rfl
+    all_goals exact entryOperand (by decide) (by decide +kernel) (by decide +kernel)
+  · intro item mem
+    change item ∈ src.components home at mem
+    rw [show src.components home =
+      [(receiver,true),(cell,false),(fromField false,false),(fromField true,false)] by decide +kernel] at mem
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+    rcases mem with rfl|rfl|rfl|rfl
+    · exact ⟨input,.head _⟩
+    · exact ⟨inputCell,.tail _ (.head _)⟩
+    · exact ⟨fromArg false,.tail _ (.tail _ (.head _))⟩
+    · exact ⟨fromArg true,.tail _ (.tail _ (.tail _ (.head _)))⟩
+  · intro s d hit
+    change (s,d) ∈ [(input,receiver),(inputCell,cell),
+      (fromArg false,fromField false),(fromArg true,fromField true)] at hit
+    simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at hit
+    rcases hit with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩
+    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by decide,origin input,true,
+        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
+        ⟨0,rfl,.refl _⟩,fun _ => ⟨fun _ h => List.mem_singleton.mp h,fun h => False.elim (List.not_mem_nil h)⟩⟩
+    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by decide,origin inputCell,false,
+        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
+        ⟨1,rfl,.refl _⟩,by simp⟩
+    · exact ⟨⟨_,.tail _ (.head _),rfl,List.nil_prefix⟩,by decide,origin (fromArg false),false,
+        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
+        ⟨1,rfl,.refl _⟩,by simp⟩
+    · exact ⟨⟨_,.tail _ (.tail _ (.head _)),rfl,List.nil_prefix⟩,by decide,origin (fromArg true),false,
+        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
+        ⟨1,rfl,.refl _⟩,by simp⟩
+
+private def packed := update (initialAt src 4) (.route pack)
+
+private theorem packedVia {s original : Slot} {m exclusive : Bool}
+    (get : packed.lookup s = some (origin original)) (kind : src.kind s = some m)
+    (cap : exclusive = true → m = true) : ViaSlot src packed s exclusive :=
+  ⟨origin original,m,get,⟨rfl,by simp [origin]⟩,kind,cap⟩
+
+theorem installs_on_exit (failed : Bool) : CanInstall src packed (drop failed) (fromField failed) cell := by
+  have root : packed.lookup receiver = some (origin input) := by with_unfolding_all rfl
+  have parentsOnly : parents packed 5 [] cell.2 = [origin input] := by
+    change [receiver].filterMap packed.lookup = _
+    simp [root]
+  refine ⟨
+    by cases failed <;> decide,.head _,by simp [drop,Route.views],
+    ⟨by decide,?_⟩,
+    ⟨packedVia root (by decide +kernel) id,trivial⟩,.inl ⟨input,root⟩,
+    false,1,.input (fromArg failed),?_,?_,rfl,⟨[],?_,rfl⟩,?_,?_,?_,by simp
+  ⟩
+  · change ∀ o ∈ (parents packed 5 [] cell.2).tail, o.keys = []
+    rw [parentsOnly]
+    simp
+  · cases failed <;> decide +kernel
+  · cases failed <;> decide +kernel
+  · cases failed <;> with_unfolding_all rfl
+  · cases failed <;> with_unfolding_all exact ⟨1,rfl,.refl _⟩
+  · intro t whereFrom
+    exact (Prod.mk.inj (List.mem_singleton.mp whereFrom)).1
+  · intro part mem
+    rw [show src.components cell = [(cell,false)] by decide +kernel] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨fromField failed,.head _⟩
+
+private theorem dropAllowed (failed : Bool) : CanRoute src packed (drop failed) := by
+  refine ⟨?_,.inl (by simp [drop]),.inl (by simp [drop]),by simp [drop],by simp [drop],by simp [drop],?_⟩
+  · intro a mem
+    obtain rfl := List.mem_singleton.mp mem
+    refine (ite_eq_left (by decide +kernel : src.contains 5 [] = true)).mpr ⟨trivial,?_⟩
+    intro item member
+    rw [show src.components home =
+      [(receiver,true),(cell,false),(fromField false,false),(fromField true,false)] by decide +kernel] at member
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at member
+    rcases member with rfl|rfl|rfl|rfl
+    · have read := packedVia (s := receiver) (original := input) (m := true) (exclusive := false)
+        (by with_unfolding_all rfl) (by decide +kernel) (by decide)
+      exact ⟨read,by simp⟩
+    · have read := packedVia (s := cell) (original := inputCell) (m := false) (exclusive := false)
+        (by with_unfolding_all rfl) (by decide +kernel) (by decide)
+      exact ⟨read,by simp⟩
+    · have read := packedVia (s := fromField false) (original := fromArg false)
+        (m := false) (exclusive := false) (by with_unfolding_all rfl) (by decide +kernel) (by decide)
+      exact ⟨read,by simp⟩
+    · have read := packedVia (s := fromField true) (original := fromArg true)
+        (m := false) (exclusive := false) (by with_unfolding_all rfl) (by decide +kernel) (by decide)
+      exact ⟨read,by simp⟩
+  · intro s req mem
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+    exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,installs_on_exit failed⟩
+
+private def trace (failed : Bool) : List Step := [.route pack,.route (drop failed)]
+
+private theorem traceFlow (failed : Bool) : Follows src fn (Flow.initial src fn) (trace failed) := by
+  rw [Flow.initial,arity]
+  exact ⟨packAllowed,dropAllowed failed,trivial⟩
+
+private theorem tracePlaces (failed : Bool) (i : Nat) (hi : i < (local_types fn).length)
+    : AcceptsFrom (src.permissions i) (decide (i < fn.parameters.length)) (uses (trace failed) i) := by
+  rw [arity]
+  have checks : (List.range (local_types fn).length).all (fun j =>
+    localCheck (copying j) (fun _ => false) (decide (j < 4)) (uses (trace failed) j)) := by
+    cases failed <;> decide +kernel
+  simpa [src,borrowSource] using checkedLocal (List.all_eq_true.mp checks i (List.mem_range.mpr hi))
+
+theorem both_exits_safe : Rust.BorrowSafe src fn := by
+  refine ⟨graph,paths_checks (rowsMatch (by decide : 0 < 4) (by decide +kernel)) ?_⟩
+  intro xs path
+  rcases splitPrefix (by rfl : graph 0 = some ([.route pack],[2,3])) path with h|⟨j,ys,mem,rest,rfl⟩
+  · exact ⟨trace false,h.trans (List.prefix_append _ _),traceFlow false,tracePlaces false⟩
+  simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+  rcases mem with rfl|rfl
+  · refine ⟨trace false,?_,traceFlow false,tracePlaces false⟩
+    apply (List.prefix_append_right_inj _).mpr
+    simpa using prependPrefix (tail := []) rfl rest (fun _ h => endPrefix rfl h)
+  · exact ⟨trace true,(List.prefix_append_right_inj _).mpr (endPrefix rfl rest),
+      traceFlow true,tracePlaces true⟩
+
+private def pairCrate := rust_crate% "drop_pair.json"
+private def pairBody := (linkedFunction pairCrate 1).get (by decide +kernel)
+
+open Rattle.Language Rattle.Denotation Rattle.Sep.Statements Rust.Storage Rust.References
+  Rust.Transfers
+
+private def member (i : Nat) : Place := .field_of (.deref (.copy 2) (.generic 3)) 0 i
+
+private def pairGlue (tail : Body) : Body :=
+  .assign 3 (.address_of (member 0)) ⨾ .call 4 (.function 0 []) [.copy 3]
+  ⨾ .assign 5 (.address_of (member 1)) ⨾ .call 6 (.function 0 []) [.copy 5] ⨾ tail
+
+private def firstArm (code : Body) : Option Body := do
+  let .seq (.with_storage 2 _ body) .skip := code | none
+  let .seq _ (.seq _ (.seq (.loop cases) .skip)) := body | none
+  let .seq (.switch _ (.arm [0] arm _)) .skip := cases | none
+  return arm
+
+example : firstArm pairBody.body = some (pairGlue (toBlock 7 1 ⨾ .skip)) := by decide +kernel
+
+theorem pair_drop_typed {D : Declarations} {F : Frame D} {storage first second : Concrete}
+    {args : RegisterTypes} {callee : Callee} {edge sources firstOff secondOff}
+    (left : Projection F 2 (member 0) (.behind :: field 0) first firstOff)
+    (right : Projection F 2 (member 1) (.behind :: field 1) second secondOff)
+    (firstFits : firstOff + (layout_for D first).size ≤ (layout_for D storage).size)
+    (secondFits : secondOff + (layout_for D second).size ≤ (layout_for D storage).size)
+    (ptr₁ : local_type F 3 = some (.scalar .non_null))
+    (ptr₂ : local_type F 5 = some (.scalar .non_null))
+    (dst₁ : local_type F 4 = some (.scalar .unit))
+    (dst₂ : local_type F 6 = some (.scalar .unit))
+    (depth : ∀ l, callee_too_deep (context_for F) l (.function 0 []) = false)
+    (resolve : ∀ l, read_callee (context_for F) l (.function 0 []) = some callee)
+    (contract : args.calls callee [.scalar .non_null] (.scalar .unit))
+    (bound : 0 < F.locals.length) (next : edge none 1 sources)
+    : StackOps F args [(0,2,storage)] 7 edge 1 sources [(0,⟨[],.move⟩)]
+        (pairGlue (toBlock 7 1 ⨾ .skip)) := by
+  refine .dropCalls bound (.head _) ?_ (.jump (by decide) next)
+  have keep (v : Nat) (h : 2 ≠ v) : Preserves [(0,2,storage)] v := by
+    rintro i a c mem
+    obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem) |>.imp_right Prod.mk.inj
+    exact h
+  exact .call left firstFits ptr₁ (keep _ (by decide)) dst₁ (keep _ (by decide)) rfl depth resolve contract
+    (.call right secondFits ptr₂ (keep _ (by decide)) dst₂ (keep _ (by decide)) rfl depth resolve contract .done)
+
+private def linkedPair := (Rust.translate pairCrate).toOption.get (by decide +kernel)
+private def decls : Declarations :=
+  ⟨x86_64,⟨8⟩,fun i => if i = 4 then some (tupleDef 1) else if i = 5 then some (tupleDef 2) else none,
+    fun _ => none,0,fun _ => none⟩
+private def markTy := Concrete.instance_of 4 (to_args [.scalar (.int .u8)])
+private def pairTy := Concrete.instance_of 5 (to_args [markTy,markTy])
+private def inst : Rattle.Language.Environment :=
+  [some (.scalar .unit),some (.scalar (.int .u8)),some markTy,some pairTy,
+    some (.scalar .non_null),some (.scalar (.int .u32))]
+
+example : instantiate decls pairBody.generics [] = some inst := by decide +kernel
+
+private def linkedType (i : Nat) : Option TypeDefinition := do
+  let row ← linkedPair.declarations.find? (·.id == i)
+  let .type_definition ty := row.item | none
+  some ty
+
+example : linkedType 4 = some (tupleDef 1) := by decide +kernel
+example : linkedType 5 = some (tupleDef 2) := by decide +kernel
+
+private def frame : Frame decls where
+  valid := ⟨⟨3,rfl⟩,⟨4,rfl⟩,⟨3,rfl⟩,⟨12,rfl⟩,by decide,by decide⟩
+  known := ⟨decls.types,decls.impls,fun _ _ => id,fun _ _ => id,0,Nat.zero_le _⟩
+  environment := inst
+  locals := local_types pairBody
+  result := .scalar .unit
+
+private def markShape := (shape_of decls markTy).get (by decide +kernel)
+private def pairShape := (shape_of decls pairTy).get (by decide +kernel)
+private def firstField : Field := ⟨0,layout_for decls markTy⟩
+private def secondField : Field := ⟨1,layout_for decls markTy⟩
+
+private theorem homeTy : concrete (context_for frame) (.generic 3) = some pairTy := by
+  with_unfolding_all rfl
+
+private theorem homeLayout : HasLayout decls pairTy := by
+  with_unfolding_all rfl
+
+private theorem left : Projection frame 2 (member 0) (.behind :: field 0) markTy 0 := by
+  refine .fieldOf (.base homeTy) homeLayout (shape := pairShape) (part := firstField)
+    (fields := [firstField,secondField]) (types := [markTy,markTy]) ?_ ?_ ?_ ?_ ?_
+  all_goals with_unfolding_all rfl
+
+private theorem right : Projection frame 2 (member 1) (.behind :: field 1) markTy 1 := by
+  refine .fieldOf (.base homeTy) homeLayout (shape := pairShape) (part := secondField)
+    (fields := [firstField,secondField]) (types := [markTy,markTy]) ?_ ?_ ?_ ?_ ?_
+  all_goals with_unfolding_all rfl
+
+private theorem markRoundTrip : Write.RoundTrip (layout_for decls markTy) := by
+  with_unfolding_all change Write.RoundTrip (aggregate_layout decls.target markTy markShape)
+  let byte : Field := ⟨0,int_layout decls.target .u8⟩
+  refine Write.product_roundtrip (fs := [byte]) rfl rfl rfl rfl ?_ (by simp) ?_
+  · intro f hit
+    obtain rfl := List.mem_singleton.mp hit
+    decide
+  · intro f hit
+    obtain rfl := List.mem_singleton.mp hit
+    exact Write.unsigned_roundtrip decls.target .u8 rfl
+
+private theorem pairStored : Storable decls pairTy := by
+  apply Write.RoundTrip.storable
+  with_unfolding_all change Write.RoundTrip (aggregate_layout decls.target pairTy pairShape)
+  refine Write.product_roundtrip (fs := [firstField,secondField]) rfl rfl rfl rfl ?_ ?_ ?_
+  · intro f hit
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at hit
+    rcases hit with rfl|rfl <;> decide
+  · refine List.pairwise_cons.mpr ⟨?_,by simp⟩
+    intro f hit i inside
+    obtain rfl := List.mem_singleton.mp hit
+    change in_range (range 0 1) (1+i) = false
+    simp [in_range,range,end_of,Rattle.leb,Rattle.ltb]
+    exact Bool.eq_false_iff.mpr (fun h => by have := Nat.blt_eq.mp h; omega)
+  · intro f hit
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at hit
+    rcases hit with rfl|rfl <;> exact markRoundTrip
+
+private def dropCallee : Callee := ⟨0,[]⟩
+private def pairArgs : RegisterTypes :=
+  {RegisterTypes.empty with calls := fun c ps t =>
+    c = dropCallee ∧ ps = [.scalar .non_null] ∧ t = .scalar .unit}
+
+private def pairSrc := borrowSource pairCrate 1 (fun _ _ => ⟨False,False⟩) (fun _ => False)
+private def dropEvent : List Places.Event := [(0,⟨[],.move⟩)]
+private def pairArms := Arms.arm [0] (pairGlue (toBlock 7 1 ⨾ .skip))
+  (.arm [1] (.return (.constant .unit 0) ⨾ .skip) (.otherwise (.unreachable ⨾ .skip)))
+
+private theorem pairShapeOfBody : pairBody.body =
+    (.with_storage 2 (.generic 3)
+      (.store (.deref (.copy 2) (.generic 3)) (.copy 0)
+        ⨾ toBlock 7 0 ⨾ .loop (dispatch 7 pairArms) ⨾ .skip) ⨾ .skip) := by decide +kernel
+
+private theorem pairRows : Rows frame pairArgs pairBody pairSrc 2 [(0,2,pairTy)] 7 pairArms := by
+  refine ⟨fun _ _ => True,trivial,?_⟩
+  intro j prior events next bound _ same sources _
+  change j < 2 at bound
+  obtain rfl | rfl : j = 0 ∨ j = 1 := by omega
+  · rw [show pairSrc.accesses pairBody 0 = some (dropEvent,[1]) by decide +kernel] at same
+    cases same
+    rw [show pairBody.parameters.length = 1 by decide +kernel,
+      show blockAt (pairSrc.arm 0) pairArms = pairGlue (toBlock 7 1 ⨾ .skip) by decide +kernel]
+    refine pair_drop_typed (storage := pairTy) (args := pairArgs) left right (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun _ => rfl) (fun _ => rfl) ⟨rfl,rfl,rfl⟩ (by decide +kernel) ?_
+    exact ⟨⟨1,.head _,rfl,by decide⟩,trivial⟩
+  · rw [show pairSrc.accesses pairBody 1 = some ([],[]) by decide +kernel] at same
+    cases same
+    exact .returnUnit rfl
+
+theorem pair_well_typed : Rust.WellTyped frame pairSrc pairBody (.registers pairArgs) := by
+  refine .stack (count := 2) ?_ ?_
+  · refine ⟨by simp [pairArgs,RegisterTypes.empty],by simp [pairArgs,RegisterTypes.empty],?_⟩
+    intro i bound
+    have arity : pairBody.parameters.length = 1 := by decide +kernel
+    obtain rfl : i = 0 := by omega
+    decide +kernel
+  · rw [pairShapeOfBody]
+    refine .stack (i := 0) (c := pairTy) (by simp) (by simp [Preserves]) (by decide +kernel)
+      (by decide +kernel) homeTy homeLayout rfl ?_
+    refine .spill (.head _) (by decide +kernel) ?_ homeTy homeLayout pairStored ?_
+    · decide +kernel
+    refine .dispatch (by decide) rfl (by decide +kernel) ?_ ?_ pairRows
+    · rintro i a c mem
+      obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem) |>.imp_right Prod.mk.inj
+      decide
+    · rintro i a c mem
+      obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem) |>.imp_right Prod.mk.inj
+      decide +kernel
+
+end DropOutcomes

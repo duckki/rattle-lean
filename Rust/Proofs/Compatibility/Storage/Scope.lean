@@ -22,12 +22,24 @@ private def slot (C : Type) (D : Declarations) (c : Concrete) (P : Pred C)
   | .ptr p => StorageFor C D c p ∗ allocation C .stack p (layout_for D c).size ∗ P
   | _ => never
 
+theorem address_type {p : Pointer} (pos : 0 < p.address)
+    (space : p.address < address_space D.target)
+    : HasType D (.scalar .non_null) (.ptr p) := by
+  refine ⟨rfl,number_bytes D.target.endianness (word_bytes D.target) p.address p.provenance,?_⟩
+  change only_if (leb 1 p.address && ltb p.address (address_space D.target)) _ = _
+  simp [only_if,leb,ltb,space]
+  exact Nat.ne_of_gt pos
+
 private theorem begin_slot (machine : L.machine_state = machine_state C m)
     (target : L.target = D.target)
     (concreteTy : concrete (context_for F) ty = some c) (layout : HasLayout D c)
     : Triple L claim P (run_action (begin_storage (context_for F) ty))
         (fun v =>
-          given (∃ p, v = .ptr p ∧ HasType D (.scalar .non_null) v)
+          given
+            (∃ p : Pointer,
+              v = .ptr p
+              ∧ 0 < p.address
+              ∧ p.address + (layout_for D c).size < address_space D.target)
             (slot C D c P v)) := by
   let shape := layout_for D c
   have eq : begin_storage (context_for F) ty =
@@ -41,7 +53,9 @@ private theorem begin_slot (machine : L.machine_state = machine_state C m)
   constructor
   apply Leads.by_step
   rintro _ view bank ⟨rfl,h⟩
-  let post := fun v => given (∃ p, v = Value.ptr p ∧ HasType D (.scalar .non_null) v)
+  let post := fun v => given
+    (∃ p : Pointer, v = Value.ptr p ∧ 0 < p.address
+      ∧ p.address + (layout_for D c).size < address_space D.target)
     (slot C D c P v)
   have op : ∃ k : Pointer → Code Value,
       root (run_action (Denotation.performs (on_memory (.allocate_stack shape.size shape.align))
@@ -55,15 +69,9 @@ private theorem begin_slot (machine : L.machine_state = machine_state C m)
     (K := fun p => at_return post (k p)) machine _ view bank h
   intro p pos fits align
   rw [target] at fits
-  have valid : HasType D (.scalar .non_null) (.ptr p) := by
-    refine ⟨rfl,number_bytes D.target.endianness (word_bytes D.target) p.address p.provenance,?_⟩
-    change only_if (leb 1 p.address && ltb p.address (address_space D.target)) _ = _
-    have bound : p.address < address_space D.target := by omega
-    simp [only_if,leb,ltb,bound]
-    exact Nat.ne_of_gt pos
   rw [sep_assoc]
   rintro u r ⟨x,y,j,owned,carry⟩
-  exact ⟨_,(eq_pure (ret p)).symm,⟨p,rfl,valid⟩,x,y,j,⟨align,_,owned⟩,carry⟩
+  exact ⟨_,(eq_pure (ret p)).symm,⟨p,rfl,pos,fits⟩,x,y,j,⟨align,_,owned⟩,carry⟩
 
 private theorem end_slot (p : Pointer) (machine : L.machine_state = machine_state C m)
     (concreteTy : concrete (context_for F) ty = some c) (layout : HasLayout D c)
@@ -98,7 +106,7 @@ theorem with_storage (machine : L.machine_state = machine_state C m)
     (concreteTy : concrete (context_for F) ty = some c) (layout : HasLayout D c)
     (inner
       : ∀ p : Pointer,
-          HasType D (.scalar .non_null) (.ptr p)
+          0 < p.address ∧ p.address + (layout_for D c).size < address_space D.target
           → let keep := allocation C .stack p (layout_for D c).size
             Triple L claim (StorageFor C D c p ∗ keep ∗ P)
               (run_body (context_for F) F.locals b (Denotation.update l i (.ptr p)))
@@ -107,9 +115,11 @@ theorem with_storage (machine : L.machine_state = machine_state C m)
         Q := by
   rw [run_statement]
   apply bind_when (begin_slot machine target concreteTy layout)
-  rintro _ ⟨p,rfl,valid⟩
+  rintro _ ⟨p,rfl,bounds⟩
+  have fit := bounds.2
+  have valid := address_type bounds.1 (Nat.lt_of_le_of_lt (Nat.le_add_right ..) fit)
   rw [write_ok dest valid,bind_return (a := Denotation.update l i (.ptr p)) rfl]
-  apply bind_triple (inner p valid)
+  apply bind_triple (inner p bounds)
   intro flow
   apply bind_triple (end_slot (P := Q flow) p machine concreteTy layout)
   intro _
@@ -138,7 +148,8 @@ theorem with_spill {src : Operand}
         Q := by
   apply trailing_skip rfl
   apply with_storage machine target dest concreteTy layout
-  intro p typed keep
+  intro p bounds keep
+  have typed := address_type bounds.1 (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
   obtain ⟨⟨x,read,hx⟩,body⟩ := inner p typed
   have loc : Located F (Denotation.update l i (.ptr p)) (.deref (.copy i) ty) p c :=
     (Projection.base concreteTy).locate (by simp [Denotation.update,eqb])

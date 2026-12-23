@@ -29,7 +29,7 @@ inductive Setup (L : Logic (space C)) (F : Frame D) (claim : Claim)
     : local_type F x = some (.scalar .non_null) → concrete (context_for F) ty = some c
       → HasLayout D c
       → (∀ p : Pointer,
-          HasType D (.scalar .non_null) (.ptr p)
+          0 < p.address ∧ p.address + (layout_for D c).size < address_space D.target
           → let keep := allocation C .stack p (layout_for D c).size
             Setup L F claim src f g count b (Denotation.update l x (.ptr p))
               (StorageFor C D c p ∗ keep ∗ P) (fun r => StorageFor C D c p ∗ keep ∗ Q r))

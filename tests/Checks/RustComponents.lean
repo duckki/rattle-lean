@@ -92,7 +92,7 @@ private theorem one {mir : Rust.MIR.Function} {f : Function} (r : Route) (n : Na
     exact access
 
 private def inner : Route :=
-  ⟨[⟨(0,[.behind]),false⟩],(1,[]),[((0,[.behind]),(1,[]))],[],[],[]⟩
+  ⟨[⟨(0,[.behind]),false⟩],(1,[]),[((0,[.behind]),(1,[]))],[],[],[],none⟩
 
 theorem peel_safe : Verified peel := by
   let f := {(lower peel).get (by decide +kernel) with parameters := [.non_null]}
@@ -154,8 +154,8 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
     (fields : (src mir).fields 1 = (p,false) :: rest.map (·,false))
     (nonempty : p ≠ [])
     (inactive : ∀ q ∈ rest, q ≠ p ∧ (src mir).conditional (1,[]) (1,q) = true)
-    (r : Route := ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,p))],[],rest.map (1,·),[]⟩)
-    (routeEq : r = ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,p))],[],rest.map (1,·),[]⟩)
+    (r : Route := ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,p))],[],rest.map (1,·),[],none⟩)
+    (routeEq : r = ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,p))],[],rest.map (1,·),[],none⟩)
     (f : Function := (lower mir).get present)
     (lowered : lower mir = some f)
     (args : f.parameters.length = 1)
@@ -246,7 +246,7 @@ theorem ok_safe : Verified result := by
     exact ⟨by decide,rfl⟩
   all_goals decide +kernel
 
-private def empty : Route := ⟨[],(0,[]),[],[],[(0,somePath)],[]⟩
+private def empty : Route := ⟨[],(0,[]),[],[],[(0,somePath)],[],none⟩
 
 -- There is no input lifetime to cite. The only result slot is absent.
 theorem none_safe : Verified (option false) := by
@@ -278,7 +278,8 @@ theorem none_safe : Verified (option false) := by
 private def pair : Route :=
   ⟨
     [⟨(0,[]),false⟩,⟨(1,[]),false⟩],(2,[]),
-    [((0,[]),(2,elementSlot 0)),((1,[]),(2,elementSlot 1))],[],[],[]
+    [((0,[]),(2,elementSlot 0)),((1,[]),(2,elementSlot 1))],[],[],[],
+    none
   ⟩
 
 theorem array_safe : Verified array := by
@@ -336,7 +337,8 @@ def again :=
 private def repeated : Route :=
   ⟨
     [⟨(0,[]),false⟩],(1,[]),
-    [((0,[]),(1,elementSlot 0)),((0,[]),(1,elementSlot 1))],[],[],[]
+    [((0,[]),(1,elementSlot 0)),((0,[]),(1,elementSlot 1))],[],[],[],
+    none
   ⟩
 
 theorem again_safe : Verified again := by
@@ -398,7 +400,7 @@ def first :=
   !(Rust.translate #[invalid]).isOk && (routesAt invalid {} 0).isNone
 
 private def selected : Route :=
-  ⟨[⟨(0,elementSlot 0),false⟩],(1,[]),[((0,elementSlot 0),(1,[]))],[],[],[]⟩
+  ⟨[⟨(0,elementSlot 0),false⟩],(1,[]),[((0,elementSlot 0),(1,[]))],[],[],[],none⟩
 
 theorem first_safe : Verified first := by
   let f := {(lower first).get (by decide +kernel) with parameters := [.generic 3]}
@@ -451,7 +453,7 @@ example (env : Environment) : (originOf env ⟨0,2,1,[],false⟩).root = none :=
 -- environment contained a live origin there before assignment.
 example (env : Environment)
     : ¬ ViaSlot (src (option false))
-          (route env ⟨[],(0,[]),[],[],[(0,somePath)],[]⟩) (0,somePath) false := by
+          (route env ⟨[],(0,[]),[],[],[(0,somePath)],[],none⟩) (0,somePath) false := by
   rintro ⟨_,_,h,_⟩
   contradiction
 

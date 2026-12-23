@@ -138,8 +138,16 @@ inductive Operations (F : Frame D) (f : Language.Function) (src : Source)
       → Binding src starts dst operands links (args.returns callee) next
       → Operations F f src args edge next xs tail
       → Operations F f src args edge starts
-          (.inr ⟨inputs,(dst,[]),links,req,[],[]⟩ :: xs)
+          (.inr ⟨inputs,(dst,[]),links,req,[],[],none⟩ :: xs)
           (.call dst name operands ⨾ tail)
+  | diverge {dst name callee params result operands starts r tail}
+    : if_late name = none → (∀ l, callee_too_deep (context_for F) l name = false)
+      → (∀ l, read_callee (context_for F) l name = some callee)
+      → args.calls callee params result
+      → Arguments F f params operands (r.inputs.map Borrow.Flow.Input.event)
+      → local_type F dst = some result → args.returns callee = .never
+      → r.writesResult = false
+      → Operations F f src args edge starts [.inr r] (.call dst name operands ⨾ tail)
   | branch {arg reads starts xs yes no}
     : TypedOperand F f (.scalar .bool) arg reads
       → Operations F f src args edge starts xs yes

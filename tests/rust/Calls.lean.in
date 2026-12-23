@@ -26,7 +26,7 @@ private def turn : Route :=
   ⟨
     [⟨(0,[]),true⟩],(2,[]),[],[
       (port 1,.install (port 0)),(port 0,.install (port 1))
-    ],[],[]
+    ],[],[],none
   ⟩
 
 example : routesAt driver (ports rotate) 0 = some [(0,turn)] := by decide +kernel
@@ -59,7 +59,7 @@ private def bank (summary : CallSummary) : BorrowInfo where
 private def change (receiver pos lamp result : Nat) : Route :=
   ⟨
     [⟨(receiver,[]),true⟩,⟨(pos,[]),true⟩,⟨(lamp,[]),true⟩],(result,[]),
-    [((receiver,selected),(result,[]))],[((lamp,[]),.install (receiver,selected))],[],[]
+    [((receiver,selected),(result,[]))],[((lamp,[]),.install (receiver,selected))],[],[],none
   ⟩
 
 private def visit (n : Nat) : List Step :=

@@ -249,6 +249,12 @@ theorem Operations.run (ops : Operations F f src args edge starts xs body)
       obtain ⟨vs,read,typed,write⟩ := pending.route signature dest binds
       exact invoke_declared calls.frame early (depth l) (resolve l) declared read typed dest
         (fun v hv rule => ih (write v hv rule))
+  | diverge early depth resolve declared inputs dest never _ =>
+      obtain ⟨vs,read,typed⟩ := pending.routeReads inputs
+      apply invoke_declared calls.frame early (depth l) (resolve l) declared read typed dest
+      intro _ _ returns
+      rw [never] at returns
+      exact False.elim returns
   | @forward i j m move starts xs tail bound ty dest input child _ ih =>
       obtain ⟨vs,read,typed,write⟩ := pending.route
         (.cons (.register (move := move) bound ty) .nil) dest

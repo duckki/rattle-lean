@@ -109,6 +109,7 @@ theorem family_move
           ∧ (¬ Under r.dest s → next.lookup s = none) := by
   intro fs r s d ty src env ok family link can direct next
   obtain ⟨_,move,unique⟩ := family_link fs r s d ty ok family link
+  have writes := Route.writes_of_underResult (can.2.2.2.2.1 s d link).2.1
   have hit : r.links.find? (fun pair => pair.2 == d) = some (s,d) := by
     cases h : r.links.find? (fun pair => pair.2 == d) with
     | none => exact False.elim (List.find?_eq_none.mp h _ link (by simp))
@@ -128,19 +129,20 @@ theorem family_move
   constructor
   · intro p leaf
     have get : next.lookup d = env.lookup s := by
-      simp only [next,update,writeThrough,noDst,viewEq,route,hit]
+      simp only [next,update,writeThrough,noDst,writes,↓reduceIte,viewEq,route,hit]
     have absent : next.absent d = env.absent s := by
-      simp only [next,update,writeThrough,noDst,viewEq,route,hit]
+      simp only [next,update,writeThrough,noDst,writes,↓reduceIte,viewEq,route,hit]
     simp only [Family.Owns,get,absent]
     rfl
   · intro apart
+    have away : ¬ r.underResult s := apart ∘ Route.under_of_underResult
     have miss : r.links.find? (fun pair => pair.2 == s) = none := by
       apply List.find?_eq_none.mpr
       rintro ⟨u,v⟩ mem eq
       have same : v = s := eq_of_beq eq
-      exact apart (same ▸ (can.2.2.2.2.1 u v mem).2.1)
-    simp only [next,update,writeThrough,noSrc,viewEq,route,miss,ite_eq_right apart,move,
-      ite_true]
+      exact apart (same ▸ Route.under_of_underResult (can.2.2.2.2.1 u v mem).2.1)
+    simp only [next,update,writeThrough,noSrc,writes,↓reduceIte,viewEq,route,miss,
+      ite_eq_right away,move]
 
 /-- A single live prefix cannot identify two independent leaves. -/
 theorem family_distinct

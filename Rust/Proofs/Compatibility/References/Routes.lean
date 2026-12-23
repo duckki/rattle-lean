@@ -31,7 +31,8 @@ private theorem before_write {u : Use} {tail : List Use}
       simpa [onLocal,Borrow.Flow.Input.event,owner] using ih later
 
 private theorem written_route
-    : written (s.after [.route ⟨ins,(j,[]),links,req,[],[]⟩]) = set (written s) j := by
+    : written (s.after [.route ⟨ins,(j,[]),links,req,[],[],none⟩])
+      = set (written s) j := by
   funext i
   have reads (st : Option Rust.Borrow.Places.State)
       : ((onLocal i (ins.map Borrow.Flow.Input.event)).foldl afterUse st).isSome
@@ -72,6 +73,30 @@ private theorem Arguments.from_ready {events : List Rust.Borrow.Places.Event}
       obtain ⟨v,get,hv⟩ := one
       exact ⟨v :: vs,by simp [Language.traverse,Language.bind,read,get],.cons hv hvs⟩
 
+private theorem Arguments.atRoute {r : Route}
+    (args : Arguments F f cs ops (r.inputs.map Borrow.Flow.Input.event))
+    (checked
+      : ∀ i,
+          i < (local_types f).length
+          → CheckAt (src.permissions i) (s.locals i) (uses [.route r] i))
+    (ready : Transfers.Ready F (written s) l)
+    : ∃ vs,
+        Language.traverse (Denotation.read (context_for F) l) ops = some vs
+        ∧ ArgumentTypes D cs vs := by
+  apply args.from_ready _ ready
+  intro i u mem bound
+  have ok := checked i bound
+  unfold written
+  cases h : s.locals i with
+  | some => rfl
+  | none =>
+      rw [h] at ok
+      simp only [uses,List.flatMap_cons,Step.events,Route.events,List.flatMap_nil,
+        List.append_nil,onLocal,List.filter_append,List.map_append,CheckAt,AcceptsFrom,
+        fromEntry,Bool.false_eq_true,↓reduceIte] at ok
+      erw [before_write (tail := _) mem] at ok
+      contradiction
+
 private theorem read_index {n : Nat} {ops : List Operand}
     (read : Language.traverse (Denotation.read (context_for F) l) ops = some vs)
     (op : ops[n]? = some (.copy i)) (slot : vs[n]? = some v)
@@ -95,7 +120,7 @@ private theorem Binding.install {env : Borrow.Flow.Environment}
     (views : Views src env cap base starts l)
     (read : Language.traverse (Denotation.read (context_for F) l) ops = some vs)
     (alias : rule.Holds D result vs v)
-    : Views src (writeThrough env ⟨ins,(j,[]),links,req,[],[]⟩) cap base next
+    : Views src (writeThrough env ⟨ins,(j,[]),links,req,[],[],none⟩) cap base next
         (Denotation.update l j v) := by
   constructor
   intro r o m origin valid ty
@@ -133,7 +158,8 @@ private theorem Binding.install {env : Borrow.Flow.Environment}
 
 theorem Pending.route
     (pending
-      : Pending F src f cap base stop starts l (.inr ⟨ins,(j,[]),links,req,[],[]⟩ :: raw))
+      : Pending F src f cap base stop starts l
+          (.inr ⟨ins,(j,[]),links,req,[],[],none⟩ :: raw))
     (inputs : Arguments F f cs ops (ins.map Borrow.Flow.Input.event))
     (dest : local_type F j = some result)
     (binds : Binding src starts j ops links rule next)
@@ -148,23 +174,22 @@ theorem Pending.route
   cases e <;> first | contradiction | simp [visibleActions,Step.source,Step.events] at eq
   obtain ⟨rfl,rfl⟩ := eq
   have checked := ((valid_append _ _ _ [_] xs).mp valid).1.2
-  obtain ⟨vs,read,typed⟩ := inputs.from_ready (s := s) (by
-    intro i u mem bound
-    have ok := checked i bound
-    unfold written
-    cases h : s.locals i with
-    | some => rfl
-    | none =>
-        rw [h] at ok
-        simp only [uses,List.flatMap_cons,Step.events,Route.events,List.flatMap_nil,
-          List.append_nil,onLocal,List.filter_append,List.map_append,CheckAt,AcceptsFrom,
-          fromEntry,Bool.false_eq_true,↓reduceIte] at ok
-        erw [before_write (tail := _) mem] at ok
-        contradiction) ready
+  obtain ⟨vs,read,typed⟩ := inputs.atRoute (s := s) checked ready
   refine ⟨vs,read,typed,?_⟩
   intro w hw rule
   apply more (binds.install views read rule)
   rw [written_route]
   exact write_ready dest hw ready
+
+theorem Pending.routeReads {r : Route}
+    (pending : Pending F src f cap base stop starts l (.inr r :: raw))
+    (inputs : Arguments F f cs ops (r.inputs.map Borrow.Flow.Input.event))
+    : ∃ vs,
+        Language.traverse (Denotation.read (context_for F) l) ops = some vs
+        ∧ ArgumentTypes D cs vs := by
+  obtain ⟨s,e,xs,visible,eq,valid,_,ready,_⟩ := pending.pop
+  cases e <;> first | contradiction | simp [visibleActions,Step.source,Step.events] at eq
+  obtain ⟨rfl,rfl⟩ := eq
+  exact inputs.atRoute (s := s) ((valid_append _ _ _ [_] xs).mp valid).1.2 ready
 
 end Rust.References

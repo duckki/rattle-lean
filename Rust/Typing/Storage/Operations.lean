@@ -79,6 +79,25 @@ inductive BoolTest (F : Frame D) (homes : Homes) (pc x : Local)
         (.assign pc (.cast .bool (.int .u32) (.copy x)) ⨾ dispatch pc cases)
         (fun b => blockAt b.toNat cases)
 
+/-- The straight-line glue of a product can call multiple destructors
+    inside a single source drop. Each call uses the same stack home. -/
+inductive DropCalls (F : Frame D) (args : RegisterTypes) (homes : Homes)
+    (a : Local) (storage : Concrete)
+    : (Body → Body) → Prop where
+  | done : DropCalls F args homes a storage id
+  | call {place path c off ptr dst callee name rest}
+    : Projection F a place path c off
+      → off + (layout_for D c).size ≤ (layout_for D storage).size
+      → local_type F ptr = some (.scalar .non_null) → Preserves homes ptr
+      → local_type F dst = some (.scalar .unit) → Preserves homes dst
+      → if_late name = none → (∀ l, callee_too_deep (context_for F) l name = false)
+      → (∀ l, read_callee (context_for F) l name = some callee)
+      → args.calls callee [.scalar .non_null] (.scalar .unit)
+      → DropCalls F args homes a storage rest
+      → DropCalls F args homes a storage
+          (fun tail =>
+            .assign ptr (.address_of place) ⨾ .call dst name [.copy ptr] ⨾ rest tail)
+
 /-- Stack operations match visible source events directly. Borrow
     checking accounts for the hidden loan ends and simultaneous routes. -/
 inductive StackOps (F : Frame D) (args : RegisterTypes) (homes : Homes) (pc : Local)
@@ -130,12 +149,27 @@ inductive StackOps (F : Frame D) (args : RegisterTypes) (homes : Homes) (pc : Lo
             (callReport dst tag y name (regs.map Operand.copy)
               (.store (.deref (.copy b) ty) (.copy y) ⨾ toBlock pc good ⨾ .skip)
               (toBlock pc bad ⨾ .skip)))
+  | diverge {sources params regs events before name callee dst result origins tail}
+    : Gather F args homes sources [] params regs origins events before
+      → if_late name = none → (∀ l, callee_too_deep (context_for F) l name = false)
+      → (∀ l, read_callee (context_for F) l name = some callee)
+      → CallSite args origins callee params result → args.returns callee = .never
+      → local_type F dst = some result
+      → StackOps F args homes pc edge ret sources events
+          (before (.call dst name (regs.map Operand.copy) ⨾ tail))
+  | dropCalls {sources i a c code xs tail}
+    : i < F.locals.length → (i,a,c) ∈ homes → DropCalls F args homes a c code
+      → StackOps F args homes pc edge ret sources xs tail
+      → StackOps F args homes pc edge ret sources ((i,⟨[],.move⟩) :: xs) (code tail)
   | returnValue {sources y params regs events before op origins}
     : Gather F args homes sources [] params regs origins events before
       → local_type F y = some F.result → Preserves homes y
       → Compute F args homes origins regs y params F.result .value op
       → StackOps F args homes pc edge ret sources events
           (before (op (.return (.copy y) ⨾ .skip)))
+  | returnUnit {sources}
+    : F.result = .scalar .unit
+      → StackOps F args homes pc edge ret sources [] (.return (.constant .unit 0) ⨾ .skip)
   | test {sources x events before code arm origins}
     : Gather F args homes sources [] [.scalar .bool] [x] origins events before
       → BoolTest F homes pc x code arm

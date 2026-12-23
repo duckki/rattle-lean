@@ -36,14 +36,20 @@ theorem visible_uses (xs : List Step) (i : Rattle.Language.Local)
                 release,actual]
       | read _ _ move => cases move <;> rfl
       | route r =>
+          cases written : r.writesResult <;>
           apply List.filter_eq_self.mpr
-          intro item h
-          simp only [Step.events,Route.events,List.mem_append,List.mem_map,
-            List.mem_singleton] at h
-          rcases h with ⟨a,_,rfl⟩ | rfl
-          · cases a with
+          all_goals
+            intro item h
+            simp only [Step.events,Route.events,Route.resultEvents,written,
+              Bool.false_eq_true,↓reduceIte,List.mem_append,List.mem_map,
+              List.mem_singleton,List.not_mem_nil,or_false] at h
+          · obtain ⟨a,_,rfl⟩ := h
+            cases a with
             | mk slot move => cases move <;> rfl
-          · rfl
+          · rcases h with ⟨a,_,rfl⟩ | rfl
+            · cases a with
+              | mk slot move => cases move <;> rfl
+            · rfl
       | _ => rfl
 
 theorem lift_walk {live : Nat → Prop}
