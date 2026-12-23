@@ -52,11 +52,11 @@ theorem projected_families
     : ∀ mir info bb rs,
         routesAt mir info bb = some rs
         → ∃ src families,
-            routeInput mir = some (src,families)
+            routeInput mir info.indices info.callReborrows = some (src,families)
             ∧ ∀ n r, (n,r) ∈ rs → familyRoute families r = true := by
   intro mir info bb rs found
   unfold routesAt at found
-  cases h : routeInput mir with
+  cases h : routeInput mir info.indices info.callReborrows with
   | none => simp [h] at found
   | some pair =>
       obtain ⟨src,fs⟩ := pair
@@ -119,12 +119,18 @@ theorem family_move
         have su := (unique u v (List.mem_of_find?_eq_some h)).mpr vd.symm
         rw [su,vd]
   have viewEq (x) : view env r.dest x = x := by simp [view,direct]
+  have noSrc : installedFrom env r s = none := by
+    have h : s ∈ r.links.map Prod.fst := List.mem_map.mpr ⟨_,link,rfl⟩
+    simp [installedFrom,h,guard]
+  have noDst : installedFrom env r d = none := by
+    have h : d ∈ r.links.map Prod.snd := List.mem_map.mpr ⟨_,link,rfl⟩
+    simp [installedFrom,h,guard]
   constructor
   · intro p leaf
     have get : next.lookup d = env.lookup s := by
-      simp only [next,update,writeThrough,viewEq,route,hit]
+      simp only [next,update,writeThrough,noDst,viewEq,route,hit]
     have absent : next.absent d = env.absent s := by
-      simp only [next,update,writeThrough,viewEq,route,hit]
+      simp only [next,update,writeThrough,noDst,viewEq,route,hit]
     simp only [Family.Owns,get,absent]
     rfl
   · intro apart
@@ -133,7 +139,7 @@ theorem family_move
       rintro ⟨u,v⟩ mem eq
       have same : v = s := eq_of_beq eq
       exact apart (same ▸ (can.2.2.2.2.1 u v mem).2.1)
-    simp only [next,update,writeThrough,viewEq,route,miss,ite_eq_right apart,move,
+    simp only [next,update,writeThrough,noSrc,viewEq,route,miss,ite_eq_right apart,move,
       ite_true]
 
 /-- A single live prefix cannot identify two independent leaves. -/
@@ -188,7 +194,7 @@ theorem family_return
   obtain ⟨v,r,lookup,_,eq,bound,allowed,region⟩ := ret
   cases Option.some.inj (h.symm.trans lookup)
   cases Option.some.inj (root.symm.trans eq)
-  exact ⟨bound,allowed,a,rfl,region⟩
+  exact ⟨bound,allowed,a,rfl,region.primary⟩
 
 -- A selection can remove links but cannot invent new ones.
 private theorem selected {α : Type} {rows : List (List α)} {row x}
@@ -227,10 +233,11 @@ private def Guards (fs : Families) (src : Source) :=
 private theorem distinguish {fs src} (ok : Guards fs src) (count : Nat)
     : Guards fs (src.distinguish count) := by
   intro b rs found n r h
-  simp only [Source.distinguish] at found
+  simp only [Source.distinguish,Source.branch,Source.selections] at found
   split at found
   · cases found; contradiction
-  obtain ⟨raw,get,atIndex⟩ := Option.bind_eq_some_iff.mp found
+  obtain ⟨_,projected,atIndex⟩ := Option.bind_eq_some_iff.mp found
+  obtain ⟨raw,get,rfl⟩ := Option.map_eq_some_iff.mp projected
   obtain ⟨cs,member,one⟩ := selected (List.mem_iff_getElem?.mpr ⟨_,atIndex⟩) h
   obtain ⟨⟨k,t⟩,mem,rfl⟩ := List.mem_map.mp member
   obtain ⟨u,chosen,eq⟩ := List.mem_map.mp one
@@ -238,7 +245,8 @@ private theorem distinguish {fs src} (ok : Guards fs src) (count : Nat)
   exact restrict_links (ok _ _ get _ _ mem) chosen
 
 private theorem guarded {c : Rust.MIR.Crate} {i mir normalized fs} (e : BorrowEvidence)
-    (get : c[i]? = some mir) (table : routeInput mir = some (normalized,fs))
+    (get : c[i]? = some mir)
+    (table : routeInput mir e.info.indices e.info.callReborrows = some (normalized,fs))
     : Guards fs (e.project c i).metadata := by
   let attrs := borrowSource c i e.permissions e.outlives e.info none
   have raw : Guards fs attrs := by
@@ -294,7 +302,7 @@ private theorem path_guard {src f g fs r}
 theorem checked_family_move
     : ∀ (c : MIR.Crate) i mir normalized fs (e : BorrowEvidence) f g,
         c[i]? = some mir
-        → routeInput mir = some (normalized,fs)
+        → routeInput mir e.info.indices e.info.callReborrows = some (normalized,fs)
         → let src := e.source c i (some f)
           Checks src f g
           → ∀ before r s d ty,

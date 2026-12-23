@@ -11,6 +11,10 @@ open Rattle.Language (Function)
 
 variable {src : Source} {f : Function} {g : Graph Step}
 
+theorem Point.after_append (s : Point) (xs ys : List Step)
+    : (s.after xs).after ys = s.after (xs ++ ys) := by
+  simp [Point.after,uses,onLocal]
+
 theorem valid_append (src : Source) (f : Function) (s : Point) (xs ys : List Step)
     : ValidBlock src f s (xs ++ ys)
       ↔ ValidBlock src f s xs ∧ ValidBlock src f (s.after xs) ys := by
@@ -80,6 +84,22 @@ theorem source_complete (h : Rust.BorrowSafe src f)
   obtain ⟨xs,next,_,row,edges,_,_,routes,_⟩ := closed b hb
   exact ⟨xs.flatMap Step.source,next,by simp [routes,row],edges⟩
 
+/-- A checked graph supplies the row and the static facts needed at
+    this visit, including when the same block was entered earlier. -/
+theorem Checks.valid_at (checked : Checks src f g) {i p}
+    (here : Arrives g (entry src f) i p)
+    : ∃ xs next, g i = some (xs,next) ∧ ValidBlock src f p xs := by
+  obtain ⟨_,inv,start,closed⟩ := (block_characterization _ _ _).mp checked
+  have atPoint : inv i p := by
+    induction here with
+    | entry => exact start
+    | edge _ edge mem ih =>
+        obtain ⟨_,_,h,_,step⟩ := closed _ _ ih
+        cases Option.some.inj (h.symm.trans edge)
+        exact step _ mem
+  obtain ⟨xs,next,row,valid,_⟩ := closed _ _ atPoint
+  exact ⟨xs,next,row,valid⟩
+
 /-- Check the actual state on each visit. No supplied invariant and no
     assumption about termination or a bound on the number of visits. -/
 theorem reachable_blocks
@@ -90,25 +110,17 @@ theorem reachable_blocks
               Arrives g (Borrow.Flow.entry src f) i p
               → ∀ xs next, g i = some (xs,next) → ValidBlock src f p xs := by
   intro src f g
-  rw [block_characterization]
-  apply and_congr_right
-  intro matched
   constructor
-  · rintro ⟨inv,start,closed⟩ i p reach xs next row
-    have atPoint : inv i p := by
-      clear row
-      induction reach with
-      | entry => exact start
-      | edge _ edge mem ih =>
-          obtain ⟨_,_,h,_,step⟩ := closed _ _ ih
-          cases Option.some.inj (h.symm.trans edge)
-          exact step _ mem
-    obtain ⟨_,_,h,ok,_⟩ := closed _ _ atPoint
+  · intro checked
+    refine ⟨checked.1.1,?_⟩
+    intro i p reach xs next row
+    obtain ⟨_,_,h,ok⟩ := checked.valid_at reach
     cases Option.some.inj (h.symm.trans row)
     exact ok
-  · intro valid
+  · rintro ⟨matched,valid⟩
+    apply (block_characterization _ _ _).mpr
     obtain ⟨live,start,closed⟩ := matched.complete
-    refine ⟨fun i p => live i ∧ Arrives g (entry src f) i p,⟨start,.entry⟩,?_⟩
+    refine ⟨matched,fun i p => live i ∧ Arrives g (entry src f) i p,⟨start,.entry⟩,?_⟩
     rintro i p ⟨seen,arrival⟩
     obtain ⟨xs,next,h,edges⟩ := closed i seen
     exact ⟨xs,next,h,valid _ _ arrival _ _ h,fun j hj => ⟨edges j hj,.edge arrival h hj⟩⟩

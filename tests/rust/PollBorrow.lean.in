@@ -49,6 +49,7 @@ private theorem can (env : Environment) (a root : Slot) (i : Nat) (p : Path)
     (output : src.components (i,[]) = [((i,p),true)])
     (present : src.contains a.1 a.2 = true)
     (base : Through src env a.1 false [] a.2)
+    (owned : Rattle.Typing.Side.behind ∉ a.2)
     (live : env.absent a = false)
     (ka : src.kind a = some true) (kd : src.kind (i,p) = some true)
     : CanRoute src env (transfer a i p) := by
@@ -65,15 +66,19 @@ private theorem can (env : Environment) (a root : Slot) (i : Nat) (p : Path)
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
     refine ⟨⟨_,.head _,⟨rfl,List.prefix_refl _⟩⟩,⟨rfl,by simp [transfer]⟩,?_⟩
     rw [live]
-    exact ⟨original root,true,found,ready _ _,ka,kd,trivial,
-      fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
+    refine ⟨original root,true,found,ready _ _,ka,kd,?_,fun _ => ?_⟩
+    · unfold WithinRegion
+      split
+      · trivial
+      · exact ⟨trivial,by simp,fun _ _ => trivial⟩
+    · simp [DirectTransfer,Route.outputs,transfer,owned]
 
 deriving instance DecidableEq for Origin
 
 private theorem follows : Follows src fn (Flow.initial src fn) (start ++ done) := by
-  refine ⟨can _ (1,[]) (1,[]) 6 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,
-          can _ (6,[]) (1,[]) 5 (field 0) ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,
-          can _ (0,field 0) (0,field 0) 4 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_,?_⟩
+  refine ⟨can _ (1,[]) (1,[]) 6 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_ ?_,
+          can _ (6,[]) (1,[]) 5 (field 0) ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_ ?_,
+          can _ (0,field 0) (0,field 0) 4 [] ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_ ?_,?_⟩
   all_goals try first | rfl | decide +kernel
   have result : src.contains 2 [] = false := by decide +kernel
   refine ⟨⟨rfl,⟨original (0,field 0),true,by decide +kernel,ready _ _,rfl,fun _ => rfl⟩,trivial⟩,

@@ -33,11 +33,14 @@ def choices (rs : Transfers) : List Transfers :=
 -- thus makes a fresh choice, independently of every earlier visit.
 def alternative (count b i : Nat) := b + count * (i + 1)
 
-def Source.alternatives (src : Source) (count : Nat) (raw : Places.Graph Places.Event)
-    (b : Nat)
+-- Whole rows preserve correlations between the returned references
+-- and stores of a single branch. A missing or empty table fails closed.
+abbrev Cases := Nat → Option (List Transfers)
+
+def branchRows (cases : Cases) (count : Nat) (raw : Places.Graph Places.Event) (b : Nat)
     : Option (List Places.Event × List Nat) := do
   if b < count then
-    let rows := choices (← src.routes b)
+    let rows ← cases b
     guard (!rows.isEmpty)
     return ([],(List.range rows.length).map (alternative count b))
   else
@@ -45,17 +48,26 @@ def Source.alternatives (src : Source) (count : Nat) (raw : Places.Graph Places.
     guard (next.all (· < count))
     return (xs,next)
 
-def Source.distinguish (src : Source) (count : Nat) : Source :=
+def Source.branch (src : Source) (count : Nat) (cases : Cases) : Source :=
   {
     src with
       arm := fun b => if b < count then src.arm b else b
       accesses :=
-        fun f => src.alternatives count (src.accesses f)
+        fun f => branchRows cases count (src.accesses f)
       routes :=
         fun b => do
           if b < count then return []
-          (choices (← src.routes (b % count)))[b / count - 1]?
+          (← cases (b % count))[b / count - 1]?
       returnsAt := fun b => !(b < count) && src.returnsAt (b % count)
   }
+
+def Source.selections (src : Source) : Cases :=
+  fun b => choices <$> src.routes b
+
+def Source.alternatives (src : Source) (count : Nat) :=
+  branchRows src.selections count
+
+def Source.distinguish (src : Source) (count : Nat) :=
+  src.branch count src.selections
 
 end Rust.Borrow.Flow

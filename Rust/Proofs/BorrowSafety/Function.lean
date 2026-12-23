@@ -13,6 +13,27 @@ open Rattle.Language (Function local_types)
 
 variable {src : Source} {f : Function} {g : Graph Step}
 
+theorem WithinRegion.primary {env slot root target ret}
+    (fits : WithinRegion src env slot root target ret)
+    : src.regions.Satisfies root target := by
+  unfold WithinRegion at fits
+  split at fits
+  · exact fits
+  · exact fits.1
+
+/-- A named bound applies to every enclosing lender, including
+    when an anonymous temporary delayed the check. -/
+theorem WithinRegion.lender {env slot root target ret r}
+    (fits : WithinRegion src env slot root target ret)
+    (mem : r ∈ env.lenders slot src.kind)
+    : src.regions.Satisfies r target := by
+  unfold WithinRegion at fits
+  split at fits
+  · rename_i empty
+    rw [empty] at mem
+    contradiction
+  · exact fits.2.2 _ mem
+
 theorem Matches.complete (h : Matches src f g) : CompleteBlocks g := by
   obtain ⟨live,start,closed⟩ := h
   refine ⟨live,start,?_⟩
@@ -53,6 +74,35 @@ def single (xs : List Step) : Graph Step
   | 0 => some (xs,[])
   | _ + 1 => none
 
+/-- Different paths may need different complete witnesses, as when a
+    call has correlated return and write effects. -/
+theorem paths_checks (matchesGraph : Matches src f g)
+    (complete
+      : ∀ ys,
+          PrefixOf g 0 ys
+          → ∃ xs,
+              ys <+: xs
+              ∧ Follows src f (initial src f) xs
+              ∧ ∀ i,
+                  i < (local_types f).length
+                  → AcceptsFrom (src.permissions i) (decide (i < f.parameters.length))
+                      (uses xs i))
+    : Checks src f g := by
+  refine ⟨⟨matchesGraph,?_⟩,?_⟩
+  · intro ys path
+    obtain ⟨_,⟨zs,rfl⟩,flow,_⟩ := complete ys path
+    exact ((follows_append _ _ _ _ _).mp flow).1
+  · intro ys path i hi
+    obtain ⟨_,⟨zs,rfl⟩,_,access⟩ := complete ys path
+    have eq : uses (ys ++ zs) i = uses ys i ++ uses zs i := by
+      simp [uses,onLocal]
+    have ok := access i hi
+    rw [eq] at ok
+    generalize decide (i < f.parameters.length) = b at ok ⊢
+    cases b
+    · exact ((check_append _ none _ _).mp ok).1
+    · exact ((check_append _ (some (fun _ => available)) _ _).mp ok).1
+
 theorem linear_checks {xs : List Step}
     (matchesGraph : Matches src f g)
     (flow : Follows src f (initial src f) xs)
@@ -63,20 +113,7 @@ theorem linear_checks {xs : List Step}
               (uses xs i))
     (pref : ∀ ys, PrefixOf g 0 ys → ys <+: xs)
     : Checks src f g := by
-  refine ⟨⟨matchesGraph,?_⟩,?_⟩
-  · intro ys path
-    obtain ⟨zs,rfl⟩ := pref ys path
-    exact ((follows_append _ _ _ _ _).mp flow).1
-  · intro ys path i hi
-    obtain ⟨zs,rfl⟩ := pref ys path
-    have eq : uses (ys ++ zs) i = uses ys i ++ uses zs i := by
-      simp [uses,onLocal]
-    have ok := access i hi
-    rw [eq] at ok
-    generalize decide (i < f.parameters.length) = b at ok ⊢
-    cases b
-    · exact ((check_append _ none _ _).mp ok).1
-    · exact ((check_append _ (some (fun _ => available)) _ _).mp ok).1
+  exact paths_checks matchesGraph fun ys path => ⟨xs,pref ys path,flow,access⟩
 
 theorem single_checks {xs : List Step}
     (matchesGraph : Matches src f (single xs))

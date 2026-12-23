@@ -141,12 +141,15 @@ example (env) : Rust.Coverage.OpenCrateCoverage RustMir.source env facts := open
             subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         print("Checked recursive exclusive references in trees, new boxes and linked lists")
 
+        (out / "open-recursive.json").write_text(run(EXPORTER, FIXTURES / "recursive.rs", "--open"))
         lean = out / "Recursive.lean"
-        lean.write_text("import Rust.Proofs.Coverage.Owned\nimport Rust.Proofs.BorrowSafety.Families\n"
+        lean.write_text("import Rust.Proofs.Coverage.Owned\n"
+                        "import Rust.Proofs.BorrowSafety.Families\n"
+                        "import Rust.Translation.Projection.Import\n"
                         + fixture(out, "recursive")
                         + (FIXTURES / "Recursive.lean.in").read_text())
         subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
-        print("Checked mutual recursion and independent regions against fresh MIR")
+        print("Checked mutual recursion and independent regions in open and linked MIR")
 
         lean = out / "Flags.lean"
         lean.write_text("import Checks.RustFlags\n" + fixture(out, "flags") + """
@@ -379,6 +382,10 @@ example (env : Nat → Interface) :
 
 example : Tests.Resources.VerifiedIdentity RustMir.source[0] Tests.Rust.identity :=
   Tests.Resources.identity_safe
+
+-- Specialize the same generic move to bool through the open embedding.
+example : Tests.Resources.Structural.VerifiedTransfer RustMir.source[0] true :=
+  Tests.Resources.Structural.safe_identity true
 
 open Rust.Translation in
 example : sourceEvents RustMir.source[7] {} 1 =

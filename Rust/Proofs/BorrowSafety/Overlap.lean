@@ -13,19 +13,21 @@ open Rattle.Typing (Key Side)
 variable {src : Source} {f : Function} {env : Environment} {xs : List Step}
   {i j : Local} {k : Key} {p q : Path} {tail : List Event}
 
-private theorem starts_loan (m : Bool) (ok : Follows src f (initial src f) xs)
+private theorem loan_or_finish (m : Bool) (ok : Follows src f env xs)
+    (pending : ∀ key a, env.active key ≠ some ⟨a,true⟩)
     (shared : m = false → src.reference j = some false)
     (eq
       : xs.flatMap Step.source
         = (i,⟨p,if m then .lend k else .share k⟩) :: (j,⟨[],.write⟩) :: tail)
-    : ∃ rest, xs = .borrow ⟨i,j,k,p,m⟩ :: rest ∧ rest.flatMap Step.source = tail := by
+    : (∃ rest, xs = .borrow ⟨i,j,k,p,m⟩ :: rest ∧ rest.flatMap Step.source = tail)
+      ∨ ∃ owner key rest, xs = .finish owner key :: rest := by
   cases xs with
   | nil => contradiction
   | cons e xs =>
       obtain ⟨h,_⟩ := ok
       cases e with
-      | finish _ _ => obtain ⟨_,_,bad,_⟩ := h; contradiction
-      | activate => have bad := h.1; contradiction
+      | finish _ _ => exact .inr ⟨_,_,_,rfl⟩
+      | activate => exact False.elim (pending _ _ h.1)
       | read _ _ b =>
           cases m <;> cases b <;> simp [Step.source,Step.events,readMode] at eq
       | borrowField a _ _ =>
@@ -35,7 +37,7 @@ private theorem starts_loan (m : Bool) (ok : Follows src f (initial src f) xs)
           cases m <;> cases b <;> simp [Step.source,Step.events,Loan.issue,Loan.bindChild] at eq
           all_goals
             obtain ⟨⟨rfl,rfl,rfl⟩,rfl,rest⟩ := eq
-            exact ⟨xs,rfl,rest⟩
+            exact .inl ⟨xs,rfl,rest⟩
       | reserve a =>
           have typed := h.2.2.2.1
           rw [h.1] at typed
@@ -49,6 +51,74 @@ private theorem starts_loan (m : Bool) (ok : Follows src f (initial src f) xs)
               cases m <;> cases g : op.move <;>
                 simp [Step.source,Step.events,Route.events,t,Input.event,readMode,g] at eq
       | _ => cases m <;> simp [Step.source,Step.events] at eq
+
+private theorem starts_loan (m : Bool) (ok : Follows src f env xs)
+    (shared : m = false → src.reference j = some false)
+    (eq
+      : xs.flatMap Step.source
+        = (i,⟨p,if m then .lend k else .share k⟩) :: (j,⟨[],.write⟩) :: tail)
+    (empty : ∀ key, env.active key = none := by intro; rfl)
+    : ∃ rest, xs = .borrow ⟨i,j,k,p,m⟩ :: rest ∧ rest.flatMap Step.source = tail := by
+  rcases loan_or_finish m ok (by simp [empty]) shared eq with found | ⟨_,key,_,rfl⟩
+  · exact found
+  · obtain ⟨_,_,bad,_⟩ := ok.1
+    rw [empty] at bad
+    contradiction
+
+/-- A leading exclusive borrow must meet its lifetime at issue.
+    No placement of loan ends can change the initial origins. -/
+theorem first_loan (ok : Rust.BorrowSafe src f) {next}
+    (raw : src.accesses f 0 = some ((i,⟨p,.lend k⟩) :: (j,⟨[],.write⟩) :: tail,next))
+    : CanIssue src (initial src f) ⟨i,j,k,p,true⟩ := by
+  obtain ⟨_,⟨⟨_,start,rows⟩,flow⟩,_⟩ := ok
+  obtain ⟨xs,edges,found,source,_⟩ := rows 0 start
+  have eq := (Prod.mk.inj (Option.some.inj (source.symm.trans raw))).1
+  have follows := flow _ (.stop found (List.prefix_refl _))
+  obtain ⟨_,rfl,_⟩ := starts_loan true follows (by simp) eq
+  exact follows.1
+
+/-- Two consecutive exclusive borrows through a fresh temporary
+    require the second lifetime with the first loan still active. -/
+theorem first_reborrow (ok : Rust.BorrowSafe src f) {next child key}
+    (raw
+      : src.accesses f 0
+        = some
+            (
+              (i,⟨p,.lend k⟩)
+              :: (j,⟨[],.write⟩)
+              :: (j,⟨.behind :: q,.lend key⟩)
+              :: (child,⟨[],.write⟩)
+              :: tail,
+              next
+            ))
+    : CanIssue src (issue (initial src f) ⟨i,j,k,p,true⟩ false)
+        ⟨j,child,key,.behind :: q,true⟩ := by
+  obtain ⟨_,⟨⟨_,start,rows⟩,flow⟩,_⟩ := ok
+  obtain ⟨xs,_,found,source,_⟩ := rows 0 start
+  have eq := (Prod.mk.inj (Option.some.inj (source.symm.trans raw))).1
+  have follows := flow _ (.stop found (List.prefix_refl _))
+  obtain ⟨rest,rfl,inside⟩ := starts_loan true follows (by simp) eq
+  let a : Loan := ⟨i,j,k,p,true⟩
+  let e := issue (initial src f) a false
+  have more : Follows src f e rest := follows.2
+  have pending : ∀ n v, e.active n ≠ some ⟨v,true⟩ := by
+    intro n v
+    by_cases same : n = k <;> simp [e,issue,a,same,initial,initialAt]
+  rcases loan_or_finish true more pending (by simp) inside with ⟨_,rfl,_⟩ | ⟨_,n,_,rfl⟩
+  · exact more.1
+  obtain ⟨_,_,active,_⟩ := more.1
+  have same : n = k := by
+    by_cases diff : n = k
+    · exact diff
+    simp [e,issue,a,diff,initial,initialAt] at active
+  subst n
+  have none : ∀ n, (expire e k).active n = none := by
+    intro n
+    by_cases same : n = k <;> simp [expire,e,issue,a,same,initial,initialAt]
+  obtain ⟨_,rfl,_⟩ := starts_loan true more.2 (by simp) inside none
+  exact False.elim
+    (expiry src e j k (originOf (initial src f) a)
+      (by simp [e,Environment.origins,issue,a]) (.head _) true more.2.1.2.2.2.1.1)
 
 -- A nullary constructor (e.g. None) is also a write. With no
 -- operands it cannot supply a reference to a different local.
@@ -87,7 +157,8 @@ private theorem starts_write (ok : Follows src f env xs)
                     simp [t] at mem
               refine .inl ⟨_,xs,rfl,rest,by simp [Step.events,Route.events,t],rfl,?_⟩
               intro j diff
-              simp [update,Environment.origins,writeThrough,view,route,empty,t,Under,diff]
+              simp [update,Environment.origins,writeThrough,installedFrom,guard,failure,
+                view,route,empty,t,Under,diff]
           | cons op _ =>
               cases g : op.move <;>
                 simp [Step.source,Step.events,Route.events,t,Input.event,readMode,g] at eq

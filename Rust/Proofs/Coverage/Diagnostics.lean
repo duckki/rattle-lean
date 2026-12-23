@@ -74,6 +74,42 @@ private theorem origins (p : Translation.Projection) (f : Function) (past xs : L
         intro pre s rest eq
         simpa using all (x :: pre) s rest (by simp [eq])
 
+/-- A single returning block can be checked at the source slot count
+    before any physical stack or scratch registers are counted. -/
+theorem _root_.Rust.Coverage.ProjectionChecked.of_single {xs : List Step}
+    (row : p.rows 0 = some (xs.flatMap Step.source,[]))
+    (shape
+      : DescribesRow p.metadata f.parameters.length n 0 xs (xs.flatMap Step.source) [])
+    (flow : Follows (p.bind (some f)) f (initialAt p.metadata f.parameters.length) xs)
+    (places
+      : ∀ i,
+          i < n
+          → Places.AcceptsFrom (p.metadata.permissions i)
+              (decide (i < f.parameters.length)) (uses xs i))
+    : ProjectionChecked p f.parameters.length n := by
+  let plan : Plan := fun _ => xs
+  have only {b past} (v : Visit p.rows plan b past) : b = 0 ∧ past = [] := by
+    induction v with
+    | start => exact ⟨rfl,rfl⟩
+    | next _ get mem ih =>
+        rw [ih.1,row] at get
+        cases get
+        contradiction
+  refine ⟨plan,?_⟩
+  intro bad
+  cases bad with
+  | missing v none => rw [(only v).1,row] at none; contradiction
+  | mismatch v found wrong =>
+      obtain ⟨rfl,_⟩ := only v
+      cases Option.some.inj (found.symm.trans row)
+      exact wrong shape
+  | origin v eq wrong =>
+      obtain ⟨_,rfl⟩ := only v
+      exact wrong ((origins p f [] xs).mp flow _ _ _ eq)
+  | place v lt wrong =>
+      obtain ⟨_,rfl⟩ := only v
+      exact wrong ((trace_characterization _ _ _).mp (places _ lt))
+
 private def decorate (rows : Graph Event) (plan : Plan) : Graph Step :=
   fun i => (rows i).map fun (_,js) => (plan i,js)
 
@@ -220,6 +256,27 @@ theorem diagnostic_characterization
   | place v lt wrong =>
       exact wrong ((trace_characterization _ _ _).mp (checks _ (full v) _ lt))
 
+/-- The entry row forces the adapter's exact target, even for an empty
+    trace. Once fixed, only its argument and local counts enter diagnostics. -/
+theorem bound_projection_iff (p : Translation.Projection) (target : Option Function)
+    (f : Function)
+    : Rust.BorrowSafe (p.bind target) f
+      ↔ target = some f
+        ∧ ProjectionChecked p f.parameters.length (local_types f).length := by
+  rw [diagnostic_characterization]
+  refine ⟨fun checked => ?_,fun ⟨eq,ok⟩ => eq.symm ▸ ok⟩
+  have eq : target = some f := by
+    obtain ⟨_,⟨⟨_,start,rows⟩,_⟩,_⟩ := checked
+    obtain ⟨_,_,_,row,_⟩ := rows 0 start
+    cases target with
+    | none => contradiction
+    | some h =>
+        by_cases same : h = f
+        · exact congrArg some same
+        simp [Projection.bind,guard,same] at row
+        contradiction
+  exact ⟨eq,eq ▸ checked⟩
+
 /-- A missing route table at entry cannot be repaired by loan ends,
     specializing switches, or selecting separate reference origins. -/
 theorem missing_entry_routes
@@ -236,7 +293,7 @@ theorem missing_entry_routes
     cases h : e.distinguishOrigins
     <;> cases he : e.flags.isEmpty
     <;> simp [BorrowEvidence.project,h,he,Flags.split,Source.distinguish,
-          Source.alternatives, borrowSource,get,missing]
+          Source.branch,Source.alternatives,branchRows,Source.selections,borrowSource,get,missing]
     all_goals exact (Classical.em _).imp_right fun ne eq => False.elim (ne eq)
   change (e.project c i).metadata.routes 0 = some _ at routes
   rcases entry with bad|bad

@@ -34,8 +34,8 @@ def linkedFunction (crate : MIR.Crate) (index : Nat)
   return item.item
 
 -- Component queries and access events share the borrow projection’s temporaries.
-def withReborrows (f : Option MIR.Function) :=
-  f.bind fun src => src.expandReborrows.toOption
+def withReborrows (f : Option MIR.Function) (info : BorrowInfo := {}) :=
+  f.bind fun src => (src.expandReborrows info.callReborrows).toOption
 
 /-- Bind the graph to a specific target function at this crate index.
     Unsupported projections and failed lowering leave the entry absent.
@@ -51,13 +51,17 @@ def borrowSource (crate : MIR.Crate) (index : Nat)
     | none => false
   regions := info.regions
   fields i :=
-    (((withReborrows crate[index]?).bind fun src => fieldsOf src i).getD []).filter
+    (((withReborrows crate[index]? info).bind fun src => fieldsOf src i info.indices).getD
+      []).filter
       fun f => !f.1.isEmpty
-  variants s := ((withReborrows crate[index]?).bind fun src => variantsOf src s).getD []
+  variants s :=
+    ((withReborrows crate[index]? info).bind
+      fun src => variantsOf src s info.indices).getD
+      []
   routes bb := crate[index]?.bind fun src => routesAt src info bb
   permissions := permissions
   outlivesResult := outlives
-  reference i := (withReborrows crate[index]?).bind fun src => referenceKind src i
+  reference i := (withReborrows crate[index]? info).bind fun src => referenceKind src i
   accesses f bb := do
     let src ← crate[index]?
     let linked ← target
@@ -100,6 +104,27 @@ def BorrowEvidence.project (e : BorrowEvidence) (crate : MIR.Crate) (index : Nat
     ⟨p.metadata.distinguish n,p.metadata.alternatives n p.rows⟩
   else
     p
+
+-- Each resolver supplies a complete alternative to the primary call
+-- table. Operands, moves, flags and indices are identical in every row.
+-- A failed alternative invalidates that block, even when the first works.
+def BorrowEvidence.projectCalls (e : BorrowEvidence) (crate : MIR.Crate) (index : Nat)
+    (more : List (Miri.MIR.BasicBlockId → Miri.MIR.DefId → Option CallSummary))
+    : Projection :=
+  let base := {e with distinguishOrigins := false}
+  let p := base.project crate index
+  let others :=
+    more.map
+      fun call =>
+        ({base with info := {base.info with call}}.project crate index).metadata.routes
+  let cases : Flow.Cases :=
+    fun b => do
+      let rows ← (p.metadata.routes :: others).mapM (· b)
+      let rows := if e.distinguishOrigins then rows.flatMap Flow.choices else rows
+      return rows.eraseDups
+  let width := 3 * ((crate[index]?).map (·.calls.body.basicBlocks.size)).getD 0
+  let count := width * 3 ^ e.flags.length
+  ⟨p.metadata.branch count cases,Flow.branchRows cases count p.rows⟩
 
 def Projection.bind (p : Projection) (target : Option Rattle.Language.Function) :=
   {

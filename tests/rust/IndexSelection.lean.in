@@ -1,0 +1,402 @@
+-- Local: Exact fixed-array selection and a returned mutable slice reborrow.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.BorrowSafety.Indices
+import Checks.RustBounds
+
+namespace IndexSelection
+open Tests.Rust.Bounds
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rattle.Language (local_types)
+set_option maxHeartbeats 4500000
+
+private def panel := rust_crate% "set_panel.json"
+private def forward := rust_crate% "forward_set.json"
+private def leading := rust_crate% "leading.json"
+
+private def arrayInfo (i : Nat) (move : Bool) : BorrowInfo where
+  indices := .stable [(2,i)]
+  moved b n := move && b == 1 && n == 0
+
+private def slot (deep : Bool) (i : Nat) : Flow.Slot :=
+  (0,(if deep then [.behind,.behind] else [.behind]) ++ elementSlot i)
+
+private def put (deep : Bool) (i : Nat) : Route :=
+  ⟨[⟨(2,[]),!deep⟩,⟨(1,[]),false⟩],slot deep i,[((2,[]),slot deep i)],[],[],[]⟩
+
+-- The unretagged pointer can be folded into the store only if no
+-- other statement uses it, even as the destination of a later store.
+private def reused : Rust.MIR.Function :=
+  let f := forward[0]'(by decide +kernel)
+  let b := f.body.basicBlocks[1]'(by decide +kernel)
+  let store := b.statements[1]'(by decide +kernel)
+  let blocks := f.body.basicBlocks.set! 1 {b with statements := b.statements.push store}
+  {f with body := {f.body with basicBlocks := blocks}}
+
+example
+    : routesAt (panel[0]'(by decide +kernel)) (arrayInfo 4 true) 1 = none
+      ∧ routesAt (forward[0]'(by decide +kernel)) {} 1 = none
+      ∧ accessBody reused = none := by decide +kernel
+
+-- A literal in source is an indexed access in optimized MIR. Keep the
+-- initializer and both reads, but give index zero its own origin.
+private def setFirst := rust_crate% "set_first.json"
+private def literal := setFirst[0]'(by decide +kernel)
+
+private def zero : BorrowInfo where
+  indices := .stable [(3,0)]
+  moved b n := b == 1 && n == 0
+
+private def storeFirst : Route :=
+  ⟨[⟨(1,[]),true⟩,⟨(3,[]),false⟩],slot false 0,[((1,[]),slot false 0)],[],[],[]⟩
+
+private def modified (early : Bool) : Rust.MIR.Function :=
+  let b := literal.body.basicBlocks[0]'(by decide +kernel)
+  let init := b.statements[0]'(by decide +kernel)
+  let read := b.statements[3]'(by decide +kernel)
+  let code := if early then #[read] ++ b.statements else b.statements.push init
+  let blocks := literal.body.basicBlocks.set! 0 {b with statements := code}
+  {literal with body := {literal.body with basicBlocks := blocks}}
+
+example
+    : routesAt literal zero 1 = some [(0,storeFirst)]
+      ∧ sourceEvents literal zero 1 = some (storeFirst.events,[])
+      ∧ (SliceIndices.stable [(3,1)]).validate literal = none
+      ∧ zero.indices.validate (modified true) = none
+      ∧ zero.indices.validate (modified false) = none := by decide +kernel
+
+private def elem : Path := .behind :: elementSlot 0
+private def rest : Path := [.behind,.right,.left]
+
+-- The returned loan cannot outlive the outer mutable slice, even when
+-- the reference stored in its first element has a longer lifetime.
+private def facts (output := 0) : BorrowEvidence where
+  permissions i p := ⟨i = 2 ∨ i = 4,i = 0 ∧ p = elem ++ [.behind]⟩
+  outlives i := i = 0
+  info :=
+    {
+      indices := .stable [(2,0)]
+      regions :=
+        {
+          region :=
+            fun
+            | (0,[]) => some 0
+            | (0,_) => some 1
+            | (1,[]) => some output
+            | _ => none
+          bound := fun a b => a = 1 ∧ b = 0
+        }
+    }
+
+private def s := (facts 0).source leading 0
+private def f := (linkedFunction leading 0).get (by decide +kernel)
+private def loan : Loan := ⟨0,1,5,elem ++ [.behind],true⟩
+private def metaRoute : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+
+private def start : List Step :=
+  [
+    .write 2 [],
+    .inspect 0 [],
+    .write 3 [],
+    .route metaRoute,
+    .read 2 [] false,
+    .read 4 [] false,
+    .write 5 [],
+    .read 5 [] true
+  ]
+
+private def finish : List Step := [.read 2 [] false,.borrow loan,.giveBack 1]
+
+example
+    : s.accesses f 0 = some (start.flatMap Step.source,[1])
+      ∧ s.accesses f 1 = some (finish.flatMap Step.source,[])
+      ∧ ((facts 1).source leading 0).accesses f 1 = some (finish.flatMap Step.source,[]) := by decide +kernel
+
+private def origin (p : Path) : Origin := ⟨some (.input (0,p)),[],true⟩
+private def child : Origin := ⟨some (.input (0,elem)),[5],true⟩
+private def before := start.foldl Flow.update (initialAt s 1)
+
+theorem borrow : Rust.BorrowSafe s f := by
+  have arity : f.parameters.length = 1 := by decide +kernel
+  refine indexed (xs := start) (ys := finish) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by simp [start]) (by simp [finish]) (by simp [finish,arity]) ?_ ?_
+  · rw [Flow.initial,arity]
+    have a : s.kind (0,[]) = some true := by decide +kernel
+    have b : s.kind (0,elem) = some true := by decide +kernel
+    have live (p : Path) (k : s.kind (0,p) = some true) :
+        ViaSlot s (initialAt s 1) (0,p) false :=
+      ⟨origin p,true,by simp [origin,initialAt,k],⟨rfl,by simp [origin]⟩,k,by simp⟩
+    have header : OperandOk s (initialAt s 1) ⟨(0,[]),true⟩ := by
+      rw [OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨trivial,?_⟩
+      intro v h
+      change v ∈ s.components (0,[]) at h
+      rw [show s.components (0,[]) = [((0,[]),true),((0,elem),true),((0,rest),true)] by decide +kernel] at h
+      simp only [List.mem_cons,List.not_mem_nil,or_false] at h
+      rcases h with rfl|rfl|rfl
+      · exact ⟨live _ a,by simp⟩
+      · exact ⟨live _ b,by simp⟩
+      · exact ⟨live _ (by decide +kernel),by simp⟩
+    have len : CanRoute s (initialAt s 1) metaRoute := by
+      refine ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [metaRoute],
+        by simp [metaRoute],by simp [metaRoute]⟩
+      · intro v h
+        cases List.mem_singleton.mp h
+        rw [OperandOk,ite_eq_right (by decide +kernel)]
+        exact ⟨by decide +kernel,trivial⟩
+      · simp [show s.components metaRoute.dest = [] by decide +kernel]
+    have valid : CanIssue s before loan :=
+      ⟨rfl,by decide,by decide +kernel,
+        ⟨⟨origin [],true,rfl,⟨rfl,by simp [origin]⟩,a,id⟩,
+          ⟨origin elem,true,rfl,⟨rfl,by simp [origin]⟩,b,id⟩,trivial⟩,
+        ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,by decide,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩⟩
+    refine ⟨
+      ⟨by decide +kernel,trivial⟩,
+      header,
+      ⟨by decide +kernel,trivial⟩,
+      len,
+      ?_,?_,
+      ⟨by decide +kernel,trivial⟩,?_,?_,
+      valid,
+      ⟨arity.symm,?_⟩,
+      trivial
+    ⟩
+    all_goals try
+      rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    intro p m k
+    cases p with
+    | cons => contradiction
+    | nil =>
+        rw [ite_eq_right (by decide +kernel)]
+        refine ⟨
+          child,
+          .input (0,elem),
+          rfl,
+          ⟨rfl,?_⟩,
+          rfl,
+          by rw [arity]; decide,
+          rfl,
+          ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,by decide,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
+        ⟩
+        intro key h
+        cases List.mem_singleton.mp h
+        exact ⟨loan,rfl⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 =>
+        exact ⟨
+          ⟨trivial,by decide⟩,
+          initial_allowed _,
+          ⟨⟨rfl,rfl⟩,by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 1 | 3 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 2 =>
+        exact ⟨
+          ⟨.inl rfl,by decide⟩,
+          initial_allowed _,
+          ⟨.inl rfl,by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 4 => exact ⟨⟨.inr rfl,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 6 => trivial
+
+-- The longer return still projects. The cell's outer lifetime rules it
+-- out in the judgment, independently of the selected element's bound.
+example : ¬ CanIssue ((facts 1).source leading 0) before loan := by
+  intro allowed
+  have outer := allowed.2.2.2.2.2.2 (some (.input (0,[]))) (.head _)
+  obtain ⟨name,get,out⟩ := outer
+  change some 0 = some name at get
+  cases get
+  have mono {a b} (h : Outlives ((facts 1).source leading 0).regions a b) : a = 0 → b = 0 := by
+    induction h with
+    | refl => exact id
+    | declared h => exact fun h0 => by cases h.1.symm.trans h0
+    | trans _ _ ih jh => exact jh ∘ ih
+  exact Nat.one_ne_zero (mono out rfl)
+
+-- Removing the input outlives edge rules out the reborrow, even
+-- though the two regions on the outer borrow still agree.
+private def short : Source :=
+  {s with regions := {s.regions with bound := fun _ _ => False}}
+
+example : ¬ CanIssue short before loan := by
+  intro allowed
+  obtain ⟨name,get,out⟩ := allowed.2.2.2.2.1
+  change some 1 = some name at get
+  cases get
+  have same {a b} (h : Outlives short.regions a b) : a = b := by
+    induction h with
+    | refl => rfl
+    | declared h => exact False.elim h
+    | trans _ _ a b => exact a.trans b
+  exact absurd (same out) (by decide)
+
+namespace Arrays
+
+private def crate (deep : Bool) := if deep then forward else panel
+
+private def evidence (deep : Bool) (i : Nat) : BorrowEvidence where
+  permissions j p := ⟨j = 1 ∨ (deep = true ∧ j = 2),(j,p) = slot deep i⟩
+  outlives _ := False
+  info :=
+    {
+      arrayInfo i (!deep) with
+        regions :=
+          {
+            region :=
+              fun
+              | (0,[]) => some 0
+              | (0,[.behind]) => some 2
+              | (0,_) | (2,[]) => some 1
+              | _ => none
+          }
+    }
+
+private def src (deep : Bool) (i : Nat) := (evidence deep i).source (crate deep) 0
+
+private def fn (deep : Bool) :=
+  (linkedFunction (crate deep) 0).get (by cases deep <;> decide +kernel)
+
+private def test : List Step := [.read 1 [] false,.write 4 [],.read 4 [] true]
+private def incoming : Slot := (2,[])
+private def value : Origin := ⟨some (.input incoming),[],true⟩
+private def env (d : Bool) (i : Nat) := consume (initialAt (src d i) 3) (4,[])
+
+-- Specialize the projected types and events at the actual array
+-- position. A shared value may be copied. A mutable one must move.
+private theorem rows (d : Bool) (i : Nat) (lt : i < 4)
+    : let t := src d i
+      let g := fn d
+      let last := [Step.route (put d i)]
+      t.accesses g 0 = some (test.flatMap Step.source,[1])
+      ∧ t.accesses g 1 = some (last.flatMap Step.source,[])
+      ∧ t.routes 0 = some (routing test 0)
+      ∧ t.routes 1 = some (routing last 0)
+      ∧ ((test ++ last).flatMap Step.events).all (fun e => e.1 < (local_types g).length)
+      ∧ t.contains g.parameters.length [] = false
+      ∧ t.contains 1 [] = false
+      ∧ t.contains 4 [] = false
+      ∧ t.kind (0,[]) = some true
+      ∧ (d → t.kind (0,[.behind]) = some true)
+      ∧ t.contains 2 [] = true
+      ∧ t.kind incoming = some (!d)
+      ∧ t.components incoming = [(incoming,!d)]
+      ∧ t.kind (slot d i) = some (!d)
+      ∧ t.components (slot d i) = [(slot d i,!d)] := by
+  rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3) with rfl|rfl|rfl|rfl <;>
+    cases d <;> dsimp only <;> repeat' first | apply And.intro | decide +kernel
+
+-- Even if a Copy appears in optimized MIR, the source evidence
+-- must supply a move for the exclusive reference.
+example (i : Nat) (lt : i < 4)
+    : ¬ OperandOk (src false i) (env false i) ⟨incoming,false⟩ := by
+  intro copy
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,contains,_,parts,_⟩ := rows false i lt
+  rw [OperandOk,ite_eq_left (by exact contains)] at copy
+  have item : (incoming,true) ∈ (src false i).components incoming := by
+    rw [parts]
+    exact .head _
+  exact Bool.false_ne_true ((copy.2 _ item).2 rfl (by decide)).symm
+
+private theorem valid (d : Bool) (i : Nat) (lt : i < 4)
+    : CanRoute (src d i) (env d i) (put d i) := by
+  obtain ⟨_,_,_,_,_,_,idx,_,outer,inner,contains,k,single,dest,parts⟩ := rows d i lt
+  have get : (env d i).lookup incoming = some value := by
+    simp [env,consume,initialAt,show ¬ Under (4,[]) incoming by decide,k,value,
+      show incoming.1 < 3 by decide]
+  have ready : Ready (env d i) value := ⟨rfl,by simp [value]⟩
+  have via (p : Path) (h : (src d i).kind (0,p) = some true) :
+      ViaSlot (src d i) (env d i) (0,p) true := by
+    exact ⟨origin p,true,by simp [env,consume,initialAt,Under,origin,h],
+      ⟨rfl,by simp [origin]⟩,h,id⟩
+  have chain
+      : Through (src d i) (env d i) 0 true [] (slot d i).2
+        ∧ parents (env d i) 0 [] (slot d i).2
+          = if d then [origin [],origin [.behind]] else [origin []] := by
+    have root : (env d i).lookup (0,[]) = some (origin []) := by
+      simp [env,consume,initialAt,Under,origin,outer]
+    cases d with
+    | false =>
+        have a := via [] outer
+        rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3) with rfl|rfl|rfl|rfl <;>
+          simp [slot,elementSlot,field,Through,parents,dereferences,root,a,List.replicate_succ]
+    | true =>
+        have a := via [] outer
+        have b := via [.behind] (inner rfl)
+        have next : (env true i).lookup (0,[.behind]) = some (origin [.behind]) := by
+          simp [env,consume,initialAt,Under,origin,inner rfl]
+        rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3) with rfl|rfl|rfl|rfl <;>
+          simp [slot,elementSlot,field,Through,parents,dereferences,root,next,a,b,List.replicate_succ]
+  refine ⟨?_,.inr ⟨chain.1,?_⟩,.inl (by simp [put]),?_,?_,by simp [put],by simp [put]⟩
+  · intro v mem
+    simp only [put,List.mem_cons,List.not_mem_nil,or_false] at mem
+    rcases mem with rfl|rfl
+    · rw [OperandOk,ite_eq_left contains]
+      refine ⟨trivial,?_⟩
+      intro v h
+      change v ∈ (src d i).components incoming at h
+      rw [single] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨⟨value,_,get,ready,k,by simp⟩,fun h _ => h⟩
+    · rw [OperandOk,ite_eq_right (by simp [idx])]
+      exact ⟨idx,trivial⟩
+  · intro _
+    constructor
+    · intro o mem
+      change o ∈ parents (env d i) 0 [] (slot d i).2 at mem
+      rw [chain.2] at mem
+      left
+      split at mem <;> simp at mem <;> first
+      | subst o; exact ⟨rfl,rfl⟩
+      | rcases mem with rfl|rfl <;> exact ⟨rfl,rfl⟩
+    · intro v t mem _
+      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+      exact ⟨by cases d <;> rfl,value,get,rfl⟩
+  · intro v mem
+    change v ∈ (src d i).components (slot d i) at mem
+    rw [parts] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨_,.head _⟩
+  · intro v t mem
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+    refine ⟨⟨_,.head _,⟨rfl,List.prefix_refl _⟩⟩,⟨rfl,List.prefix_refl _⟩,value,_,get,ready,k,dest,?_,by simp [put,DirectTransfer,Route.outputs]⟩
+    cases d <;> exact ⟨1,rfl,.refl _⟩
+
+theorem borrow (d : Bool) (i : Nat) (lt : i < 4) : Rust.BorrowSafe (src d i) (fn d) := by
+  obtain ⟨first,last,a,b,bound,plain,idx,tmp,_⟩ := rows d i lt
+  have arity : (fn d).parameters.length = 3 := by cases d <;> decide +kernel
+  refine indexed (xs := test) (ys := [.route (put d i)]) first last a b bound
+    (by simp [test]) (by simp) (by simp [plain]) ?_ ?_
+  · rw [Flow.initial,arity]
+    refine ⟨?_,⟨tmp,trivial⟩,?_,valid d i lt,trivial⟩
+    all_goals
+      rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by simp [idx,tmp])]
+      first | exact ⟨idx,trivial⟩ | exact ⟨tmp,trivial⟩
+  · intro j _
+    rw [arity]
+    match j with
+    | 0 => exact ⟨⟨rfl,by simp⟩,initial_allowed _,trivial⟩
+    | 1 =>
+        exact ⟨
+          ⟨.inl rfl,by simp⟩,
+          initial_allowed _,
+          ⟨.inl rfl,fun _ => List.not_mem_nil⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 2 =>
+        cases d with
+        | false => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+        | true => exact ⟨⟨.inr ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 | _ + 5 => trivial
+
+end Arrays
+end IndexSelection

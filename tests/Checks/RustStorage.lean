@@ -315,10 +315,10 @@ private def emitted : Traces :=
                   (before (some (1,⟨[],.write⟩))
                     (before (some (1,⟨[],.move⟩)) (fun _ => []))))))))))
 
-private theorem scope {C : Type} {D : Declarations} {fr : Frame D}
+private theorem scope {D : Declarations} {fr : Frame D}
     (locals : fr.locals = local_types fn)
     (result : concrete (context_for fr) fn.result = some fr.result)
-    : Rust.Storage.Scoped C fr fn.body emitted := by
+    : Rust.Storage.Scoped fr fn.body emitted := by
   have ptr (i) (hi : i = 2 ∨ i = 3) : local_type fr i = some (.scalar .non_null) := by
     unfold local_type
     rw [locals]
@@ -331,8 +331,8 @@ private theorem scope {C : Type} {D : Declarations} {fr : Frame D}
     (ptr 3 (by decide)) rfl rfl Rust.References.Write.bool_storable
     (.read (flag 0 (by decide)) (.inl rfl)) ?_
   refine .project (i := 3) (j := 2) (k := 1) (.head _) (.inl rfl)
-    (.base (ty := .bool) rfl) .base (ptr 2 (by decide)) ?_
-  refine .read (i := 2) (j := 4) (.head _) (.base (ty := .bool) rfl) .whole
+    (.base (ty := .bool) rfl) rfl (ptr 2 (by decide)) ?_
+  refine .read (i := 2) (j := 4) (.head _) (.base (ty := .bool) rfl) ⟨rfl,rfl,rfl⟩
     rfl (flag 4 (by decide)) ?_
   have ret : local_type fr 1 = some fr.result := (flag 1 (by decide)).trans result
   exact .finish
@@ -351,21 +351,56 @@ def Verified (src : Rust.MIR.Function) :=
       Entry laws s around goal fn
       → Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function))
 
+open Rust.Borrow.Flow
+
+private def projected := Rust.Translation.borrowSource #[source] 0 perms (fun _ => False)
+private def child : Loan := ⟨0,2,1,[],false⟩
+
+private def steps : List Step :=
+  [.borrow child,.read 2 [.behind] false,.write 1 [],.read 1 [] true]
+
+private theorem row : projected.accesses fn 0 = some (steps.flatMap Step.source,[]) := by
+  decide +kernel
+
+theorem borrow : Rust.BorrowSafe projected fn := by
+  refine ⟨single steps,single_checks ?_ ?_ ?_⟩
+  · refine ⟨(· = 0),rfl,?_⟩
+    rintro _ rfl
+    refine ⟨steps,[],rfl,row,by simp,?_,by simp [steps],rfl,?_⟩
+    · intro i u h
+      simp [steps,Step.events,child,Loan.issue,Loan.bindChild] at h
+      rcases h with ⟨rfl,_⟩ | ⟨rfl,_⟩ | ⟨rfl,_⟩ | ⟨rfl,_⟩ | ⟨rfl,_⟩ <;> decide
+    · intro _ h; contradiction
+  · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,
+      ⟨rfl,trivial⟩,trivial⟩
+    refine ⟨⟨none,[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
+    intro k hk
+    obtain rfl := List.mem_singleton.mp hk
+    exact ⟨child,rfl⟩
+  · intro i hi
+    obtain ⟨code,_,eq,cov⟩ := covered
+    cases eq
+    match i with
+    | 0 | 1 | 2 =>
+        apply (cov _ hi).2
+        exact ⟨by simp [code],rfl⟩
+    | _ + 3 => trivial
+
+private theorem path : Rust.Storage.StackPath projected fn emitted := by
+  refine ⟨_,.stop row,?_⟩
+  intro i lower _
+  change 1 ≤ i at lower
+  match i with
+  | 1 | 2 | _ + 5 => exact .inl rfl
+  | 3 | 4 => exact .inr ⟨rfl,_,rfl⟩
+
 theorem verified : Verified source := by
   obtain ⟨code,cov⟩ := covered
   refine ⟨code,cov,runs,?_⟩
   intro C D interpret m contracts Z laws s around goal entry
-  refine Rust.Storage.stack_safety entry (scope entry.locals entry.result) ?_ cov
-  intro i lower upper
-  change 1 ≤ i at lower
-  refine ⟨by simp [code],?_⟩
-  by_cases active : i < 5
-  case neg =>
-    obtain ⟨j,rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_lt active)
-    rw [Nat.add_comm]
-    rfl
-  have : i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
-  rcases this with rfl | rfl | rfl | rfl <;> rfl
+  exact Rust.Compatibility.type_soundness _ _ .values
+    (.spill (scope entry.locals entry.result) path) (.values entry) trivial borrow
+    (by intro _ _ h; cases h)
 
 end Tests.Rust.Storage
 

@@ -118,20 +118,16 @@ private theorem suffix (perm : Path → Permissions) (ys : List Use)
         have fresh : Tracks [] (advance s ⟨[], .write⟩) := fun q => by simp [advance]
         rw [NoReuse, ih rest fresh, and_iff_right (writes track), and_assoc]
 
-theorem access_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Traces}
-    (body : TypedTransfers F b xs) (i : Local) (perm : Path → Permissions) (init : Bool)
-    : AcceptsFrom perm init (xs i)
-      ↔ (fromEntry init (xs i)).isSome = true
-        ∧ Permitted perm init (xs i)
-        ∧ NoReuse [] (xs i) := by
-  have shape := only_transfers body i
+private theorem conditions (ys : List Use) (shape : ∀ u ∈ ys, Transfer u)
+    (perm : Path → Permissions) (init : Bool)
+    : AcceptsFrom perm init ys
+      ↔ (fromEntry init ys).isSome = true ∧ Permitted perm init ys ∧ NoReuse [] ys := by
   have fresh : Tracks [] (fun _ => available) := fun q => by simp
   unfold AcceptsFrom Permitted fromEntry
   cases init with
   | true =>
       exact (suffix perm _ shape fresh).trans (and_iff_right rfl).symm
   | false =>
-      generalize xs i = ys at *
       cases ys with
       | nil => simp [afterInitialization, Option.elim, Accepts, NoReuse]
       | cons u ys =>
@@ -143,5 +139,35 @@ theorem access_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Trac
           · simp only [Bool.false_eq_true, ↓reduceIte, afterInitialization,
               Option.isSome_some, Option.getD_some, true_and, NoReuse]
             exact suffix perm _ rest fresh
+
+theorem access_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Traces}
+    (body : TypedTransfers F b xs) (i : Local) (perm : Path → Permissions) (init : Bool)
+    : AcceptsFrom perm init (xs i)
+      ↔ (fromEntry init (xs i)).isSome = true
+        ∧ Permitted perm init (xs i)
+        ∧ NoReuse [] (xs i) := by
+  exact conditions _ (only_transfers body i) perm init
+
+/-- A safe first read for the full trace also suffices for any prefix.
+    The remaining conditions concern just the accesses in that prefix. -/
+theorem prefix_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Traces}
+    (body : TypedTransfers F b xs) (i : Local) (perm : Path → Permissions) {init : Bool}
+    {ys : List Use} (sub : ys <+: xs i) (ok : (fromEntry init (xs i)).isSome = true)
+    : AcceptsFrom perm init ys ↔ Permitted perm init ys ∧ NoReuse [] ys := by
+  have shape : ∀ u ∈ ys, Transfer u :=
+    fun u mem => only_transfers body i u (sub.subset mem)
+  rw [conditions ys shape, and_iff_right]
+  obtain ⟨tail,eq⟩ := sub
+  rw [← eq] at ok
+  cases init
+  · cases ys with
+    | nil => rfl
+    | cons u ys =>
+        rcases shape u (by simp) with mode | rfl
+        · obtain ⟨p,a⟩ := u
+          change ReadMode a at mode
+          rcases mode with rfl|rfl <;> cases p <;> contradiction
+        · rfl
+  · rfl
 
 end Rust.Transfers

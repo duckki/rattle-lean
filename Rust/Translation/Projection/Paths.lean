@@ -329,4 +329,12 @@ def referenceInput (src : Rust.MIR.Function) (i : Rattle.Language.Local) (mutabl
       | some (.ref .Not _) => !mutable
       | _ => false)
 
+-- Check the original body and both possible edge rows of each fallible
+-- call. A local used only on cleanup is still observable.
+def checkPlaces (f : Rust.MIR.Function) (check : Visitor Unit) : Option Unit := do
+  let src := f.calls
+  for bb in [:3 * src.body.basicBlocks.size] do
+    if (sourceBlock src bb).isSome then
+      let _ ← projectBlock true src check bb f.body
+
 end Rust.Translation.Projection

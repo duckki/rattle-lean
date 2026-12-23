@@ -92,6 +92,8 @@ private structure Inv (s : Point) : Prop where
   held : ∃ root, (root = cell ∨ root = value) ∧ s.env.lookup cell = some (input root)
   present : s.env.absent cell = false
   supplied : s.env.absent value = false
+  cellBounds : s.env.lenders cell src.kind = []
+  valueBounds : s.env.lenders value src.kind = []
 
 private theorem ready (e : Environment) (s : Slot) : Ready e (input s) :=
   ⟨rfl,by simp [input]⟩
@@ -118,7 +120,7 @@ private theorem store_ok {s : Point} (h : Inv s) : CanRoute src s.env store := b
   · intro _
     constructor
     · intro o ho
-      change o ∈ (s.env.lookup (0,[])).toList ++ [] at ho
+      change o ∈ [(0,[])].filterMap s.env.lookup at ho
       simp [h.ptr] at ho
       subst o
       exact .inl ⟨rfl,rfl⟩
@@ -133,7 +135,7 @@ private theorem store_ok {s : Point} (h : Inv s) : CanRoute src s.env store := b
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
     refine ⟨⟨_,.head _,by decide⟩,by decide,?_⟩
     rw [h.supplied]
-    exact ⟨_,false,h.arg,ready _ _,rfl,rfl,⟨0,rfl,.refl _⟩,by simp⟩
+    exact ⟨_,false,h.arg,ready _ _,rfl,rfl,by rw [WithinRegion,h.valueBounds]; exact ⟨0,rfl,.refl _⟩,by simp⟩
 
 private theorem returned {s : Point} (h : Inv s)
     : Follows src fn s.env [.route load,.giveBack 3] := by
@@ -160,18 +162,30 @@ private theorem returned {s : Point} (h : Inv s)
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
     refine ⟨⟨_,.head _,by decide⟩,by decide,?_⟩
     rw [h.present]
-    exact ⟨_,false,get,ready _ _,rfl,rfl,⟨0,named,.refl _⟩,by simp⟩
+    exact ⟨_,false,get,ready _ _,rfl,rfl,by rw [WithinRegion,h.cellBounds]; exact ⟨0,named,.refl _⟩,by simp⟩
   · intro p m kind
     cases p
     case cons => contradiction
-    refine ⟨_,.input root,get,ready _ _,rfl,?_,?_,0,named,.refl _⟩
+    refine ⟨_,.input root,get,ready _ _,rfl,?_,?_,?_⟩
     · rcases which with rfl|rfl <;> decide
     · rcases which with rfl|rfl
       · exact .inl rfl
       · exact .inr rfl
+    · have noBounds : (Flow.update s.env (.route load)).lenders (3,[]) src.kind = [] := h.cellBounds
+      rw [WithinRegion,noBounds]
+      exact ⟨0,named,.refl _⟩
 
 private theorem back {s : Point} (h : Inv s) : Inv (s.after [.route store]) := by
-  refine ⟨?_,h.ptr,h.arg,⟨value,.inr rfl,h.arg⟩,h.supplied,h.supplied⟩
+  refine ⟨
+    ?_,
+    h.ptr,
+    h.arg,
+    ⟨value,.inr rfl,h.arg⟩,
+    h.supplied,
+    h.supplied,
+    h.valueBounds,
+    h.valueBounds
+  ⟩
   simp only [Point.after,h.locals]
   funext i
   match i with
@@ -183,14 +197,14 @@ private theorem back {s : Point} (h : Inv s) : Inv (s.after [.route store]) := b
   | 1 | 2 | _ + 3 => rfl
 
 private theorem branch {s : Point} (h : Inv s) : Inv (s.after [.read 1 [] false]) := by
-  refine ⟨?_,h.ptr,h.arg,h.held,h.present,h.supplied⟩
+  refine ⟨?_,h.ptr,h.arg,h.held,h.present,h.supplied,h.cellBounds,h.valueBounds⟩
   simp only [Point.after,h.locals]
   funext i
   match i with
   | 0 | 1 | _ + 2 => rfl
 
 private theorem blocks : InductiveBlocks src fn graph (fun b s => b < 4 ∧ Inv s) := by
-  refine ⟨⟨by decide,rfl,rfl,rfl,⟨cell,.inl rfl,rfl⟩,rfl,rfl⟩,?_⟩
+  refine ⟨⟨by decide,rfl,rfl,rfl,⟨cell,.inl rfl,rfl⟩,rfl,rfl,rfl,rfl⟩,?_⟩
   rintro b s ⟨hb,h⟩
   have cases4 : b = 0 ∨ b = 1 ∨ b = 2 ∨ b = 3 := by omega
   rcases cases4 with rfl|rfl|rfl|rfl
@@ -245,11 +259,15 @@ private theorem required {region : Option Nat}
   have lowered : linkedFunction #[mir] 0 = some fn := by decide +kernel
   cases Option.some.inj (eq.symm.trans lowered)
   let source := (facts region 0).source #[mir] 0
+  have row (b : Nat) : source.accesses fn b = sourceEvents mir (facts region 0).info b := by
+    unfold source BorrowEvidence.source Projection.bind
+    rw [lowered]
+    simp [BorrowEvidence.project,facts,guard]
   have path : Reaches (source.accesses fn) 2 [(1,⟨[],.copy⟩)] :=
     .edge (i := 1) (prior := []) (xs := [(1,⟨[],.copy⟩)]) (next := [3,2])
       (.edge (prior := []) (xs := []) (next := [1]) .entry
-        (by change src.accesses fn 0 = _; decide +kernel) (by decide))
-      (by change src.accesses fn 1 = _; decide +kernel) (by decide)
+        (by rw [row]; rfl) (by decide))
+      (by rw [row]; rfl) (by decide)
   obtain ⟨xs,_,before,_,prefixEq,flow,ok⟩ :=
     reachable_route source fn safe 2 _ path [(0,store)] rfl 0 store (.head _)
   have same := copies_preserve_origins source fn before flow (by

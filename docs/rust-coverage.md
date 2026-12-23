@@ -15,8 +15,284 @@ executable translator must link every accepted program. For example,
 [`format_values`](../tests/rust/open.rs) uses safe standard library calls
 that open capture accepts but the linked exporter cannot yet resolve.
 Second, the projection needs the borrow evidence for every item.
-An open document does not supply those facts. Treating a successful
-open parse as a borrow check would omit both obligations.
+The open importer can now supply the type structure for this projection.
+The proof still needs the source facts.
+
+## From open MIR to BorrowSafe
+
+Use `import Rust.Proofs.Coverage.Import` for the
+[projection](../Rust/Translation/Projection/Import.lean) and
+[borrow proofs](../Rust/Proofs/Coverage/Import.lean).
+Import `Rust.Proofs.Compatibility.RuntimeEntry` for the entry safety result
+in step 4.
+
+1. Given an open document `d`, obtain `d.borrowView args = .ok ⟨c⟩`.
+   Omit `args` when all selected items have concrete shapes. The result
+   wraps the array `c` in a `BorrowView`. Given a view `v`, use `v.functions`
+   for source analysis. Call identities in this array belong to the compiler session.
+   Passing the view directly to `Rust.translate` is a type error.
+   `Rust.Coverage.borrow_view_bodies` proves
+   `c.map Rust.MIR.Function.body = d.mir`. Every body keeps its index,
+   including uncalled functions and any coroutine drop bodies.
+2. Supply `facts : Nat → Rust.Translation.BorrowEvidence` and establish
+   `Rust.Coverage.SourceChecked c facts`. For a successful `parseOpen`,
+   `source_checked_of_parseOpen` discharges the runtime MIR condition.
+   The remaining `ProjectionChecked` premise checks each item's accesses
+   and reference transfers with its own argument and local counts.
+3. Apply `Rust.Coverage.imported_borrow_safe` to the two proofs and any
+   structural interface. It gives a typed module `m` embedding `d.mir`.
+   For every input index `i` it gives a function `f` with
+   `m.lower[i]? = some (some f)` and
+   `Rust.BorrowSafe ((facts i).source c i (some f)) f`.
+4. [`Rust.Compatibility.imported_type_soundness`](../Rust/Proofs/Compatibility/RuntimeEntry.lean)
+   takes the same borrow projection, `SourceChecked` proof and interface.
+   It identifies the actual dispatch and a checked graph at each index.
+   For [Rattle entry safety](rust-compatibility.md#runtime-entry-soundness),
+   supply `FrameTyping`, `ValidInputs`, `SoundCalls` and `DispatchProgress`.
+   In `partialScene`, `partial_progress` proves the last premise. Alternatively,
+   prove `Instructions.Conditions` for the recovered graph.
+
+In the [open call proof](../tests/rust/OpenBorrow.lean.in),
+[`forward`](../tests/rust/open.rs) passes a mutable reference to
+`upstream::indirect` in a separately compiled crate. The caller supplies
+a summary keyed by the call block and the callee's compiler definition ID.
+It says the returned reference comes from argument zero. The caller also
+marks the last use that appears as a copy in optimized MIR. Lean proves
+that removing the summary while keeping the other facts fixed makes
+`BorrowSafe` impossible for this projection, for every target function.
+The [recursive examples](../tests/rust/Recursive.lean.in) use the same
+region assignments and last-use information for open and linked captures.
+
+The [direct call examples](../tests/rust/Calls.lean.in) use explicit
+effects on caller-owned cells. `hand_off` proves `BorrowSafe` for a call
+that exchanges two fields of one mutable pair. `test_lamps` specializes
+the callee contract to index zero. It checks the projected events and
+transfers at both calls and the final origins of the result and cell.
+These checks leave the callee implementation and other indices open.
+
+In this example rustc copies a mutable slice out of a tuple before each
+call. `BorrowInfo.reborrows` supplies one-based statement keys in the
+borrow projection, using the same numbering as `activations`. A key must
+identify an unretagged copy of a mutable reference into a distinct
+temporary of the same type. Duplicate, overlapping or missing keys
+fail validation. `BorrowInfo.moved` separately identifies the last uses
+of the temporaries by event offset.
+
+An implicit reborrow at a call operand has no such assignment. For
+[`revisit`](../tests/rust/Effects.lean.in), `BorrowInfo.callReborrows`
+names the two receiver operands by block and argument index. The
+projection assigns temporary locals before computing reference types,
+loan keys and transfer offsets. Both the argument table and access
+graph must use this expanded numbering.
+
+For a conditional contract, `BorrowEvidence.projectCalls` constructs a
+[projection](../Rust/Translation/Projection/Borrow.lean) with an edge
+for each distinct effect. Bind it to the linked function with
+`Projection.bind`. The proof for `dispatch` checks all reachable prefixes
+of both branches with [`paths_checks`](../Rust/Proofs/BorrowSafety/Function.lean).
+Each branch pairs its return with its own store. Choosing one of those
+summaries and projecting it alone only tests that particular case.
+
+The borrow theorem concerns the supplied evidence on the lowered functions.
+It does not validate the external implementation against its summary,
+derive evidence from rustc acceptance or establish Rattle's `Checker.Safe`.
+See [structured capture](rust.md#structured-mir-import) for which type
+shapes the projection can read.
+
+## Generic arguments and library fields
+
+The same MIR body can carry different loans at different instantiations.
+For example, moving a `Range<u8>` transfers no references. Moving a
+`Range<&mut u8>` transfers two independent mutable references. The
+[exporter](../tools/mir-export/src/open.rs) reads both fields from the
+library declaration and substitutes its arguments. Lean then resolves
+the remaining parameters of the function being checked.
+
+For the [array function](../tests/rust/open.rs), this choice of
+`BorrowArgs` asks Lean to check `T = &mut u8` and `N = 2`.
+
+```lean
+import Rust.Proofs.Coverage.Import
+open Rust.Translation.Import
+
+def arrayArgs (f : OpenItem) : BorrowArgs where
+  argument
+    | 0 => some (.ref .Mut f.types.size)
+    | 1 => some (.constArg 2)
+    | _ => none
+  extra := #[.int .u8]
+```
+
+Pass `arrayArgs` to `d.borrowView` on a capture of `array`. Binder
+numbers come from rustc. The first extra type occupies slot
+`f.types.size`, so existing MIR indices stay valid. For an associated
+type, `associated` takes the declaration ID and the body-local type
+index. In the [Lean tests](../tests/rust/OpenArguments.lean.in),
+`A::Entry` and `B::Entry` have the same declaration but different
+indices. Lean proves coverage with a mutable reference for one and a
+shared reference for the other.
+
+The caller is responsible for choosing arguments that satisfy Rust's
+bounds and for supplying the corresponding lifetime facts. Each proof
+applies to the chosen instantiation. All instantiations share the
+original MIR bodies by `borrow_view_bodies`.
+
+### Hidden references and opaque types
+
+The buffer in `Vec<T>` uses raw storage and a `PhantomData<T>` marker.
+The [projection](../Rust/Translation/Projection/Import.lean) follows
+the hidden type edge before deciding which loans to track. It also
+checks box allocators and `MaybeUninit<T>`. When `ownedOnly`
+can rule out references, as for `Vec<u8>`, no loan is needed. Otherwise
+the projection assigns a [family](#moving-recursive-owners) to the
+payload. Moving `Vec<&mut u8>` then moves all element origins together.
+Two different element paths can still have different origins.
+
+A family is a logical slot keyed by the compiler type index. Its
+exclusive transfer rule prevents splitting, merging or copying it.
+The [existing family proofs](../Rust/Proofs/BorrowSafety/Families.lean)
+apply to every suffix under the slot. The rule conservatively covers
+potential references, including those in a possibly uninitialized
+payload. It does not imply the presence of an initialized element.
+
+Trait objects, unions, coroutine frames and opaque aliases also use
+families. A recursive reference keeps its outer loan and uses a separate
+family for the recursive pointee. Ordinary fields of an opaque payload
+cannot be selected. An operation such as taking a reference out of a
+vector needs additional evidence about the library and the selected
+element. A valid Rust copy can also fail the exclusive transfer rule.
+
+The [open proofs](../tests/rust/OpenArguments.lean.in) cover moving a
+vector, nested vectors, a boxed slice, `MaybeUninit` and a boxed trait
+object. In the last case rustc emits a copy for the final use. Omitting
+the source move fact makes the transfer fail.
+
+### Slices of references
+
+Open and linked MIR expose the same reference components for a slice.
+In `&'a mut [&'b mut u32]`, the header loan has path `[]` and the
+element family has path `[.behind, .left]`. The two lifetimes can differ.
+For a slice of products, each reference field adds its own path below
+that prefix. A whole transfer preserves each family's suffixes, including
+the element index, without assuming a length or a nonempty slice. A
+slice of bare shared references instead uses one copyable origin group
+with a common region bound.
+
+The [projection](../Rust/Translation/Projection/Routes.lean) records a
+read of each dynamic index. Reading or writing through a selected
+reference checks both the header and the element. By default all indices
+use the same loan path. This permits reads and writes through references
+while excluding a transfer that would overwrite a whole family for one
+index.
+
+For a scalar load or constant store through an element of type `&mut T`,
+rustc can first copy the pointer into a temporary without retagging.
+`accessBody` combines the two adjacent statements for borrow projection
+only. It checks for remaining uses of the temporary across the function,
+including call edges. The executable translation keeps both statements.
+The [slice proofs](../tests/rust/SliceReferences.lean.in) check the
+projected paths, a shared reference return, a scalar read and a store.
+They also test that an extra use of the temporary blocks this projection.
+
+### Distinguishing slice elements
+
+[`BorrowInfo.indices`](../Rust/Translation/Projection/Indices.lean)
+controls the paths used throughout one projection. A distinguished
+element has a path `elementSlot i` under the left branch. Unselected
+elements keep their original group or family under the right branch.
+The projection uses the same partition for accesses, transfer routes,
+regions and the entry and result components. Runtime MIR and the
+two-word slice representation stay unchanged.
+
+| Plan | Evidence and scope |
+|---|---|
+| `.whole` | The default keeps all indices together. |
+| `.pattern front back` | A MIR constant index selects a position from the start or end. Its minimum length must accommodate both counts. In `[first, .., last]` the minimum is two. |
+| `.stable values` | Each pair gives a MIR local number and its index value. The projection checks for stable `usize` bindings, rejects duplicate bindings and assigns equal values the same slot. |
+
+Arguments get their values from the supplied evidence. A temporary
+must receive its stated value from a single 64-bit `usize` literal in
+the entry block before any use. The projection checks for further
+writes, moves or escaping addresses across the whole function, including
+cleanup edges. The [`set_first` test](../tests/rust/IndexSelection.lean.in)
+checks the store route for `slots[0] = next` and rejects a mismatched
+literal, a read before initialization and a second assignment.
+
+For slices, a proof for one assignment of index values covers its
+equality case. Fixed arrays of references already have one slot per
+position. For these arrays the stable index plan uses the concrete index and
+rejects values outside the array. For unrestricted inputs, cover every
+possible selection. Different parameter names alone give no proof of
+disjointness. The [index lemmas](../Rust/Proofs/BorrowSafety/Indices.lean)
+relate equal values to equal slots, separate the two ends of a pattern
+and prove exactly when a second exclusive loan is allowed. Dynamic
+indices that change during execution and mixtures of pattern and
+stable indices need more evidence. A successful projection alone
+does not establish bounds safety.
+
+The [update proofs](../tests/rust/SliceUpdates.lean.in) use fresh MIR.
+`set_slot` moves an exclusive reference into one slot and preserves the
+remaining family. `set_then_get` writes one shared reference and reads
+one back. For equal indices its result comes from the incoming value.
+For unequal indices the result comes from the original slice. The
+`clear_ends` proof keeps both exclusive loans live across the stores.
+[`swap_slot`](rust-compatibility.md#replacing-a-reference) checks an
+exchange through a temporary borrow.
+
+The [array and reborrow proofs](../tests/rust/IndexSelection.lean.in)
+check three more optimized bodies. For each in-bounds index of a
+four-element array, `set_panel` moves an exclusive reference into the
+selected slot and `forward_set` copies a shared reference through two
+exclusive pointers. In the latter, `accessBody` folds an unretagged
+pointer temporary into the adjacent store only when no other uses
+remain. The source value must be an independent whole local.
+
+In `leading`, rustc emits a terminal unretagged copy for
+`&mut *values[0]`. The projection restores a reborrow for this specific
+return form through a mutable slice argument. The same rule handles
+`&mut **cell` through a mutable reference argument. Both require named
+regions for the outer borrow and the result, and no reference components
+within the selected referent. The projection keeps the same accesses for
+both shorter and longer result lifetimes. [Borrow safety](../Rust/BorrowSafety/Function.lean)
+requires both the outer borrow and the element to outlive the result.
+The slice tests lengthen the result beyond the outer borrow in one case
+and remove the element's outlives bound in another. Both changes leave
+the executable body unchanged.
+
+### Nested reborrows
+
+The [lifetime fixtures](../tests/rust/lifetimes.rs) use `'b: 'a` and
+`'a: 'r`. For `x: &'a mut &'b mut u32`, returning `&mut **x` for
+`'r` is valid. Returning it for `'b` would require the missing bound
+`'a: 'b`. The same distinction applies to a field of a tuple behind
+two mutable references. In that case rustc creates a temporary pointer
+and the projection restores the first reborrow from source evidence.
+When the stored reference is shared, copying it out for `'b` is valid.
+
+The [Lean proofs](../tests/rust/Lifetimes.lean.in) establish
+`BorrowSafe` for all three linked functions. For each mutable case they
+also prove `¬ BorrowSafe` after changing just the result lifetime.
+Both signatures have the same access row. The
+[first_reborrow lemma](../Rust/Proofs/BorrowSafety/Overlap.lean) rules
+out ending the temporary loan before borrowing its field.
+`make rust-import-check` separately checks that Rust 1.100.1 rejects
+both longer signatures. Their Lean comparisons use the accepted
+bodies because rustc emits no runtime MIR for the rejected sources.
+
+### Array repeats
+
+In the open [array examples](../tests/rust/patterns.rs), the count in
+`[x; 2]` is compiler constant **index zero**. The projection reads
+the separate length table, resolves a const parameter with the same
+arguments used for the array type and checks the destination length.
+Unknown and mismatched lengths fail even for arrays of scalars.
+
+The [repetition tests](../tests/rust/OpenArguments.lean.in) check one
+operand read and two links to the same shared origin for both `again`
+and `splat`. The coverage proof supplies the operand's last use. An
+exclusive origin cannot initialize two elements. The [transfer
+checker](../Rust/BorrowSafety/Analysis/Owned.lean) now uses the same
+uniqueness condition as `CanRoute`, and Lean proves its sufficiency.
 
 ## Moving recursive owners
 
@@ -106,7 +382,8 @@ to `&mut u8`.
 [`Owned.test`](../Rust/BorrowSafety/Analysis/Owned.lean) reads the route, events
 and successors of an assignment followed by return, or a call followed
 by a return block. It checks whole moves, matching kinds and region names,
-inactive fields, uniqueness, local bounds and the trace at each local.
+inactive fields, unique destinations, exclusive source use, local bounds
+and the trace at each local.
 The [proof](../Rust/Proofs/Coverage/Owned.lean) derives the return origin from the
 incoming link. A caller still supplies the source fact that each argument
 can outlive the result. The test is sufficient and can reject valid code,
@@ -177,8 +454,9 @@ give two ways to use this premise for an arbitrary set of accepted inputs.
 
 This source criterion is a specification. Establishing it still requires
 source facts about moves, permissions, regions and external calls.
-Rattle [safety compatibility](rust-compatibility.md) separately requires
-resource proofs for the actual lowered operations.
+For [safety compatibility](rust-compatibility.md#type-soundness), combine
+the resulting `BorrowSafe` proof with typing, valid inputs and sound
+call contracts for the lowered function.
 
 ## Two cases where the projection now succeeds
 

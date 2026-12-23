@@ -52,12 +52,23 @@ theorem can (s : Source) (n : Nat) (r : Route) (ok : transfer s n r = true)
   · intro a b h
     obtain ⟨fromArg,sub,lt,existsKind,kind,region,unique⟩ := links (a,b) h
     obtain ⟨m,ka⟩ := Option.isSome_iff_exists.mp existsKind
-    refine ⟨fromArg,sub,input a,m,incoming _ _ _ lt ka,live _ _,ka,kind.symm.trans ka,?_,
-      fun _ d link => unique (a,d) link rfl⟩
-    change s.regions.Satisfies (some (.input a)) (s.regions.region b)
-    cases h : s.regions.region b with
-    | none => trivial
-    | some k => exact ⟨k,region.trans h,.refl _⟩
+    have plain : r.views a = none := by simp [Route.views,req]
+    simp only [plain,Option.isSome_none,Bool.false_eq_true,ite_false]
+    refine ⟨
+      fromArg,
+      sub,
+      input a,
+      m,
+      incoming _ _ _ lt ka,
+      live _ _,
+      ka,
+      kind.symm.trans ka,?_,?_
+    ⟩
+    · change s.regions.Satisfies (some (.input a)) (s.regions.region b)
+      cases h : s.regions.region b with
+      | none => trivial
+      | some k => exact ⟨k,region.trans h,.refl _⟩
+    · exact fun exclusive => unique (ka.trans (congrArg some exclusive))
 
 private theorem component {s : Source} {n p m} (k : s.kind (n,p) = some m)
     : ((n,p),m) ∈ s.components (n,[]) := by
@@ -78,10 +89,11 @@ private theorem gives (s : Source) (n : Nat) (r : Route)
     : AllowedAt s n (Flow.update (initialAt s n) (.route r)) (.giveBack n) := by
   have permitted := can s n r ok
   unfold transfer at ok
-  obtain ⟨dest,cst,_,_,_,fields,links⟩ := of_decide_eq_true ok
+  obtain ⟨dest,cst,req,_,_,fields,links⟩ := of_decide_eq_true ok
   refine ⟨rfl,?_⟩
   intro p m k
   let d : Slot := (n,p)
+  have absent := no_install_without_loan (env := initialAt s n) (fun _ => rfl) r d
   have same : view (initialAt s n) r.dest d = d := by simp [view,d,dest]
   change if s.conditional (n,[]) d && (Flow.update _ (.route r)).absent d then
     (Flow.update (initialAt s n) (.route r)).lookup d = none
@@ -98,7 +110,7 @@ private theorem gives (s : Source) (n : Nat) (r : Route)
       have cond := fields (d,m) (by rw [dest]; exact component k)
       have cond' : s.conditional (n,[]) d = true := by simpa [inactive,dest] using cond
       have sub : Under r.dest d := by simp [dest,d,Under]
-      simp [Flow.update,writeThrough,route,same,h,sub,inactive,cond',
+      simp [Flow.update,writeThrough,absent,route,same,h,sub,inactive,cond',
         Route.fresh,Route.statics,Route.threads,cst]
   | some pair =>
       obtain ⟨a,b⟩ := pair
@@ -110,11 +122,16 @@ private theorem gives (s : Source) (n : Nat) (r : Route)
       obtain ⟨o,_,get,ready,kind,_,region,_⟩ := (permitted.2.2.2.2.1 a d mem).2.2
       cases Option.some.inj (get.symm.trans (incoming s n a lt kind))
       have lookup : (Flow.update (initialAt s n) (.route r)).lookup d = some (input a) := by
-        simp only [Flow.update,writeThrough,same,route,h,get]
+        simp only [Flow.update,writeThrough,absent,same,route,h,get]
       have present : (Flow.update (initialAt s n) (.route r)).absent d = false := by
-        simp only [Flow.update,writeThrough,same,route,h]; rfl
+        simp only [Flow.update,writeThrough,absent,same,route,h]; rfl
       rw [present,Bool.and_false,ite_eq_right (by decide)]
-      exact ⟨input a,.input a,lookup,live _ _,rfl,lt,out _ lt,region⟩
+      refine ⟨input a,.input a,lookup,live _ _,rfl,lt,out _ lt,?_⟩
+      have limits : (Flow.update (initialAt s n) (.route r)).lenders d s.kind = [] := by
+        simp only [Flow.update,writeThrough,absent,same,route,h]
+        simp [transferBounds,Route.views,req,initialAt]
+      rw [WithinRegion,limits]
+      exact region.primary
 
 private def Visits (call : Bool) (b : Nat) : Prop := b = 0 ∨ (call = true ∧ b = 1)
 

@@ -1,0 +1,133 @@
+-- Local: Whole-value transfers through references, products, recursive owners and slices.
+import Rust.Tools.Import
+import Rust.Proofs.Coverage.Owned
+import Rust.Typing.Function
+
+namespace Forwarding
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage Rust.Translation
+open Rattle.Language Rattle.Sep.Statements Rust.Transfers
+set_option maxHeartbeats 3000000
+
+-- Restore final moves of references. Separate the header lifetime
+-- from element lifetimes, including both fields in each sliced port.
+private def facts (restore : Bool) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives i := i = 0
+  info :=
+    {
+      moved := fun b n => restore && b == 0 && n == 0
+      regions :=
+        {
+          region :=
+            fun s =>
+              some
+                (if s.2 = [.behind,.left] ++ field 1 then
+                    2
+                  else if [.behind] <+: s.2 ∨ s.2 = field 1 then
+                    1
+                  else
+                    0)
+        }
+    }
+
+private def trace : List Event :=
+  [(0,⟨[],Access.move⟩),(1,⟨[],Access.write⟩),(1,⟨[],Access.move⟩)]
+
+private def moves :=
+  before (some (0,⟨[],.move⟩))
+    (before (some (1,⟨[],.write⟩)) (before (some (1,⟨[],.move⟩)) (fun _ => [])))
+
+private def Identity (c : Rust.MIR.Crate) (restore : Bool) :=
+  ∃ f,
+    linkedFunction c 0 = some f
+    ∧ Rust.BorrowSafe ((facts restore).source c 0) f
+    ∧ ∀ {D : Declarations} (F : Frame D),
+        F.locals = local_types f
+        → Rattle.Denotation.concrete (context_for F) f.result = some F.result
+        → Rust.WellTyped F ((facts restore).source c 0) f .values
+
+private theorem identity (c : Rust.MIR.Crate) (restore : Bool) (f : Function)
+    (link : linkedFunction c 0 = some f)
+    (arity : f.parameters.length = 1)
+    (shape : (local_types f).take 2 = [f.result,f.result])
+    (code : f.body = (.assign 1 (.operand (.copy 0)) ⨾ .return (.copy 1) ⨾ .skip))
+    (row : ((facts restore).source c 0).accesses f 0 = some (trace,[]))
+    (transfer
+      : let p := (facts restore).project c 0
+        Owned.test p.metadata p.rows 1 2 = true)
+    : Identity c restore := by
+  refine ⟨f,link,?_,?_⟩
+  · have checked := owned_sound ((facts restore).project c 0) 1 2 transfer
+      (fun i lt => show i = 0 from by omega)
+    rw [← arity] at checked
+    have size := congrArg List.length shape
+    simp at size
+    rw [link]
+    exact from_diagnostics (by omega) checked
+  · intro D F locals ret
+    have reg (i : Nat) (lt : i < 2) : local_type F i = some F.result := by
+      rw [local_type,locals,← List.getElem?_take_of_lt lt,shape]
+      match i with
+      | 0 | 1 => exact ret
+    refine .transfers (xs := moves) ?_ ⟨trace,.stop row,?_⟩
+    · rw [code]
+      exact .assign (reg 1 (by decide)) (.read (reg 0 (by decide)) (.inr rfl))
+        (.ret (.read (reg 1 (by decide)) (.inr rfl)))
+    · intro i _
+      match i with
+      | 0 | 1 | _ + 2 => rfl
+
+private def forward_cursor := rust_crate% "forward_cursor.json"
+
+example : Identity forward_cursor true := by
+  apply identity _ _ ((linkedFunction forward_cursor 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+-- Even granting Copy at the binding cannot justify duplicating an
+-- exclusive reference. Restore the final move to obtain the proof above.
+example
+    : ¬ Rust.BorrowSafe
+          (({facts false with permissions := fun _ _ => ⟨True,False⟩}
+            : BorrowEvidence).source
+            forward_cursor 0)
+          ((linkedFunction forward_cursor 0).get (by decide +kernel)) := by
+  intro ok
+  let route := { direct 0 1 false with
+    links := [((0,[]),(1,[])),((0,[.behind]),(1,[.behind]))] }
+  have legal := first_route _ _ ok [(0,route)] (by decide +kernel) _ (.head _)
+  have arg := legal.1 ⟨(0,[]),false⟩ (.head _)
+  rw [OperandOk,ite_eq_left (by decide +kernel)] at arg
+  exact Bool.false_ne_true ((arg.2 ((0,[]),true) (.head _)).2 rfl (by decide)).symm
+
+private def forward_port := rust_crate% "forward_port.json"
+
+example : Identity forward_port false := by
+  apply identity _ _ ((linkedFunction forward_port 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+private def queue := rust_crate% "forward_queue.json"
+
+example : Identity queue false := by
+  apply identity _ _ ((linkedFunction queue 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+private def counters := rust_crate% "counters.json"
+private def limits := rust_crate% "limits.json"
+private def ports := rust_crate% "port_slice.json"
+
+example : Identity counters true := by
+  apply identity _ _ ((linkedFunction counters 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+example : Identity limits true := by
+  apply identity _ _ ((linkedFunction limits 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+example : Identity ports true := by
+  apply identity _ _ ((linkedFunction ports 0).get (by decide +kernel))
+  all_goals decide +kernel
+
+-- An exclusive slice cannot be duplicated by copying its header.
+example : ((facts false).source counters 0).routes 0 = none := by decide +kernel
+
+end Forwarding

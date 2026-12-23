@@ -1,0 +1,165 @@
+-- Local: Both judgments for a field reborrow through a Rust 1.100.1 call.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.Compatibility.References.Dispatch
+import Checks.RustBounds
+
+namespace Indicator
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rust.References Rust.Transfers Tests.Rust.Bounds
+open Rattle Rattle.Language Rattle.Sep.Statements
+set_option maxHeartbeats 2500000
+
+private def crate := rust_crate% "permissions.json"
+private def f := (linkedFunction crate 0).get (by decide +kernel)
+
+private def evidence : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives i := i = 0
+  info :=
+    {
+      call :=
+        fun b id =>
+          if b == 0 && id == 1 then
+            some {returns := [],views := [{source := (0,[]),returns := [([],field 1)]}]}
+          else
+            none
+      moved := fun b n => b == 0 && n == 0
+      regions := {region := fun _ => some 0}
+    }
+
+private def src := evidence.source crate 0
+private def view : Reborrows := ⟨[((1,[]),field 1)],none⟩
+
+private def pass : Route :=
+  ⟨[⟨(0,[]),true⟩],(1,[]),[((0,[]),(1,[]))],[((0,[]),.views view)],[],[]⟩
+
+private def old : Origin := ⟨some (.input (0,[])),[],true⟩
+
+private theorem first : src.accesses f 0 = some (pass.events,[1]) := by decide +kernel
+private theorem last : src.accesses f 1 = some ([(1,⟨[],.move⟩)],[]) := by decide +kernel
+private theorem table : src.routes 0 = some [(0,pass)] := by decide +kernel
+private theorem arity : f.parameters.length = 1 := by decide +kernel
+
+private theorem legal : CanRoute src (initialAt src 1) pass := by
+  have ready : Ready (initialAt src 1) old := ⟨rfl,by simp [old]⟩
+  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pass],?_⟩
+  · intro i mem
+    obtain rfl := List.mem_singleton.mp mem
+    rw [OperandOk,ite_eq_left (by decide +kernel)]
+    refine ⟨trivial,?_⟩
+    intro item m
+    rw [show src.components (0,[]) = [((0,[]),true)] by decide +kernel] at m
+    obtain rfl := List.mem_singleton.mp m
+    exact ⟨⟨old,true,rfl,ready,rfl,by simp⟩,by simp⟩
+  · intro item mem
+    rw [show src.components pass.dest = [((1,[]),false)] by decide +kernel] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨_,.head _⟩
+  · intro i j mem
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+    exact ⟨⟨_,.head _,by decide⟩,by decide,old,true,rfl,ready,rfl,rfl,⟨0,rfl,.refl _⟩,trivial⟩
+  · intro i req h
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+    exact ⟨⟨_,.head _,by decide⟩,rfl,rfl,rfl,by decide,by decide,by decide,by decide +kernel,
+      by unfold Reborrows.Separated; decide +kernel,
+      .inr (.inl (.inl ⟨_,.head _,rfl,by decide,by decide⟩)),trivial⟩
+
+theorem borrow : Rust.BorrowSafe src f := by
+  refine indexed
+    (xs := [.route pass])
+    (ys := [.giveBack 1])
+    (by decide +kernel)
+    (by decide +kernel)
+    table
+    (by decide +kernel)
+    (by decide +kernel)
+    (by simp)
+    (by simp)
+    (by rw [arity]; simp)
+    ?_ ?_
+  · rw [Flow.initial,arity]
+    refine ⟨legal,⟨arity.symm,?_⟩,trivial⟩
+    intro p m k
+    cases p with
+    | cons => contradiction
+    | nil =>
+        rw [ite_eq_right (by decide +kernel)]
+        exact ⟨
+          old,
+          .input (0,[]),
+          rfl,
+          ⟨rfl,by simp [old]⟩,
+          rfl,
+          by rw [arity]; decide,
+          rfl,
+          ⟨0,rfl,.refl _⟩
+        ⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+
+private def arms : Arms :=
+  .arm [0] (.call 1 (.function 1 []) [.copy 0] ⨾ toBlock 2 1 ⨾ .skip)
+    (.arm [1] (.return (.copy 1) ⨾ .skip) (.otherwise (.unreachable ⨾ .skip)))
+
+private abbrev ptr := Concrete.scalar .non_null
+
+-- The callee contract names the byte offset. Rust's borrow projection
+-- names the second field without relying on a particular layout.
+private def args (off : Nat) : RegisterTypes where
+  roots := [0]
+  cap _ := true
+  fields _ := [(off,.scalar (.int .u32))]
+  calls c ps t := c = ⟨1,[]⟩ ∧ ps = [ptr] ∧ t = ptr
+  returns _ := .project 0 off
+
+private def locations (off i : Nat) :=
+  if i = 0 then initialLocations else focus initialLocations 1 (0,off)
+
+theorem typed {D : Declarations} (F : Frame D) (off : Nat)
+    (locals : F.locals = local_types f) (result : F.result = ptr)
+    : Rust.WellTyped F src f (.registers (args off)) := by
+  have a : local_type F 0 = some ptr := by
+    rw [local_type,locals,show (local_types f)[0]? = some .non_null by decide +kernel]
+    rfl
+  have b : local_type F 1 = some ptr := by
+    rw [local_type,locals,show (local_types f)[1]? = some .non_null by decide +kernel]
+    rfl
+  have pc : local_type F 2 = some (.scalar (.int .u32)) := by
+    rw [local_type,locals,show (local_types f)[2]? = some (.int .u32) by decide +kernel]
+    rfl
+  refine .dispatch (pc := 2) (arms := arms) (count := 2)
+    (offsets := fun j => Eq (locations off j)) ⟨by simp [args],?_,?_⟩
+    (by decide +kernel) (by decide) rfl rfl pc rfl ?_
+  · intro i h
+    obtain rfl : i = 0 := List.mem_singleton.mp h
+    exact ⟨by rw [arity]; decide,a,rfl⟩
+  · intro i h _
+    rw [arity] at h
+    obtain rfl : i = 0 := by omega
+    simp [args]
+  rintro j _ _ _ _ bound _ row rfl
+  change j < 2 at bound
+  match j with
+  | 0 =>
+      cases Option.some.inj (first.symm.trans row)
+      refine ⟨_,table,.ordinary ?_⟩
+      refine .routedCall (inputs := [⟨(0,[]),true⟩]) (links := [((0,[]),(1,[]))])
+        (req := pass.requires) (callee := ⟨1,[]⟩) (params := [ptr]) (result := ptr)
+        rfl (fun _ => rfl) (fun _ => rfl) ⟨rfl,rfl,rfl⟩
+        (.cons (.register (move := true) (by decide +kernel) a) .nil) b
+        (.project (n := 0) (a := true) (b := false) (off := off) rfl rfl rfl (by simp)) ?_
+      exact .jump pc rfl (by decide)
+        ⟨rfl,1,by simp,rfl,by decide,by simp [locations,initialLocations]⟩
+  | 1 =>
+      cases Option.some.inj (last.symm.trans row)
+      exact ⟨
+        [],
+        by decide +kernel,
+        .ordinary <| .ret (move := true) (by decide +kernel) (result.symm ▸ b)
+      ⟩
+  | _ + 2 => omega
+end Indicator

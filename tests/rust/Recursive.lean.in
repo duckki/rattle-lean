@@ -16,14 +16,16 @@ private def region (i : Nat) (s : Slot) : Option Nat :=
     if second.isSuffixOf s.2 || (i == 8 && s == (2,[])) then some 1 else some 0
   else if (field 5 ++ field 0).isSuffixOf s.2 then some 1 else some 0
 
-def facts (i : Nat) : BorrowEvidence where
+def evidence (c : Rust.MIR.Crate) (i : Nat) : BorrowEvidence where
   permissions _ _ := ⟨False,False⟩
-  outlives j := j < ((source[i]?).map (·.body.argumentCount)).getD 0
+  outlives j := j < ((c[i]?).map (·.body.argumentCount)).getD 0
   info := {
     -- At the return of &mut *x the unique reference has no further uses.
     moved := fun b k => i == 3 && b == 0 && k == 0
     regions := {region := region i}
   }
+
+abbrev facts := evidence source
 
 example : source.toList.map (·.name) =
     ["pass_a","pass_b","pass_pair","borrow","A::End","A::Step","B::End","B::Step",
@@ -40,12 +42,23 @@ example (n : Nat) : ∃ p, Family.Leaf graph 3 (5,field 0,true) p ∧ n ≤ p.le
     (by decide)
     (.branch (edge := child) (p := field 0) (.head _) (.here (.tail _ (.head _)))) n
 
-theorem checked : SourceChecked source facts := by
-  apply owned_coverage _ _ (by decide +kernel)
+private theorem checkedFor (c : Rust.MIR.Crate) (ok : checkTransfers c (evidence c) = true) :
+    SourceChecked c (evidence c) := by
+  apply owned_coverage _ _ ok
   intro i mir get j lt
-  change j < ((source[i]?).map (·.body.argumentCount)).getD 0
+  change j < ((c[i]?).map (·.body.argumentCount)).getD 0
   rw [get]
   exact lt
+
+-- Exercise the open type table independently of the linked crate. Both
+-- captures use the same source facts, including the optimized last use.
+def fromOpen := ((rust_open% "open-recursive.json").borrowView.toOption.get (by decide +kernel)).functions
+
+example : fromOpen.map (·.name) = source.map (·.name) := by decide +kernel
+example (env) : OpenCrateCoverage fromOpen env (evidence fromOpen) :=
+  open_coverage_of_source_checked _ _ (checkedFor _ (by decide +kernel)) env
+
+theorem checked : SourceChecked source facts := checkedFor _ (by decide +kernel)
 
 theorem covered : LinkedCrateCoverage source facts :=
   linked_coverage_of_source_checked _ _ ((frame_check _).mp (by decide +kernel)) checked

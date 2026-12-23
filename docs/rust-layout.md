@@ -3,8 +3,8 @@
 
 For a successfully translated crate, **Rust execution means running the
 resulting Rattle MIR**. [`import Rust`](../Rust.lean) provides the translator,
-the structural embedding and Rattle execution. It imports no Rust borrow
-analysis, correctness statements or proofs.
+the structural embedding and Rattle execution. It imports no Rust typing,
+borrow analysis, correctness statements or proofs.
 
 ## Where code belongs
 
@@ -12,6 +12,7 @@ analysis, correctness statements or proofs.
 |---|---|
 | [Rust.Translation](../Rust/Translation.lean) | Translate Rust MIR, project source accesses and inspect the resulting bodies. |
 | [Rust.BorrowSafety](../Rust/BorrowSafety.lean) | Define the static judgment and supporting analyses on a Rattle function with source evidence. |
+| [Rust.Typing](../Rust/Typing.lean) | Specify instruction contracts for arbitrary bodies and relate register and stack operations to source accesses. Interpret input types, calls and return contracts in Rattle. |
 | [Rust.Correctness](../Rust/Correctness.lean) | State the [principal claims](#principal-claims), specify their compatibility assumptions and identify their proof witnesses. |
 | [Rust.Proofs](../Rust/Proofs.lean) | Prove the claims and keep supporting definitions with their proofs. |
 | [Rust.Tools](../Rust/Tools.lean) | Load [structured MIR](../Rust/Tools/Import.lean) into Lean definitions and print typed bodies for [comparison with AnTT](../Rust/Tools/AnTT.lean). |
@@ -30,6 +31,7 @@ defines `Rust.BorrowSafe` and `Rust.Proofs.BorrowSafety.Function` proves
 | [Translation/Emit](../Rust/Translation/Emit) | `Rust.TypedBody` and `Rust.TypedBody.Emit` build the output. `Rust.Translation` supplies shared types, storage planning and inline assembly bindings. `Rust.MIR.Iterators` builds input bodies. |
 | [Translation/Projection](../Rust/Translation/Projection) | `Rust.Translation.Projection` extracts accesses and paths. `Rust.Translation` supplies routes, evidence and checks. Reborrow expansion is a method on `Rust.MIR.Function`. |
 | [BorrowSafety](../Rust/BorrowSafety) and [its proofs](../Rust/Proofs/BorrowSafety) | `Rust.Borrow` for whole locals, `Rust.Borrow.Places` for projected places and `Rust.Borrow.Flow` for reference flow across the function |
+| [Typing](../Rust/Typing) | `Rust.Instructions` defines structural obligations. `Rust.FrameTyping`, `Rust.WellTyped`, `Rust.ValidInputs`, `Rust.SoundCalls` and `Rust.DispatchProgress` use the rules in `Rust.Transfers`, `Rust.References` and `Rust.Storage`. |
 | [Correctness](../Rust/Correctness) | `Rust.Correctness` for the principal claims. Supporting predicates live with their subjects, including `Rust.Coverage`, `Rust.Embedding` and `Rust.Compatibility`. |
 | [Proofs/Coverage](../Rust/Proofs/Coverage) | `Rust.Coverage` for crate and program coverage. Lemmas about individual graphs and traces extend `Rust.Borrow.Flow` and `Rust.Borrow.Places`. |
 | [Proofs/Compatibility](../Rust/Proofs/Compatibility) | `Rust.Compatibility` for the connection to `Checker.Safe`. The individual operations use `Rust.Transfers`, `Rust.References` and `Rust.Storage`. General rules for triples live in `Rust.Proofs`. |
@@ -61,7 +63,8 @@ for the trust boundary, commands and an example.
   [denotation](../Rattle/Logic/Semantics/Denotation/Denotation.lean) and
   [machine](../Rattle/Logic/Semantics/Machine/Machine.lean).
 * [Projection](../Rust/Translation/Projection) extracts [accesses](../Rust/Translation/Projection/Access.lean),
-  [control-flow paths](../Rust/Translation/Projection/Paths.lean) and
+  [control-flow paths](../Rust/Translation/Projection/Paths.lean),
+  [array and slice index distinctions](../Rust/Translation/Projection/Indices.lean) and
   [reference transfers](../Rust/Translation/Projection/Routes.lean).
   The [adapter](../Rust/Translation/Projection/Borrow.lean) binds this evidence
   to the lowered function and passes along the caller's permissions and lifetime facts.
@@ -74,6 +77,9 @@ storage scopes and parameter stores around each dispatch.
 [`OpenDocument.borrowView`](../Rust/Translation/Projection/Import.lean)
 returns a `BorrowView` with session-local identities. Its `functions` field
 provides the projection input. Only linked captures resolve array indices for calls.
+[`Rust.Coverage.imported_borrow_safe`](../Rust/Proofs/Coverage/Import.lean)
+connects [source evidence](rust-coverage.md#from-open-mir-to-borrowsafe)
+to the lowered functions of that open embedding.
 [OpenCrate](../Rust/Proofs/Coverage/OpenCrate.lean) projects the bodies
 from `Rust.MIR.Crate` in order when combining embedding with borrow evidence.
 [Readback](../Rust/Translation/Readback.lean) computes
@@ -121,16 +127,70 @@ For example, [block invariants](../Rust/BorrowSafety/Analysis/Blocks.lean),
 [source diagnostics](../Rust/BorrowSafety/Analysis/Diagnostics.lean) provide
 ways to establish or characterize the judgment.
 
-Two modules under [Correctness/Compatibility](../Rust/Correctness/Compatibility)
-specify the Rattle side of the comparison.
+### Typing and function boundaries
 
-* [Loans](../Rust/Correctness/Compatibility/Loans.lean) applies
-  [Rattle's loan guards](../Rattle/Logic/Typing/Loans.lean) to the access
-  descriptions used in [the borrow characterization](../Rust/Correctness/BorrowSafety.lean).
-* [Resources](../Rust/Correctness/Compatibility/Resources.lean) defines
-  `Rust.Compatibility.ResourcesFor`. The [compatibility statements](../Rust/Correctness/Compatibility.lean)
-  require these stack and dispatch obligations to derive
-  [the full Rattle safety judgment](rattle-safe.md).
+[`import Rust.Typing`](../Rust/Typing.lean) exposes the whole specification.
+For the hypotheses of the safety comparison alone,
+[`Rust.Typing.Function`](../Rust/Typing/Function.lean) provides
+`WellTyped`, `FrameTyping`, `ValidInputs`, `SoundCalls` and `DispatchProgress`.
+Typing consumes original source accesses and lowered instructions.
+The separate `BorrowSafe` witness supplies the loan schedule.
+
+| Module group | What to look for |
+|---|---|
+| [Transfers](../Rust/Typing/Transfers.lean) | Straight-line value transfers, frame matching and the entry contract |
+| [References](../Rust/Typing/References) | [Holders and footprints](../Rust/Typing/References/Types.lean), [call and result contracts](../Rust/Typing/References/Contracts.lean), [simultaneous transfers](../Rust/Typing/References/Actions.lean), [register operations](../Rust/Typing/References/Operations.lean) and [dispatch arms](../Rust/Typing/References/Dispatch.lean) |
+| [Storage](../Rust/Typing/Storage) | [Scoped spills](../Rust/Typing/Storage/Stack.lean), [stack homes](../Rust/Typing/Storage/Homes.lean), [origins](../Rust/Typing/Storage/Origins.lean), [slice indexing](../Rust/Typing/Storage/Slices.lean), [arguments](../Rust/Typing/Storage/Arguments.lean), [operations](../Rust/Typing/Storage/Operations.lean) and [dispatch](../Rust/Typing/Storage/Dispatch.lean) |
+| [Instructions](../Rust/Typing/Instructions) | Structural obligations for arbitrary lowered bodies |
+| [Boundary](../Rust/Typing/Boundary.lean) and [Link](../Rust/Typing/Link.lean) | `Rust.Boundary` interprets typed returns and call signatures, then separates local entries from foreign implementations |
+
+[Type soundness](rust-compatibility.md#type-soundness) combines typing
+and borrow safety with the input and call contracts. The default
+`partialScene` discharges dispatch progress. The
+[linking proofs](../Rust/Proofs/Compatibility/Link.lean) use the same
+Rattle contracts throughout.
+
+[Parameters](../Rust/Typing/Storage/Parameters.lean) describes how a structured
+argument supplies multiple reference footprints through a single holder.
+[`prepare_values`](../Rust/Proofs/Compatibility/References/Safety.lean)
+recovers the holder assertions at the actual argument values.
+[`structured_cases`](../Rust/Proofs/Compatibility/Storage/Dispatch.lean)
+handles footprints indexed by those values, including a [slice of
+unknown length](rust-compatibility.md#slice-indexing).
+For an open lowering, `FrameTyping` combines [per-local layouts](../Rust/Typing/Storage/Frame.lean)
+with typing of the reachable arms. The [frame proof](../Rust/Proofs/Compatibility/Storage/Frame.lean)
+derives `WellTyped` for the actual prologue and dispatch.
+[Arguments](../Rust/Proofs/Compatibility/Storage/Arguments.lean) justifies
+loading a tuple of operands and tracks the parameter supplying each
+reference argument. [Storage/References](../Rust/Proofs/Compatibility/Storage/References.lean)
+connects each tracked pointer to its original footprint and proves
+that selected argument cells can be lent to a call. [Operations](../Rust/Proofs/Compatibility/Storage/Operations.lean)
+proves the corresponding stores, calls, branches and exits.
+[References/Products](../Rust/Proofs/Compatibility/References/Products.lean)
+derives variant encodings and byte round trips for untagged products from
+their fields. [Storage/Products](../Rust/Proofs/Compatibility/Storage/Products.lean)
+relates the product decoder to individual field loads.
+[Components](../Rust/Proofs/Compatibility/Storage/Components.lean) separates
+the corresponding byte ranges and restores the enclosing stack allocation.
+
+For arbitrary lowered bodies, [Instructions](../Rust/Typing/Instructions/Body.lean)
+recurses over the syntax and [Effects](../Rust/Typing/Instructions/Effects.lean) handles
+primitive operations. [Entry](../Rust/Typing/Instructions/Entry.lean) supplies the
+function boundary and reachable block conditions. The
+[runtime entry proof](../Rust/Proofs/Compatibility/RuntimeEntry.lean) connects
+both approaches to the actual lowered dispatch. For an open import,
+source diagnostics supply the loan schedule.
+
+[Correctness/Compatibility/Loans](../Rust/Correctness/Compatibility/Loans.lean)
+applies [Rattle's loan guards](../Rattle/Logic/Typing/Loans.lean) to the
+access descriptions used in the [borrow characterization](../Rust/Correctness/BorrowSafety.lean).
+
+[Proofs/Compatibility/Resources](../Rust/Proofs/Compatibility/Resources.lean)
+defines `ResourcesFor` for one annotated graph. The
+[dispatch and module proofs](../Rust/Proofs/Compatibility/Function.lean)
+use it to keep the borrow facts and Rattle obligations on the same graph.
+The principal compatibility statements expose the typing and borrow
+premises directly.
 
 Lean declaration names are independent of their module paths. These imports
 let you compare the two judgments on a local and its projected places.
@@ -163,25 +223,46 @@ To use `Rust.Compatibility.analysis_transfers` to relate that analysis to
 | Question | Proof modules |
 |---|---|
 | Which loan guards and permissions characterize `BorrowSafe`? | [Function](../Rust/Proofs/BorrowSafety/Function.lean) |
+| When can two slice elements be borrowed independently? | [Indices](../Rust/Proofs/BorrowSafety/Indices.lean) relates argument equality and pattern bounds to loan paths. |
 | What must hold for returned references, transfers and initialization? | [Origins](../Rust/Proofs/BorrowSafety/Origins.lean), [Routes](../Rust/Proofs/BorrowSafety/Routes.lean) and [Initialization](../Rust/Proofs/BorrowSafety/Initialization.lean) |
 | When do block invariants and dataflow characterize the same judgment? | [Blocks](../Rust/Proofs/BorrowSafety/Blocks.lean) and [BorrowSafety/Dataflow](../Rust/Proofs/BorrowSafety/Dataflow.lean) |
 | How do these results apply to every function of a crate? | [LinkedCrate](../Rust/Proofs/Coverage/LinkedCrate.lean) for linked code and [OpenCrate](../Rust/Proofs/Coverage/OpenCrate.lean) for parameterized calls |
-| Which additional premises yield `Rattle.Checker.Safe`? | [Compatibility/Dataflow](../Rust/Proofs/Compatibility/Dataflow.lean) for transfers, branches and references, [Dispatch](../Rust/Proofs/Compatibility/Control/Dispatch.lean) for loops and [Compatibility/Function](../Rust/Proofs/Compatibility/Function.lean) for whole functions |
+| How does typing yield entry safety? | [Compatibility/Typing](../Rust/Proofs/Compatibility/Typing.lean) combines typing with borrow safety. [References/Schedule](../Rust/Proofs/Compatibility/References/Schedule.lean) recovers reservations and activations through intervening loan ends. [Storage/Scope](../Rust/Proofs/Compatibility/Storage/Scope.lean) derives access permissions for a spilled cell. |
+| Which additional premises yield `Rattle.Checker.Safe`? | [Compatibility/Dataflow](../Rust/Proofs/Compatibility/Dataflow.lean) for transfers, branches and references, [Dispatch](../Rust/Proofs/Compatibility/Control/Dispatch.lean) for loops and [Compatibility/Typing](../Rust/Proofs/Compatibility/Typing.lean) for whole functions |
+| How do loan origins justify projected accesses? | [References/Views](../Rust/Proofs/Compatibility/References/Views.lean) relates valid origins to pointer registers. [References/Operations](../Rust/Proofs/Compatibility/References/Operations.lean) derives arm triples. [References/Dispatch](../Rust/Proofs/Compatibility/References/Dispatch.lean) proves entry safety for straight-line bodies and derives `ResourcesFor` for register dispatch. |
 
-[Compatibility proofs](../Rust/Proofs/Compatibility) group the premises for each
-fragment in `Spec.lean` alongside its proofs for
+[Compatibility proofs](../Rust/Proofs/Compatibility) keep proof-specific
+premises in `Spec.lean` alongside the proofs for
 [transfers](../Rust/Proofs/Compatibility/Transfers),
 [references](../Rust/Proofs/Compatibility/References),
 [storage](../Rust/Proofs/Compatibility/Storage) and
 [control flow](../Rust/Proofs/Compatibility/Control).
-[Source traces](../Rust/Proofs/Coverage/Traces.lean) describe projected events.
+[Source traces](../Rust/BorrowSafety/Analysis/Paths.lean) describe projected events.
 [Dispatch rows](../Rust/Proofs/Compatibility/Control/Spec.lean) connect them to
-the actual switch arms. The invocation property `Rust.NoFault` lives with its
+the actual switch arms. For the structural embedding,
+[Storage/Transfers](../Rust/Proofs/Compatibility/Storage/Transfers.lean)
+relates each checked read to the writes to its stack home.
+[Storage/Operations](../Rust/Proofs/Compatibility/Storage/Operations.lean)
+proves the [stack arm rules](rust-compatibility.md#stack-transfers-across-dispatch-arms)
+for copies, moves, calls, integer switches, jumps and returns.
+[Storage/Dispatch](../Rust/Proofs/Compatibility/Storage/Dispatch.lean)
+composes them with allocation, argument spills and input ownership.
+[Instructions/Ownership](../Rust/Proofs/Compatibility/Instructions/Ownership.lean)
+handles [changes in ownership](rust-compatibility.md#calls-that-change-ownership)
+across calls and their success or panic continuations.
+[References/Scalars](../Rust/Proofs/Compatibility/References/Scalars.lean)
+justifies storing unsigned integers and non-null pointers in either byte order.
+[References/Routes](../Rust/Proofs/Compatibility/References/Routes.lean)
+handles reference forwarding. [References/Arm](../Rust/Proofs/Compatibility/References/Arm.lean)
+connects guarded array accesses and cleanup paths to separate source rows.
+[Control/Calls](../Rust/Proofs/Compatibility/Control/Calls.lean) uses the
+callee's contract to justify [success and unwind dispatch](rust-compatibility.md#calls-with-two-outcomes).
+The invocation property `Rust.NoFault` lives with its
 [adequacy proof](../Rust/Proofs/Adequacy.lean).
 
 ## Principal claims
 
-`import Rust.Correctness` exposes the following nine definitions in the
+`import Rust.Correctness` exposes the following claims in the
 `Rust.Correctness` namespace. `import Rust.Proofs` loads the proofs listed below.
 **`LinkedProgramCoverage` is a goal parameterized by an acceptance predicate, importer
 and source evidence.** Its unrestricted instance for safe Rust remains open.
@@ -195,8 +276,9 @@ and source evidence.** Its unrestricted instance for safe Rust remains open.
 | [Coverage](../Rust/Correctness/Coverage.lean) | `LinkedProgramCoverage` | [Proved conditionally](../Rust/Proofs/Coverage/Diagnostics.lean) if every accepted input imports to a crate satisfying `LinkedFrames` and `SourceChecked`. [Open for rustc](rust-coverage.md). |
 | Coverage | `CoverageCriterion` | [Proved](../Rust/Proofs/Coverage/LinkedCrate.lean). Coverage is equivalent to total import on accepted inputs, successful translation and a block certificate for each function. |
 | Coverage | `SourceCheckedImpliesOpenCoverage` | [Proved](../Rust/Proofs/Coverage/Diagnostics.lean) for every source-checked crate and every choice of external bindings. |
-| [Compatibility](../Rust/Correctness/Compatibility.lean) | `SafetyCompatibility` | [Proved](../Rust/Proofs/Compatibility/Function.lean) given borrow safety and resource contracts for the lowered function. |
-| Compatibility | `ModuleCompatibility` | [Proved](../Rust/Proofs/Compatibility/Function.lean) for runtime crates with open coverage. Each original item uses its own resource contracts. |
+| [Compatibility](../Rust/Correctness/Compatibility.lean) | `SafetyCompatibility` | [Proved](../Rust/Proofs/Compatibility/Typing.lean) for the single-threaded partial claim from `WellTyped`, `BorrowSafe`, `ValidInputs` and `SoundCalls`. |
+| Compatibility | `TypeSoundness` | [Proved](../Rust/Proofs/Compatibility/Typing.lean) for register and stack operations given `WellTyped`, `BorrowSafe`, `ValidInputs`, `SoundCalls` and `DispatchProgress`. |
+| Compatibility | `RuntimeEntrySoundness` | [Proved](../Rust/Proofs/Compatibility/RuntimeEntry.lean) for every runtime MIR lowering. [Entry safety](rust-compatibility.md#runtime-entry-soundness) follows from `FrameTyping` with the other four premises of `TypeSoundness`, or a checked graph with instruction conditions. |
 
 ## What the comparison means
 
@@ -205,8 +287,9 @@ description and a Rattle function. It requires an ordered graph shared
 by all locals. [Translation](../Rust/Translation/Projection/Borrow.lean) supplies
 the source graph for supported Rust MIR. The [characterizations](../Rust/Correctness/BorrowSafety.lean)
 relate this predicate to loan guards, source permissions and dataflow.
-[Safety compatibility](rust-compatibility.md) also needs resource contracts
-for the lowered operations.
+[Safety compatibility](rust-compatibility.md#type-soundness) combines
+`BorrowSafe` with `WellTyped`, `ValidInputs` and `SoundCalls` to derive
+entry safety for the same function.
 See the [scope and assumptions](rust.md#function-wide-borrow-safety).
 
 For multiple possible origins of a call result or indexed read, see the
@@ -216,7 +299,8 @@ For multiple possible origins of a call result or indexed read, see the
 For the block analysis, start with the [entry facts and transfer rules](../Rust/BorrowSafety/Analysis/Dataflow.lean).
 The [analysis characterization](../Rust/Correctness/BorrowSafety.lean)
 concerns the static judgment. The [compatibility statements](../Rust/Correctness/Compatibility.lean)
-specify the extra resources needed to derive `Checker.Safe`.
+distinguish the ordinary partial claim from general claims that require
+an explicit `DispatchProgress` proof.
 The proofs cover [joins](../Rust/Proofs/BorrowSafety/Dataflow.lean),
 [reference traces](../Rust/Proofs/Compatibility/Dataflow.lean) and
 [cyclic dispatch](../Rust/Proofs/Compatibility/Control/Dispatch.lean). The
@@ -235,13 +319,14 @@ A [join theorem](rust.md#first-assignments-and-control-flow) describes
 when two branches can share the same continuation. The Rust-style predicate
 requires source permissions in addition to the Rattle loan guards.
 For [straight-line local transfers](rust.md#when-borrowsafe-implies-checkersafe),
-Lean also characterizes the gap between `BorrowSafe` on all locals and
-`Checker.Safe` at body entry. For [a reference load](rust.md#reading-through-a-reference),
-the [forward implication](../Rust/Proofs/Compatibility/References/Safety.lean) needs
-[read permission](../Rust/Proofs/Compatibility/References/Spec.lean) from the argument's type.
+Lean also characterizes [the remaining static checks](rust-compatibility.md#what-safe-can-recover)
+given `Checker.Safe` at body entry. For [a reference load](rust.md#reading-through-a-reference),
+the [forward implication](../Rust/Proofs/Compatibility/Typing.lean) needs
+[read permission](../Rust/Typing/References/Types.lean) from the argument's type.
 The proof uses Rattle's holders to
 recover that permission. The comparison also covers
 [projected loads and stores](rust.md#memory-access-through-product-fields),
+[reborrows across dispatch arms](rust-compatibility.md#references-across-dispatch-arms),
 [stack storage](rust.md#fresh-stack-storage) and
 [dispatch](rust.md#the-dispatch-loop). The
 [last-use example](rust.md#last-use-across-locals) shows why the order

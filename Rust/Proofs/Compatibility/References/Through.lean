@@ -55,7 +55,7 @@ theorem borrow_statement {place : Place} {p : Pointer}
   simp only [Denotation.finish_with,write_ok dest typed,Language.bind]
   rfl
 
-private theorem assuming {L : Logic (space C)} {claim : Claim} {P carry : Pred C}
+theorem with_owned_fact {L : Logic (space C)} {claim : Claim} {P carry : Pred C}
     {t : Code Flow} {Q : Flow → Pred C} {fact : Prop}
     (known : Entails P (given fact emp))
     (run : fact → Triple L claim (P ∗ carry) t Q)
@@ -103,7 +103,7 @@ private theorem follow {p : Pointer} {aliases : List (Local × Nat)} {P : Value 
   | @project refs i start j place path d off k a tail rest member mode target fits dest _ ih
     =>
       obtain ⟨hi,val⟩ := same i start member
-      apply assuming (fits p typed)
+      apply with_owned_fact (fits p typed)
       intro valid
       have run := borrow_statement (target.relative val) valid dest
       rw [run_body]
@@ -141,6 +141,11 @@ private theorem follow {p : Pointer} {aliases : List (Local × Nat)} {P : Value 
       exact ih same ready (after_access more (.inl hi))
   | endLoan _ ih => exact ih same ready (after_access ok (.inr ⟨_,rfl⟩))
 
+theorem pointer_of_non_null (typed : HasType D (.scalar .non_null) v)
+    : ∃ p, v = .ptr p := by
+  obtain ⟨_,_,enc⟩ := typed
+  cases v <;> first | exact ⟨_,rfl⟩ | contradiction
+
 theorem run_chain {aliases : List Local} {P : Value → Pred C} {m : RunClaims}
     {L : Logic (space C)} {claim : Claim} {carry : Pred C} {Q : Flow → Pred C}
     {done : Value → Value → Prop} (machine : L.machine_state = machine_state C m)
@@ -151,9 +156,7 @@ theorem run_chain {aliases : List Local} {P : Value → Pred C} {m : RunClaims}
     (finish
       : ∀ w, HasType D F.result w → done v w → Entails (P v ∗ carry) (Q (.returning w)))
     : Triple L claim (P v ∗ carry) (run_body (context_for F) F.locals b l) Q := by
-  obtain ⟨p,rfl⟩ : ∃ p, v = .ptr p := by
-    obtain ⟨_,_,enc⟩ := typed
-    cases v <;> first | exact ⟨_,rfl⟩ | contradiction
+  obtain ⟨p,rfl⟩ := pointer_of_non_null typed
   apply follow machine body typed _ ready ok finish
   intro i off mem
   obtain ⟨x,h,eq⟩ := List.mem_map.mp mem

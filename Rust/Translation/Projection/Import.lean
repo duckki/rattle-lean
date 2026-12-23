@@ -134,7 +134,7 @@ def recursiveReference (types : Array Rust.MIR.Ty) (index pointee : Nat) : Bool 
       let children :=
         match types[t]? with
         | some (.aggregate _ fields) => fields
-        | some (.ref _ i) | some (.boxed i) | some (.array i _) => [i]
+        | some (.ref _ i) | some (.boxed i) | some (.array i _) | some (.slice i) => [i]
         | _ => []
       pending := (children ++ rest).eraseDups.filter (fun i => !seen.contains i)
     return false
@@ -158,7 +158,7 @@ def OpenItem.borrowTypes (f : OpenItem) (args : BorrowArgs := {})
       fun i ty =>
         let payload :=
           match ty with
-          | .maybeUninit j | .slice j => some j
+          | .maybeUninit j => some j
           | _ => hidden i
         if payload.any (fun j => !ownedOnly src j hidden) then .borrowFamily else ty
   -- Keep the outer loan and a distinct family for each recursive

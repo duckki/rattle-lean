@@ -1,0 +1,375 @@
+-- Local: Open and linked reference components, indexed loads and stores on Rust slices.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Import
+import Rust.Proofs.BorrowSafety.Families
+import Checks.RustBounds
+
+namespace SliceReferences
+open Tests.Rust.Bounds
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rattle.Language (Function local_types)
+set_option maxHeartbeats 3500000
+
+private def counters := rust_crate% "counters.json"
+private def limits := rust_crate% "limits.json"
+private def ports := rust_crate% "port_slice.json"
+private def load := rust_crate% "read_counter.json"
+private def store := rust_crate% "clear_counter.json"
+private def pick := rust_crate% "limit_at.json"
+private def doc := rust_open% "open/slice_refs.json"
+private def opened := (doc.borrowView.toOption.get (by decide +kernel)).functions
+private def elements : Path := [.behind,.left]
+private def value : Path := [.behind,.left,.behind]
+
+-- Check the raw projection, before the source interface defaults missing
+-- components to an empty list. The mixed product has two different bounds.
+#guard
+  opened.map (·.name)
+  == #["counters","limits","limit_at","read_counter","clear_counter","port_slice"]
+
+private def shapes : List (List (Path × Bool)) :=
+  [
+    [([],true),(elements,true)],[([],false),(elements,false)],[
+      ([],false),(elements,false)
+    ],
+    [([],false),(elements,true)],[([],true),(elements,true)],
+    [([],true),(elements ++ field 0,true),(elements ++ field 1,false)]
+  ]
+
+example
+    : opened.toList.map (fun f => fieldsOf f 0) = shapes.map some
+      ∧ [counters,limits,pick,load,store,ports].map (fun c => c[0]?.bind (fieldsOf · 0))
+        = shapes.map some := by decide +kernel
+
+-- A family is a prefix. Its ith and jth members can share an origin only
+-- when the indices agree. There is no inhabitance or length assumption.
+example (env : Environment) (i j : Nat) (leaf : Flow.Slot)
+    (a : Family.Owns env (0,elements) (field i) leaf)
+    (b : Family.Owns env (0,elements) (field j) leaf)
+    : i = j := by
+  have equal := congrArg List.length (family_distinct _ _ _ _ _ a b)
+  simpa [field] using equal
+
+private def familyTable :=
+  ((routeInput (counters[0]'(by decide +kernel))).map Prod.snd).getD []
+
+private def forward : Route :=
+  {direct 0 1 true with links := [((0,[]),(1,[])),((0,elements),(1,elements))]}
+
+-- An exclusive family cannot be confused with a scalar, split or invented.
+example
+    : familyRoute familyTable forward = true
+      ∧ familyRoute familyTable {forward with links := [((0,[]),(1,elements))]} = false
+      ∧ familyRoute familyTable {forward with links := [((0,elements),(1,[]))]} = false
+      ∧ familyRoute familyTable
+          {forward with links := ((0,elements),(0,elements)) :: forward.links}
+        = false
+      ∧ familyRoute familyTable {forward with constants := [((1,elements),.fresh)]}
+        = false := by decide +kernel
+
+-- An element is not a movable family or a replacement destination.
+-- Copying a shared element works at constant and dynamic indices.
+private def selected : Miri.MIR.Place := ⟨1,#[.Deref,.Index 2]⟩
+private def first : Miri.MIR.Place := ⟨1,#[.Deref,.ConstantIndex 0 1 false]⟩
+
+example
+    : projectPlace (load[0]'(by decide +kernel)) selected true = none
+      ∧ slotOf (store[0]'(by decide +kernel)) selected = none
+      ∧ slotOf (store[0]'(by decide +kernel)) first = none
+      ∧ projectPlace (pick[0]'(by decide +kernel)) first true = some ([],(0,elements))
+      ∧ projectPlace (pick[0]'(by decide +kernel)) selected true
+        = some ([⟨(1,[]),false⟩],(0,elements)) := by decide +kernel
+
+-- Reuse the temporary after its first dereference. Folding would
+-- leave an access to the uninitialized temporary, so reject this body.
+private def reused : Rust.MIR.Function :=
+  let f := load[0]'(by decide +kernel)
+  let b := f.body.basicBlocks[1]'(by decide +kernel)
+  let read := b.statements[1]'(by decide +kernel)
+  let blocks := f.body.basicBlocks.set! 1 {b with statements := b.statements.push read}
+  {f with body := {f.body with basicBlocks := blocks}}
+
+example : accessBody reused = none := by decide +kernel
+
+private def evidence (write : Bool) : BorrowEvidence where
+  permissions i path := ⟨i ≠ 0 ∨ write = false, i = 0 ∧ path = value ∧ write = true⟩
+  outlives i := i = 0
+
+private def origin (p : Path) : Origin := ⟨some (.input (0,p)),[],true⟩
+
+private theorem via {s : Source} {p : Path} {m : Bool} (kind : s.kind (0,p) = some m)
+    {w : Bool} (mode : w = true → m = true)
+    : ViaSlot s (initialAt s 2) (0,p) w :=
+  ⟨origin p,m,by simp [origin,initialAt,kind],⟨rfl,by simp [origin]⟩,kind,mode⟩
+
+private theorem header {s : Source} {outer inner move : Bool}
+    (a : s.kind (0,[]) = some outer) (b : s.kind (0,elements) = some inner)
+    (list : s.components (0,[]) = [((0,[]),outer),((0,elements),inner)])
+    (can : move = false → outer = false)
+    : OperandOk s (initialAt s 2) ⟨(0,[]),move⟩ := by
+  have someRoot : s.reference 0 = some outer := a
+  rw [OperandOk,ite_eq_left (by simp [Source.contains,someRoot])]
+  refine ⟨trivial,?_⟩
+  intro v mem
+  rw [list] at mem
+  rcases List.mem_cons.mp mem with rfl|h
+  · exact ⟨via a (by simp),fun h _ => can h⟩
+  · obtain rfl := List.mem_singleton.mp h
+    exact ⟨via b (by simp),by simp [elements]⟩
+
+private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[]⟩
+
+private def start : List Step :=
+  [.route metadata,.read 1 [] false,.read 3 [] false,.write 4 [],.read 4 [] true]
+
+-- Reading the length of a shared slice does not copy any exclusive element.
+private theorem length_ok {s : Source} {inner : Bool}
+    (a : s.kind (0,[]) = some false) (b : s.kind (0,elements) = some inner)
+    (list : s.components (0,[]) = [((0,[]),false),((0,elements),inner)])
+    (plain : s.components (3,[]) = [])
+    : CanRoute s (initialAt s 2) metadata := by
+  refine ⟨
+    ?_,
+    .inl (by decide),
+    .inl (by decide),?_,
+    by simp [metadata],
+    by simp [metadata],
+    by simp [metadata]
+  ⟩
+  · intro op mem
+    cases List.mem_singleton.mp mem
+    exact header a b list (fun _ => rfl)
+  · simp [metadata,plain]
+
+namespace Read
+private def fn := (linkedFunction load 0).get (by decide +kernel)
+private def src := (evidence false).source load 0
+private def last := [Step.read 1 [] false,.read 0 value false,.write 2 [],.read 2 [] true]
+
+-- Through a shared slice of mutable references a read is allowed, a write is not.
+example : ¬ Through src (initialAt src 2) 0 true [] value := by
+  rintro ⟨⟨_,_,_,_,k,perm⟩,_⟩
+  have h : src.kind (0,[]) = some false := by decide +kernel
+  exact Bool.false_ne_true ((Option.some.inj (h.symm.trans k)).trans (perm rfl))
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  have arity : fn.parameters.length = 2 := by decide +kernel
+  refine indexed (xs := start) (ys := last) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by simp [start]) (by simp [last])
+    (by simp [show src.contains fn.parameters.length [] = false by decide +kernel]) ?_ ?_
+  · unfold Flow.initial
+    rw [arity]
+    have a : src.kind (0,[]) = some false := by decide +kernel
+    have b : src.kind (0,elements) = some true := by decide +kernel
+    refine ⟨length_ok a b (by decide +kernel) (by decide +kernel),
+      ?_,?_,?_,?_,?_,?_,?_,?_,trivial⟩
+    all_goals
+      first
+      | exact ⟨by decide +kernel,trivial⟩
+      | rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+        first
+        | exact ⟨by decide +kernel,trivial⟩
+        | exact ⟨by decide +kernel,via a id,via b (by simp),trivial⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 | 1 =>
+        exact ⟨
+          ⟨Or.inr rfl,by decide⟩,
+          initial_allowed _,
+          ⟨Or.inr rfl,by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 2 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 => exact ⟨⟨Or.inr rfl,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 5 => trivial
+end Read
+
+namespace Store
+private def fn := (linkedFunction store 0).get (by decide +kernel)
+private def src := (evidence true).source store 0
+private def fromRaw : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+
+private def prepare : List Step :=
+  [
+    .inspect 0 [],
+    .write 3 [],
+    .route fromRaw,
+    .read 1 [] false,
+    .read 4 [] false,
+    .write 5 [],
+    .read 5 [] true
+  ]
+
+private def last := [Step.read 1 [] false,.write 0 value]
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  have arity : fn.parameters.length = 2 := by decide +kernel
+  refine indexed (xs := prepare) (ys := last) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by simp [prepare]) (by simp [last])
+    (by simp [show src.contains fn.parameters.length [] = false by decide +kernel]) ?_ ?_
+  · unfold Flow.initial
+    rw [arity]
+    have a : src.kind (0,[]) = some true := by decide +kernel
+    have b : src.kind (0,elements) = some true := by decide +kernel
+    have raw : CanRoute src (initialAt src 2) fromRaw := by
+      refine ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [fromRaw],
+        by simp [fromRaw],by simp [fromRaw]⟩
+      · intro op mem
+        cases List.mem_singleton.mp mem
+        rw [OperandOk,ite_eq_right (by decide +kernel)]
+        exact ⟨by decide +kernel,trivial⟩
+      · rw [show src.components fromRaw.dest = [] by decide +kernel]
+        simp
+    refine ⟨header a b (by decide +kernel) (by simp),⟨by decide +kernel,trivial⟩,
+      raw,?_,?_,⟨by decide +kernel,trivial⟩,?_,?_,
+      ⟨by decide +kernel,via a id,via b id,trivial⟩,trivial⟩
+    all_goals
+      rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 =>
+        exact ⟨
+          ⟨trivial,by decide⟩,
+          initial_allowed _,
+          ⟨⟨rfl,rfl,rfl⟩,by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 1 =>
+        exact ⟨
+          ⟨Or.inl (by decide),by decide⟩,
+          initial_allowed _,
+          ⟨Or.inl (by decide),by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 3 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 4 => exact ⟨⟨Or.inl (by decide),by decide⟩,initial_allowed _,trivial⟩
+    | 2 | _ + 6 => trivial
+
+end Store
+
+namespace Pick
+private def fn := (linkedFunction pick 0).get (by decide +kernel)
+
+-- The result lives as long as the element. No bound lets the header
+-- stand in for the element, even though both belong to argument zero.
+private def facts : BorrowEvidence :=
+  {
+    evidence false with
+      info := {regions := {region := fun s => some (if s = (0,[]) then 0 else 1)}}
+  }
+
+private def src := facts.source pick 0
+
+example : ¬ src.regions.Satisfies (some (.input (0,[]))) (src.regions.region (2,[])) := by
+  have equal {i j} (h : Outlives src.regions i j) : i = j := by
+    induction h with
+    | refl => rfl
+    | declared h => exact False.elim h
+    | trans _ _ a b => exact a.trans b
+  rintro ⟨i,region,bound⟩
+  have h : some 0 = some i := region
+  exact Nat.zero_ne_one ((Option.some.inj h).trans (equal bound))
+
+private def choose : Route :=
+  ⟨[⟨(1,[]),false⟩,⟨(0,elements),false⟩],(2,[]),[((0,elements),(2,[]))],[],[],[]⟩
+
+private def last := [Step.route choose,.giveBack 2]
+private def beforeChoice := consume (writeThrough (initialAt src 2) metadata) (4,[])
+
+private theorem legal : CanRoute src beforeChoice choose := by
+  have a : src.kind (0,[]) = some false := by decide +kernel
+  have b : src.kind (0,elements) = some false := by decide +kernel
+  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [choose],by simp [choose]⟩
+  · intro op mem
+    rcases List.mem_cons.mp mem with rfl|h
+    · rw [OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    · obtain rfl := List.mem_singleton.mp h
+      rw [OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨⟨via a id,trivial⟩,?_⟩
+      intro v mem
+      change v ∈ src.components (0,elements) at mem
+      rw [show src.components (0,elements) = [((0,elements),false)] by decide +kernel] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨via b id,fun _ _ => rfl⟩
+  · intro v mem
+    rw [show src.components choose.dest = [((2,[]),false)] by decide +kernel] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨(0,elements),.head _⟩
+  · intro s d h
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+    refine ⟨⟨⟨(0,elements),false⟩,.tail _ (.head _),by decide⟩,by decide,?_⟩
+    rw [ite_eq_right (by decide +kernel)]
+    exact ⟨origin elements,false,rfl,⟨rfl,by simp [origin]⟩,b,by decide +kernel,⟨1,rfl,.refl _⟩,by simp⟩
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  have arity : fn.parameters.length = 2 := by decide +kernel
+  refine indexed
+    (xs := start)
+    (ys := last)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by simp [start])
+    (by simp [last])
+    (by rw [arity]; simp [last])
+    ?_ ?_
+  · unfold Flow.initial
+    rw [arity]
+    refine ⟨
+      length_ok (inner := false) (by decide +kernel) (by decide +kernel)
+        (by decide +kernel) (by decide +kernel),?_,?_,
+      ⟨by decide +kernel,trivial⟩,?_,
+      legal,
+      ⟨arity.symm,?_⟩,
+      trivial
+    ⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    · intro p m k
+      cases p with
+      | cons => contradiction
+      | nil =>
+          rw [ite_eq_right (by decide +kernel)]
+          exact ⟨
+            origin elements,
+            .input (0,elements),
+            rfl,
+            ⟨rfl,by simp [origin]⟩,
+            rfl,
+            by rw [arity]; decide,
+            rfl,
+            ⟨1,rfl,.refl _⟩
+          ⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 | 1 =>
+        exact ⟨
+          ⟨Or.inr rfl,by decide⟩,
+          initial_allowed _,
+          ⟨Or.inr rfl,by decide⟩,
+          initial_allowed _,
+          trivial
+        ⟩
+    | 2 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 => exact ⟨⟨Or.inr rfl,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 5 => trivial
+
+end Pick
+
+end SliceReferences

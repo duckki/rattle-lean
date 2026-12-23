@@ -52,7 +52,7 @@ private theorem canPack : CanRoute src (Flow.initial src fn) pack := by
   · intro a d h
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
     exact ⟨⟨_,.head _,by decide⟩,by decide,original,true,rfl,ready _,rfl,rfl,
-      ⟨0,rfl,.refl _⟩,fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
+      ⟨0,rfl,.refl _⟩,fun _ => by decide⟩
 
 theorem covered : LinkedCrateCoverage crate (facts True) := by
   refine ⟨by decide +kernel,?_⟩

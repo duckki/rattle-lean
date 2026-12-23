@@ -1,0 +1,137 @@
+-- Local: Instantiation changes the borrow projection while leaving open MIR unchanged.
+import Rust.Tools.Import
+import Rust.Proofs.Coverage.Owned
+import Rust.Proofs.Coverage.Import
+
+namespace OpenArguments
+open Rust.Translation Rust.Translation.Import Rust.Borrow.Places Rust.Coverage
+set_option maxHeartbeats 4000000
+
+def doc := rust_open% "open/arguments.json"
+#guard doc.bodies.map (·.name) == #["pass","nested","endpoints","array","entries"]
+
+-- A::Entry and B::Entry share a declaration. The first tuple field uses
+-- a mutable reference, the second uses a shared one.
+private def entry := doc.bodies[4]?.bind fun f => f.types[1]?.bind (·.associated?)
+#guard entry.isSome && (doc.bodies[4]?.bind fun f => f.types[2]?.bind (·.associated?)) == entry
+
+-- The first fresh index is the pointee of T = &mut u8. N = 2 is only
+-- used by array. The caller chooses a substitution independently per item.
+def refs (f : OpenItem) : BorrowArgs where
+  argument
+    | 0 => some (.ref .Mut f.types.size)
+    | 1 => some (.constArg 2)
+    | _ => none
+  associated id i := if some id == entry && (i == 1 || i == 2) then
+    some (.ref (if i == 1 then .Mut else .Not) f.types.size) else none
+  extra := #[.int .u8]
+
+def scalar (_ : OpenItem) : BorrowArgs where
+  argument
+    | 0 => some (.int .u8)
+    | 1 => some (.constArg 2)
+    | _ => none
+  associated _ _ := some (.int .u8)
+
+def c := ((doc.borrowView refs).toOption.get (by decide +kernel)).functions
+#guard (c.map fun f => fieldsOf f 0) ==
+  #[some [([],true)], some [(field 0 ++ field 0,true)],
+    some [(field 0,true),(field 1,true)], some [(elementSlot 0,true),(elementSlot 1,true)],
+    some [(field 0,true),(field 1,false)]]
+#guard (doc.borrowView scalar).toOption.any fun ⟨fs⟩ =>
+  fs.all fun f => fieldsOf f 0 == some [] && routesAt f {} 0 == some []
+
+def facts (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives _ := True
+  info := {regions := {region := fun s => some (if s.2 == field 1 || s.2 == elementSlot 1 then 1 else 0)}}
+
+theorem checked : SourceChecked c facts := by
+  apply owned_coverage _ _ (by decide +kernel)
+  intros
+  trivial
+
+example (env : Nat → Rust.Structural.Interface) :
+    ∃ m : Rust.TypedBody.Module, Rust.Structural.embedCrate doc.mir env = some m ∧
+      ∀ i, i < doc.mir.size → ∃ f, m.lower[i]? = some (some f) ∧
+        Rust.BorrowSafe ((facts i).source c i (some f)) f := by
+  have get (r : Except String Rust.Translation.Import.BorrowView) (h : r.toOption.isSome = true) :
+      r = .ok (r.toOption.get h) := by
+    cases r
+    · contradiction
+    · rfl
+  exact imported_borrow_safe (get (doc.borrowView refs) (by decide +kernel)) checked env
+
+-- Neither an absent binder, a type used as a constant, an invalid
+-- pointee nor a second uninstantiated parameter is a substitution.
+#guard doc.bodies.all fun f => !f.borrowFunction.isOk
+#guard !(doc.borrowView fun f => {scalar f with argument := fun _ => some .bool}).isOk
+#guard !(doc.borrowView fun f => {scalar f with associated := fun _ _ => none}).isOk
+#guard !(doc.borrowView fun f => {refs f with extra := #[]}).isOk
+#guard !(doc.borrowView fun f => {refs f with extra := #[.param 0]}).isOk
+#guard ((rust_open% "open/growing.json").borrowView scalar).toOption.any fun ⟨fs⟩ =>
+  fs.all fun f => f.types.contains .borrowFamily
+
+-- A length binder is in bounds but cannot be used as the pointee of T.
+#guard doc.bodies[3]?.any fun f => f.types.any fun t =>
+  match t.shape? with
+  | some (.arrayParam _ n) =>
+    let arg := fun (p : Nat) => some (if p == 0 then Rust.MIR.Ty.ref .Mut n else .constArg 2)
+    !(f.borrowFunction {scalar f with argument := arg}).isOk
+  | _ => false
+
+-- Indirect, possibly uninitialized and dynamically typed payloads move
+-- as families. Scalar payloads still need no reference path.
+def buffers := rust_open% "open/buffers.json"
+#guard buffers.bodies.map (·.name) == #["buffer","storage","object","nested_buffer","slice_buffer"]
+#guard (buffers.borrowView scalar).toOption.any fun ⟨fs⟩ =>
+  (fs.take 2).all fun f => fieldsOf f 0 == some [] && routesAt f {} 0 == some []
+
+def owners := ((buffers.borrowView refs).toOption.get (by decide +kernel)).functions
+#guard owners.all fun f => (registerShape f 0).any fun xs =>
+  xs.length == 1 && xs.all fun x => x.family.isSome && x.mutable
+
+def lastUse (last : Bool) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives _ := True
+  info := {moved := fun b k => last && b == 0 && k == 0}
+
+-- Rustc optimizes the boxed trait object's last use to Copy. Omitting
+-- the move cannot authorize duplication of the hidden family.
+def ownerFacts (i : Nat) := lastUse (i == 2)
+example (f) : ¬ Rust.BorrowSafe ((lastUse false).source owners 2 (some f)) f := by
+  rintro ⟨g,⟨⟨_,root,rows⟩,_⟩,_⟩
+  obtain ⟨_,_,_,_,_,_,_,routes,_⟩ := rows 0 root
+  change ((lastUse false).project owners 2).metadata.routes 0 = some _ at routes
+  have absent : ((lastUse false).project owners 2).metadata.routes 0 = none := by decide +kernel
+  rw [absent] at routes
+  contradiction
+#guard owners[1]?.any fun f => (projectPlace f ⟨1,#[.Field 0 0]⟩).isNone
+example (env) : OpenCrateCoverage owners env ownerFacts :=
+  open_coverage_of_source_checked _ _ (owned_coverage _ _ (by decide +kernel) (by intros; trivial)) env
+
+-- The count in the original MIR is slot zero. Both a known length and
+-- a const parameter produce one operand read and two shared origins.
+def repetitions := rust_open% "open/repeats.json"
+def shared (f : OpenItem) : BorrowArgs := {refs f with
+  argument := fun i => if i == 0 then some (.ref .Not f.types.size) else some (.constArg 2)}
+def repeated := ((repetitions.borrowView shared).toOption.get (by decide +kernel)).functions
+#guard repeated.all fun f => routesAt f {} 0 == some [(0,
+  ⟨[⟨(0,[]),false⟩],(1,[]),[((0,[]),(1,elementSlot 0)),((0,[]),(1,elementSlot 1))],[],[],[]⟩)]
+
+-- Reuse the same unspecialized splat body at other lengths. There is
+-- no reference route for an empty result.
+private def splatLinks (n : Nat) : Option Nat := do
+  let f ← repetitions.bodies[1]?
+  let arg := fun p => if p == 1 then some (Rust.MIR.Ty.constArg n) else (shared f).argument p
+  let src ← (f.borrowFunction {shared f with argument := arg}).toOption
+  return (← routesAt src {} 0).foldl (fun k pair => k + pair.2.links.length) 0
+#guard splatLinks 0 == some 0 && splatLinks 3 == some 3
+example (env) : OpenCrateCoverage repeated env (fun _ => lastUse true) :=
+  open_coverage_of_source_checked _ _ (owned_coverage _ _ (by decide +kernel) (by intros; trivial)) env
+
+-- A hypothetical exclusive substitution for Copy cannot split the origin.
+#guard (repetitions.borrowView refs).toOption.any fun ⟨fs⟩ =>
+  !checkTransfers fs (fun _ => lastUse true)
+
+end OpenArguments

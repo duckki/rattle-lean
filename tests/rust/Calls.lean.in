@@ -1,0 +1,169 @@
+-- Local: Explicit contracts for field exchanges and repeated slice calls on Rust 1.100.1.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.BorrowSafety.Routes
+import Checks.RustBounds
+
+namespace CallEffects
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Tests.Rust.Bounds
+set_option maxHeartbeats 4000000
+
+private def crate := rust_crate% "cell-effects.json"
+private def driver := crate[0]'(by decide +kernel)
+private def lamps := crate[2]'(by decide +kernel)
+private def port (j : Nat) : Slot := (0,.behind :: field j)
+
+private def rotate : CallSummary where
+  returns := []
+  installs := [(port 1,port 0),(port 0,port 1)]
+
+private def ports (summary : CallSummary) : BorrowInfo where
+  call b id := if b == 0 && id == 1 then some summary else none
+  moved b n := b == 0 && n == 0
+  regions := {region := fun (_,p) => if p.isEmpty then none else some 1}
+
+private def turn : Route :=
+  ⟨
+    [⟨(0,[]),true⟩],(2,[]),[],[
+      (port 1,.install (port 0)),(port 0,.install (port 1))
+    ],[],[]
+  ⟩
+
+example : routesAt driver (ports rotate) 0 = some [(0,turn)] := by decide +kernel
+
+-- Missing contracts, duplicate writes, an invented field and writing
+-- to the parameter binding itself all fail projection.
+example
+    : routesAt driver {} 0 = none
+      ∧ routesAt driver
+          (ports {rotate with installs := [(port 1,port 0),(port 1,port 0)]}) 0
+        = none
+      ∧ routesAt driver (ports {rotate with installs := [(port 2,port 0)]}) 0 = none
+      ∧ routesAt driver (ports {rotate with installs := [(port 1,(0,[]))]}) 0 = none := by
+  decide +kernel
+
+-- Specialize the callee contract to station.0 = 0. The receiver is
+-- loaned twice. Each argument at offset 4 consumes a different child.
+private def selected : Path := .behind :: elementSlot 0
+
+private def replace : CallSummary where
+  returns := [((0,selected),[])]
+  installs := [((2,[]),(0,selected))]
+
+private def bank (summary : CallSummary) : BorrowInfo where
+  call _ id := if id == 3 then some summary else none
+  indices := .pattern 1 0
+  reborrows := [1,3]
+  moved _ n := n == 4 || n == 6
+
+private def change (receiver pos lamp result : Nat) : Route :=
+  ⟨
+    [⟨(receiver,[]),true⟩,⟨(pos,[]),true⟩,⟨(lamp,[]),true⟩],(result,[]),
+    [((receiver,selected),(result,[]))],[((lamp,[]),.install (receiver,selected))],[],[]
+  ⟩
+
+private def visit (n : Nat) : List Step :=
+  [
+    .borrow ⟨0,6 + n,1 + 2 * n,field 1 ++ [.behind],true⟩,
+    .read 0 (field 0) false,
+    .write (4 + n) [],
+    .route (if n == 0 then change 6 4 1 3 else change 7 5 3 2),
+    .finish 0 (1 + 2 * n)
+  ]
+
+example
+    : sourceEvents lamps (bank replace) 0 = some ((visit 0).flatMap Step.source,[1])
+      ∧ sourceEvents lamps (bank replace) 1 = some ((visit 1).flatMap Step.source,[2])
+      ∧ routesAt lamps (bank replace) 0 = some (routing (visit 0) 0)
+      ∧ routesAt lamps (bank replace) 1 = some (routing (visit 1) 0) := by
+  decide +kernel
+
+example
+    : routesAt lamps (bank {replace with returns := []}) 0 = none
+      ∧ routesAt lamps (bank {replace with statics := [field 1]}) 0 = none
+      ∧ routesAt lamps {bank replace with reborrows := []} 0 = none
+      ∧ sourceEvents lamps {bank replace with reborrows := [1,1]} 0 = none
+      ∧ sourceEvents lamps {bank replace with reborrows := [2]} 0 = none
+      ∧ sourceEvents lamps {bank replace with reborrows := [5]} 0 = none := by
+  decide +kernel
+
+private def evidence (info : BorrowInfo) : BorrowEvidence where
+  info := info
+  permissions _ _ := ⟨False,False⟩
+  outlives _ := False
+
+-- Both calls use the selected element of the same input. The old lamp
+-- travels through the first result and back into the station. The spare
+-- becomes the second result. Neither loan remains in the final origins.
+private def socket : Slot := (0,field 1 ++ selected)
+private def initialBank := initialAt ((evidence (bank replace)).source crate 2) 2
+private def halfway := (visit 0).foldl Flow.update initialBank
+private def finalBank := (visit 1).foldl Flow.update halfway
+
+example
+    : halfway.lookup socket = some ⟨some (.input (1,[])),[],true⟩
+      ∧ halfway.lookup (3,[]) = some ⟨some (.input socket),[],true⟩
+      ∧ finalBank.lookup socket = some ⟨some (.input socket),[],true⟩
+      ∧ finalBank.lookup (2,[]) = some ⟨some (.input (1,[])),[],true⟩ := by
+  exact ⟨rfl,rfl,rfl,rfl⟩
+
+private def s := (evidence (ports rotate)).source crate 0
+private def f := (linkedFunction crate 0).get (by decide +kernel)
+private def env := initialAt s 1
+private def orig (a : Slot) : Origin := ⟨some (.input a),[],true⟩
+
+private theorem legal : CanRoute s env turn := by
+  have ready (a) : Ready env (orig a) := ⟨rfl,by simp [orig]⟩
+  have outer : ViaSlot s env (0,[]) true :=
+    ⟨orig (0,[]),true,rfl,ready _,rfl,id⟩
+  refine ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [turn],by simp [turn],?_⟩
+  · intro a h
+    obtain rfl := List.mem_singleton.mp h
+    rw [OperandOk,ite_eq_left (by decide +kernel)]
+    refine ⟨trivial,?_⟩
+    intro v mem
+    have layout : s.components (0,[]) =
+        [((0,[]),true),(port 0,false),(port 1,false)] := by decide +kernel
+    rw [layout] at mem
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+    rcases mem with rfl|rfl|rfl
+    · exact ⟨⟨orig (0,[]),true,rfl,ready _,rfl,by simp⟩,by simp⟩
+    · exact ⟨⟨orig (port 0),false,rfl,ready _,rfl,by simp⟩,by simp⟩
+    · exact ⟨⟨orig (port 1),false,rfl,ready _,rfl,by simp⟩,by simp⟩
+  · simp [show s.components turn.dest = [] by decide +kernel]
+  · intro v req mem
+    simp [turn] at mem
+    rcases mem with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
+    all_goals
+      refine ⟨⟨_,.head _,by decide⟩,by decide,.head _,by simp [turn],
+        ⟨by decide,by intro o h; contradiction⟩,⟨outer,trivial⟩,.inl ⟨(0,[]),rfl⟩,
+        false,1,.input _,rfl,rfl,rfl,⟨[],rfl,rfl⟩,⟨1,rfl,.refl _⟩,?_,?_,by simp⟩
+      · simp [turn,port,field]
+      · first
+        | rw [show s.components (port 0) = [(port 0,false)] by decide +kernel]
+        | rw [show s.components (port 1) = [(port 1,false)] by decide +kernel]
+        simp [turn,port,field]
+
+theorem hand_off : Rust.BorrowSafe s f := by
+  have arity : f.parameters.length = 1 := by decide +kernel
+  refine indexed
+    (xs := [.route turn])
+    (ys := [])
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by simp)
+    (by simp)
+    (by rw [arity]; simp; decide +kernel)
+    ?_ ?_
+  · rw [Flow.initial,arity]
+    exact ⟨legal,trivial⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    | 1 | 2 | _ + 3 => trivial
+
+end CallEffects

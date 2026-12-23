@@ -9,15 +9,6 @@ namespace Rust.Coverage
 open Rattle.Language (Function Local local_types)
 open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
 
-abbrev Traces := Local → List Use
-
-/-- The source correspondence mentions only original events. Compiler
-    temporaries must be accounted for when the body uses them. -/
-def SourcePath (src : Source) (f : Function) (traces : Traces) :=
-  ∃ raw,
-    Walk (src.accesses f) 0 raw
-    ∧ ∀ i, i < (local_types f).length → onLocal i raw = traces i
-
 /-- Once a whole binding loses its value, its next use (if any)
     must initialize it. Loan ends and further storage boundaries
     between value accesses cannot restore initialization. -/

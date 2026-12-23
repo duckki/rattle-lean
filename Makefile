@@ -37,7 +37,7 @@ verify: audit coverage reference-tests differential
 
 .PHONY: rust-check
 rust-check: rust-import-check
-	lake build Rust Rust.Tools.Import Checks.Lowering Checks.Rust Checks.RustBorrow Checks.RustPlaces Checks.RustRoutes Checks.RustComponents Checks.RustEntry Checks.RustStorage Checks.RustControl Checks.RustEdges Checks.RustCoverage Checks.RustUniversal Checks.RustFresh Checks.RustFlags Checks.RustExclusiveTree Checks.RustStoreLoop Checks.RustIndex Checks.RustAnTT Checks.RustStructural Checks.RustCompatibility Checks.Resources
+	lake build Rust Rust.Tools.Import Checks.Lowering Checks.Rust Checks.RustBorrow Checks.RustPlaces Checks.RustRoutes Checks.RustComponents Checks.RustEntry Checks.RustEffects Checks.RustStorage Checks.RustControl Checks.RustTyping Checks.RustEdges Checks.RustCoverage Checks.RustUniversal Checks.RustFresh Checks.RustFlags Checks.RustExclusiveTree Checks.RustStoreLoop Checks.RustIndex Checks.RustAnTT Checks.RustStructural Checks.RustCompatibility Checks.Resources
 	python3 tools/check_rust_mir.py
 
 .PHONY: rust-typed-check
@@ -49,7 +49,7 @@ rust-exporter:
 	RUSTC_BOOTSTRAP=mir_export cargo +$(shell cat tests/rust/rust-toolchain) build --locked --manifest-path tools/mir-export/Cargo.toml --target-dir build/mir-export
 
 rust-import-check: rust-exporter
-	lake build Rust Rust.Tools.Import Rust.Proofs.Embedding.Import Rust.Translation.Projection.Import Checks.Rust
+	lake build Rust Rust.Tools.Import Rust.Proofs Checks.Rust Checks.RustBounds
 	python3 tools/check_rust_import.py
 
 .PHONY: rust-typed-reference

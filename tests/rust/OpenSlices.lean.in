@@ -1,0 +1,834 @@
+-- Local: Check all paths through the indexed rustc slice read and write, including panic.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.Storage.Products
+import Rust.Proofs.Coverage.Owned
+import Rust.Proofs.Compatibility.RuntimeEntry
+
+namespace OpenSlices
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
+open Rattle.Language Rattle.Sep.Statements Rattle.Denotation
+open Rust.References Rust.Storage Rust.Transfers Rust.Compatibility
+
+set_option maxHeartbeats 4000000
+
+private def doc := rust_open% "open/slices.json"
+#guard doc.bodies.map (·.name) == #["read","write"]
+private def c := (doc.borrowView.toOption.get (by decide +kernel)).functions
+private def facts (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨True,False⟩
+  outlives _ := False
+
+private def env (_ : Nat) : Rust.Structural.Interface where
+  first := 2
+  table := ⟨[],[],[],[.scalar (.int .u32),.scalar .bool,.scalar .usize,.named 7 ⟨[],[]⟩,.named 50 ⟨[],[1]⟩],5⟩
+  word := 0
+  wordType := rfl
+  result := 4
+  ty := fun t => if t == 1 then 3 else if t == 2 then 2 else 1
+  tempType := fun k => match k.atSite.block,k.atSite.statementIndex,k.port with
+                        | _,_,.status => 4
+                        | 0,0,.input _ => 3
+                        | 0,0,.output | 0,1,.input _ | _,_,.index _ => 2
+                        | _,_,_ => 1
+  projectionType := fun _ i => if i == 0 then 3 else 1
+  repeatCount := id
+  staticId := id
+  checks := fun _ => false
+  boolean := 1
+  float := fun _ => false
+  primitive := fun _ _ => .direct 52 ⟨[],[]⟩
+  resolve := fun _ _ => none
+
+private def mir := c[0]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir env).get (by decide +kernel)
+private def fn := (translated.lower[0]?.join).get (by decide +kernel)
+private def src := (facts 0).source c 0 (some fn)
+private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
+
+private def metadata : Route := ⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[]⟩
+private def start : List Step :=
+  [.route metadata,.read 1 [] false,.read 3 [] false,.write 4 [],.read 4 [] true]
+private def finish : List Step :=
+  [.read 1 [] false,.read 0 [.behind,.left] false,.write 2 [],.read 2 [] true]
+private def graph : Graph Step
+  | 0 => some (start,[1])
+  | 1 => some (finish,[])
+  | _ => none
+
+private theorem arity : fn.parameters.length = 2 := by decide +kernel
+private theorem first : src.accesses fn 0 = some (start.flatMap Step.source,[1]) := by decide +kernel
+private theorem last : src.accesses fn 1 = some (finish.flatMap Step.source,[]) := by decide +kernel
+private theorem borrow : Rust.BorrowSafe src fn := by
+  refine ⟨graph,linear_checks (xs := start ++ finish) ?_ ?_ ?_ ?_⟩
+  · have size : (local_types fn).length = 28 := by decide +kernel
+    refine ⟨fun i => i = 0 ∨ i = 1,.inl rfl,?_⟩
+    rintro _ (rfl | rfl)
+    · refine ⟨start,[1],rfl,first,by simp,?_,by simp [start],by decide +kernel,?_⟩
+      · intro i u mem
+        simp [Step.events,start,metadata,Route.events,Input.event] at mem
+        grind
+      · simp
+    refine ⟨finish,[],rfl,last,by simp,?_,by simp [finish],by decide +kernel,?_⟩
+    · intro i u mem
+      simp [Step.events,finish] at mem
+      grind
+    · intro _ h
+      have absent : src.contains fn.parameters.length [] = false := by decide +kernel
+      rw [absent] at h
+      contradiction
+  · let o : Flow.Origin := ⟨some (.input (0,[])),[],true⟩
+    have orig : (initialAt src 2).lookup (0,[]) = some o := by
+      simp [initialAt,o,show src.kind (0,[]) = some false by decide +kernel]
+    have via : ViaSlot src (initialAt src 2) (0,[]) false :=
+      ⟨o,false,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun h => h⟩
+    unfold Flow.initial
+    rw [arity]
+    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,by simp [metadata],by simp [metadata],
+        by simp [metadata]⟩,?_,?_,?_,?_,?_,?_,?_,?_,trivial⟩
+    · intro op mem
+      cases List.mem_singleton.mp mem
+      rw [OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨trivial,?_⟩
+      intro item h
+      change _ ∈ src.components (0,[]) at h
+      rw [show src.components (0,[]) = [((0,[]),false)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨via,fun _ _ => rfl⟩
+    · rw [show src.components metadata.dest = [] by decide +kernel]
+      simp
+    all_goals
+      first
+      | exact ⟨by decide +kernel,trivial⟩
+      | rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+        first
+        | exact ⟨by decide +kernel,trivial⟩
+        | exact ⟨by decide +kernel,via,trivial⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 | 1 =>
+      exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,
+        ⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 2 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | _ + 5 => trivial
+  · intro ys path
+    cases path with
+    | stop get sub =>
+        cases get
+        exact sub.trans ⟨finish,rfl⟩
+    | edge get mem rest =>
+        cases get
+        obtain rfl := List.mem_singleton.mp mem
+        cases rest with
+        | stop get sub =>
+            cases get
+            obtain ⟨zs,eq⟩ := sub
+            exact ⟨zs,congrArg (start ++ ·) eq⟩
+        | edge get mem => cases get; contradiction
+
+private def access : SliceAccess :=
+  ⟨1,0,9,22,20,26,.deref (.copy 17) .usize,.deref (.copy 16) (.generic 3),.bool⟩
+private def test : Body :=
+  .assign 3 (.load access.header) ⨾ .call 4 (.function 83 []) [.copy 3] ⨾
+  .store (.deref (.copy 18) .usize) (.copy 4) ⨾
+  .assign 5 (.load access.input) ⨾ .assign 6 (.load (.deref (.copy 18) .usize)) ⨾
+  .assign 7 (.binary .lt .usize (.copy 5) (.copy 6)) ⨾
+  .store (.deref (.copy 19) .bool) (.copy 7) ⨾
+  .assign 8 (.load (.deref (.copy 19) .bool)) ⨾
+  .cond (.copy 8) (toBlock 2 1 ⨾ .skip) (propagate 14 (.generic 4)) ⨾ .skip
+
+private def load (tail : Body) := access.prepare (.assign 10 (.load access.place) ⨾ tail)
+private def readResult : Body :=
+  load (.assign 11 (.operand (.copy 10)) ⨾ .store (.deref (.copy 15) .bool) (.copy 11) ⨾
+    report 15 12 13 .bool (.generic 4))
+
+private def arms := Arms.arm [0] test (.arm [1] readResult (.otherwise (.unreachable ⨾ .skip)))
+private theorem body : fn.body = (frame.plan mir.body.basicBlocks.toList arms).body := by decide +kernel
+
+private def decls : Declarations :=
+  ⟨x86_64,⟨8⟩,fun i => if i = 7 ∨ i = 8 then some sliceRefDef else if i = 50 then some optionDef else none,fun _ => none,0,fun _ => none⟩
+private abbrev ptr := Concrete.scalar .non_null
+private abbrev bit := Concrete.scalar .bool
+private abbrev word := Concrete.scalar (.int .u64)
+private def slice (exclusive : Bool) := Concrete.instance_of (if exclusive then 8 else 7) (to_args [])
+private def parts : List Field := [⟨0,layout_for decls ptr⟩,⟨8,layout_for decls word⟩]
+private def number (n : Nat) : Rust.Storage.Origin := .known (.int .u64 (.pos n))
+private def origins (exclusive : Bool) (k n : Nat) : Sources
+  | 0 => .product decls (slice exclusive) [ptr,word] [.root 0,number n]
+  | 1 => number k
+  | _ => .value
+-- Spilling the pair preserves both the pointer's provenance and the length.
+private theorem spill (exclusive : Bool) (k n : Nat) :
+    Stores decls (slice exclusive) (origins exclusive k n 0) := by
+  let sh := (shape_of decls (slice exclusive)).get (by cases exclusive <;> decide +kernel)
+  have layout : layout_for decls (slice exclusive) = aggregate_layout decls.target
+      (slice exclusive) sh := by cases exclusive <;> rfl
+  change Write.RoundTrip (layout_for decls (slice exclusive))
+  rw [layout]
+  refine Write.product_roundtrip (fs := parts) (by cases exclusive <;> rfl)
+    (by cases exclusive <;> rfl) (by cases exclusive <;> rfl) (by cases exclusive <;> rfl) ?_ ?_ ?_
+  · intro f h
+    simp [parts] at h
+    rcases h with rfl|rfl <;> cases exclusive <;> decide +kernel
+  · refine List.pairwise_cons.mpr ⟨?_,by simp⟩
+    intro f h i _
+    cases List.mem_singleton.mp h
+    change in_range (range 0 8) (8+i) = false
+    simp [in_range,range,end_of,leb,ltb]
+    exact Bool.eq_false_iff.mpr (fun h => by have := Nat.blt_eq.mp h; omega)
+  · intro f h
+    simp [parts] at h
+    rcases h with rfl|rfl
+    · exact Write.pointer_roundtrip x86_64 1
+    · exact Write.usize_roundtrip x86_64
+
+private theorem components {F : Frame decls} {exclusive : Bool} {homes : Homes}
+    {st : Sources} {a n : Nat}
+    (header : concrete (context_for F) (.generic 3) = some (slice exclusive))
+    (member : (0,a,slice exclusive) ∈ homes)
+    (stored : st 0 = .product decls (slice exclusive) [ptr,word] [.root 0,number n]) :
+    Selection F homes st 0 (.field_of (.deref (.copy a) (.generic 3)) 0 1)
+        (field 1) word (number n) ∧
+      Selection F homes st 0 (.field_of (.deref (.copy a) (.generic 3)) 0 0)
+        (field 0) ptr (.root 0) := by
+  let sh := (shape_of decls (slice exclusive)).get (by cases exclusive <;> decide +kernel)
+  have rep : layout_for decls (slice exclusive) = aggregate_layout decls.target
+      (slice exclusive) sh := by cases exclusive <;> rfl
+  have shape : shape_of decls (slice exclusive) = some sh := by cases exclusive <;> rfl
+  have layout : HasLayout decls (slice exclusive) := by cases exclusive <;> rfl
+  have fields : sh.variants = [parts] := by cases exclusive <;> rfl
+  have types : variants_of decls (slice exclusive) = some [[ptr,word]] := by cases exclusive <;> rfl
+  have inside : sh.align = 8 ∧ sh.size = 16 := by cases exclusive <;> exact ⟨rfl,rfl⟩
+  constructor
+  · refine .field (a := a) (parent := slice exclusive) member
+      (.fieldOf (part := ⟨8,layout_for decls word⟩) (.base header) layout shape fields rfl types rfl) ?_
+    rw [stored]
+    exact PartOf.product (types := [ptr,word]) (os := [.root 0,number n]) (n := 1)
+      (fields := parts) (part := ⟨8,layout_for decls word⟩) rep (by rw [fields]; rfl) rfl rfl rfl rfl
+      (by rw [inside.2]; decide +kernel)
+      (by rw [inside.1]; change ∀ a : Nat, a % 8 = 0 → (a+8) % 8 = 0; omega)
+      (ReadsWithin.integer x86_64 .u64)
+  · refine .field (a := a) (parent := slice exclusive) member
+      (.fieldOf (part := ⟨0,layout_for decls ptr⟩) (.base header) layout shape fields rfl types rfl) ?_
+    rw [stored]
+    exact PartOf.product (types := [ptr,word]) (os := [.root 0,number n]) (n := 0)
+      (fields := parts) (part := ⟨0,layout_for decls ptr⟩) rep (by rw [fields]; rfl) rfl rfl rfl rfl
+      (by rw [inside.2]; decide +kernel)
+      (by rw [inside.1]; exact fun _ h => h) (ReadsWithin.pointer x86_64 1)
+
+private def status := Concrete.instance_of 50 (to_args [bit])
+private def inst := [some (.scalar (.int .u32)),some bit,some word,some (slice false),some status]
+private def types : Nat → Concrete
+  | 1 => slice false
+  | 2 | 3 => word
+  | _ => bit
+
+private def homes : Homes :=
+  [(4,19,bit),(3,18,word),(1,17,word),(0,16,slice false),(2,15,bit)]
+
+-- Only the elements in the actual slice are supplied. The index can be arbitrary.
+private def parameters (exclusive : Bool) (k n : Nat) : Parameters where
+  args := {
+    roots := [0]
+    cap _ := exclusive
+    fields _ := (List.range n).map fun i => (i,bit)
+    calls callee ps d := callee = ⟨83,[]⟩ ∧ ps = [slice exclusive] ∧ d = word
+    returns _ := .component 0 1
+  }
+  taken := [0,1]
+  component _ := (0,[])
+  sources := origins exclusive k n
+
+-- Each argument is interpreted independently. The header alone supplies
+-- the footprint. The index holder reveals a number with no relation to it.
+private def headerArg {C : Type} (exclusive : Bool) (P : Nat → Value → Pred C)
+    (v : Value) : Pred C :=
+  someA fun (n : Nat) => someA fun (p : Pointer) =>
+    given (v = .aggregate (slice exclusive) 0 (to_values [.ptr p,.int .u64 (.pos n)]) ∧
+      HasType decls ptr (.ptr p) ∧ HasType decls word (.int .u64 (.pos n))) (P n (.ptr p))
+
+private def indexArg {C : Type} (v : Value) : Pred C :=
+  given (∃ k, v = .int .u64 (.pos k)) emp
+
+private theorem inputs {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C} {P : Nat → Value → Pred C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {s : Checker.State} {around : Around} {f : Language.Function} {exclusive : Bool}
+    (frameOk : FrameMatches Z s around f)
+    (header : ReferenceTo Z s 0 (headerArg exclusive P))
+    (index : ReferenceTo Z s 1 indexArg)
+    (own : ∀ n, Footprint decls (P n) exclusive ((List.range n).map fun i => (i,bit)))
+    (post : ∀ n p w, HasType decls Z.typing.frame.result w →
+      Entails (P n (.ptr p) ∗ Z.typing.carried)
+        ((Rattle.Typing.activation (Stored.setting interpret decls claims contracts) Z.typing).post w)) :
+    ParameterFamily Z s around f [0,1] (fun kn : Nat × Nat => parameters exclusive kn.1 kn.2)
+      (fun i => if i = 0 then headerArg exclusive P else indexArg) (fun kn _ => P kn.2) := by
+  refine ⟨⟨frameOk,fun _ => rfl,?_,?_,?_⟩,?_⟩
+  · intro i h
+    simp at h
+    rcases h with rfl | rfl
+    · exact header
+    · exact index
+  · intro values
+    change Entails (headerArg exclusive P (values 0) ∗ indexArg (values 1) ∗ emp) _
+    rw [sep_emp (indexArg _)]
+    rintro view bank ⟨a,b,join,⟨n,p,⟨value,hp,hn⟩,bytes⟩,⟨⟨k,hk⟩,_⟩⟩
+    refine ⟨(k,n),fun _ => p,?_,?_⟩
+    · intro i h
+      simp at h
+      rcases h with rfl | rfl
+      · refine ⟨[.ptr p,.int .u64 (.pos n)],value,.cons hp (.cons hn .nil),?_⟩
+        intro j o get
+        match j with
+        | 0 => cases get; exact ⟨_,rfl,rfl⟩
+        | 1 => cases get; exact ⟨_,rfl,rfl⟩
+        | _+2 => contradiction
+      · exact hk
+    · exact ⟨a,b,join,bytes,trivial⟩
+  · exact fun kn _ _ => own kn.2
+  · intro kn base w hw
+    simpa [parameters,bundle] using post kn.2 (base 0) w hw
+
+private theorem signatureOk {F : Frame decls} {src : Source} {fn : Language.Function}
+    {exclusive : Bool} {k n : Nat} (arity : fn.parameters.length = 2)
+    (header : local_type F 0 = some (slice exclusive)) (index : local_type F 1 = some word)
+    (kind : src.kind (0,[]) = some exclusive) (fields0 : src.fields 0 = [])
+    (noRef : src.reference 1 = none) (fields1 : src.fields 1 = []) :
+    (parameters exclusive k n).Matches F src fn := by
+  refine ⟨by simp [parameters],?_,by simp [parameters],by simp [parameters],?_,?_,?_,?_⟩
+  · intro i h
+    rw [arity]
+    simp [parameters] at h
+    rcases h with rfl | rfl <;> decide
+  · intro r h
+    exact ⟨.head _,kind⟩
+  · intro i h path cap get
+    rw [arity] at h
+    obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
+    · rw [Source.kind] at get
+      simp only [fields0] at get
+      cases path
+      · exact .head _
+      · contradiction
+    · rw [Source.kind] at get
+      simp [fields1,noRef] at get
+  · intro i h c ty
+    simp [parameters] at h
+    rcases h with rfl | rfl
+    · cases Option.some.inj (ty.symm.trans header)
+      exact spill exclusive k n
+    · cases Option.some.inj (ty.symm.trans index)
+      exact Write.usize_roundtrip x86_64
+  · intro i h
+    match i with
+    | 0 | 1 => simp [parameters] at h
+    | _+2 => rfl
+
+-- Even with a footprint at the requested offset, index = length fails.
+example {n : Nat} (F : Frame decls) (small : n < address_space decls.target) :
+    ¬ access.Typed F (parameters false n (n+1)).args homes (origins false n n)
+      0 bit (number n) (number n) := by
+  intro ok
+  have typed := word_typed (F := F) small
+  obtain ⟨i,j,e₁,e₂,bound,_⟩ := ok.bounds (fun _ => ⟨1,.no_provenance⟩) _ _
+    ⟨typed,rfl⟩ ⟨typed,rfl⟩
+  unfold usize_value at e₁ e₂
+  cases e₁
+  cases e₂
+  exact Nat.lt_irrefl _ bound
+
+private abbrev params := parameters false
+
+-- Pass the value facts across dispatch only on the successful assertion.
+private def afterTest (k n : Nat) :=
+  replace (replace (origins false k n) 3 (number n)) 4 (.known (.bool (decide (k < n))))
+
+private theorem keep (x : Nat) (h : x < 15 ∨ 19 < x) : Preserves homes x := by
+  intro i a t mem
+  simp [homes] at mem
+  grind
+
+private theorem typed {F : Frame decls} (k n : Nat) (locals : F.locals = local_types fn)
+    (env : F.environment = inst) (ret : F.result = status) :
+    Rust.FrameTyping F frame mir.body.basicBlocks.toList arms src fn (.structured (params k n)) := by
+  have reg (i : Nat) (c : Concrete)
+      (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
+      local_type F i = some c := by rw [local_type,locals,env]; exact h
+  have wordRT : Write.RoundTrip (layout_for decls word) := Write.usize_roundtrip x86_64
+  refine ⟨rfl,types,?_,?_,?_⟩
+  · have size : frame.locals = 5 := by decide +kernel
+    constructor
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+      all_goals rw [context_for,env]; decide +kernel
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+      all_goals rfl
+    · intro i h
+      rw [show frame.arity = 2 by decide +kernel] at h
+      obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
+      · exact Write.RoundTrip.storable (spill false k n)
+      · exact wordRT.storable
+  · exact signatureOk arity (reg 0 (slice false) (by decide +kernel)) (reg 1 word (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  rw [show mir.body.basicBlocks.toList.length = 2 by decide +kernel,
+    show bindings frame types = homes by decide +kernel,show frame.pc = 2 by decide +kernel]
+  have size : F.locals.length = 28 := by rw [locals]; decide +kernel
+  have result : concrete (context_for F) (.generic 4) = some F.result := by
+    rw [ret,context_for,env]; rfl
+  have header : concrete (context_for F) (.generic 3) = some (slice false) := by
+    rw [context_for,env]; rfl
+  refine ⟨fun j st => if j = 0 then st = origins false k n else k < n ∧ st = afterTest k n,
+    rfl,?_⟩
+  intro j _ events next lt _ get st incoming
+  change j < 2 at lt
+  rw [arity]
+  obtain rfl | rfl : j = 0 ∨ j = 1 := by omega
+  · cases Option.some.inj (first.symm.trans get)
+    change st = origins false k n at incoming
+    subst st
+    refine .assign (d := word) (params := [slice false]) (regs := [3])
+      (events := [(0,⟨[],.copy⟩)])
+      (before := fun tail => .assign 3 (.load access.header) ⨾ tail)
+      (op := fun tail => .call 4 (.function 83 []) [.copy 3] ⨾ tail)
+      (.load (move := false) (by rw [size]; decide) (.tail _ (.tail _ (.tail _ (.head _))))
+        (keep 3 (by decide)) (by simp) header rfl (reg 3 _ (by decide +kernel)) .nil)
+      (number n) (.tail _ (.head _)) (keep 4 (by decide)) rfl rfl wordRT
+      (reg 4 word (by decide +kernel))
+      (.invoke (callee := ⟨83,[]⟩) rfl (fun _ => rfl) (fun _ => rfl)
+        (.plain ⟨rfl,rfl,rfl⟩) (.component (D := decls) (c := slice false)
+          (types := [ptr,word]) (os := [.root 0,number n]) rfl rfl)) ?_
+    refine .assign (d := bit) (params := [word,word]) (regs := [5,6])
+      (events := [(1,⟨[],.copy⟩),(3,⟨[],.copy⟩)])
+      (before := fun tail => .assign 5 (.load access.input) ⨾
+        .assign 6 (.load (.deref (.copy 18) .usize)) ⨾ tail)
+      (op := fun tail => .assign 7 (.binary .lt .usize (.copy 5) (.copy 6)) ⨾ tail)
+      (.load (move := false) (by rw [size]; decide) (.tail _ (.tail _ (.head _)))
+        (keep 5 (by decide)) (by simp) rfl rfl (reg 5 _ (by decide +kernel))
+        (.load (move := false) (by rw [size]; decide) (.tail _ (.head _))
+          (keep 6 (by decide)) (by simp) rfl rfl (reg 6 _ (by decide +kernel)) .nil))
+      (.known (.bool (decide (k < n)))) (.head _) (keep 7 (by decide)) rfl rfl
+      (Write.bool_roundtrip x86_64) (reg 7 bit (by decide +kernel))
+      (.usizeLt (i := k) (n := n)) ?_
+    refine .assertLt (x := 8) (i := k) (n := n)
+      (before := fun tail => .assign 8 (.load (.deref (.copy 19) .bool)) ⨾ tail)
+      (.load (move := true) (by rw [size]; decide) (.head _)
+        (keep 8 (by decide)) (by simp) rfl rfl (reg 8 _ (by decide +kernel)) .nil) ?_ ?_
+    · intro bound
+      exact .jump (n := 1) (by decide) ⟨⟨1,by decide,rfl,by decide⟩,bound,rfl⟩
+    · intro _
+      refine .resume result ?_ ?_
+      · rw [ret]; exact reg 14 _ (by decide +kernel)
+      rw [ret]
+      let tag := (shape_of decls status).get (by decide +kernel)
+      exact Write.variant_typed (shape := tag) (fs := []) rfl rfl rfl rfl
+        (.inl (by decide +kernel)) .nil
+  · cases Option.some.inj (last.symm.trans get)
+    change k < n ∧ st = afterTest k n at incoming
+    obtain ⟨bound,rfl⟩ := incoming
+    have checked : access.Typed F (params k n).args homes (afterTest k n)
+        0 bit (number k) (number n) := by
+      have fields := components (homes := homes) (a := 16) (st := afterTest k n) (n := n)
+        header (.tail _ (.tail _ (.tail _ (.head _)))) rfl
+      refine ⟨by rw [size]; decide,by rw [size]; decide,
+        .whole (.tail _ (.tail _ (.head _))) rfl,fields.1,fields.2,?_,by decide +kernel,
+        reg 9 word (by decide +kernel),reg 22 word (by decide +kernel),
+        reg 20 ptr (by decide +kernel),reg 26 ptr (by decide +kernel),rfl,rfl,?_⟩
+      · intro x h
+        apply keep
+        simp [SliceAccess.scratch,access] at h
+        grind
+      · intro base v w hv hw
+        refine ⟨k,n,hv.2,hw.2,bound,?_⟩
+        change (k*1,bit) ∈ (List.range n).map (fun j => (j,bit))
+        rw [Nat.mul_one]
+        exact List.mem_map.mpr ⟨k,List.mem_range.mpr bound,rfl⟩
+    refine .assign (d := bit) (params := [bit]) (regs := [10])
+      (events := [(1,⟨[],.copy⟩),(0,⟨[.behind,.left],.copy⟩)])
+      (before := load) (op := fun tail => .assign 11 (.operand (.copy 10)) ⨾ tail)
+      (.slice (move := false) checked (by simp) (keep 10 (by decide))
+        (by simp) (reg 10 _ (by decide +kernel)) .nil)
+      .value (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) (keep 11 (by decide))
+      rfl rfl Write.bool_storable (reg 11 bit (by decide +kernel)) .copy ?_
+    refine .finish (by rw [size]; decide) (.tail _ (.tail _ (.tail _ (.tail _ (.head _)))))
+      rfl rfl (reg 12 bit (by decide +kernel)) result ?_ ?_
+    · rw [ret]; exact reg 13 _ (by decide +kernel)
+    rw [ret]
+    intro v hv
+    let tag := (shape_of decls status).get (by decide +kernel)
+    exact Write.variant_typed (shape := tag) (fs := [⟨0,layout_for decls bit⟩])
+      rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+
+/-- Both the checked access and the panic exit are safe for every index and length. -/
+theorem read_safe {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C} {P : Nat → Value → Pred C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+    (frameOk : FrameMatches Z s around fn)
+    (header : ReferenceTo Z s 0 (headerArg false P))
+    (index : ReferenceTo Z s 1 indexArg)
+    (own : ∀ n, Footprint decls (P n) false ((List.range n).map fun i => (i,bit)))
+    (post : ∀ n p w, HasType decls Z.typing.frame.result w →
+      Entails (P n (.ptr p) ∗ Z.typing.carried)
+        ((Rattle.Typing.activation (Stored.setting interpret decls claims contracts) Z.typing).post w))
+    (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment)
+    (lengthCall :
+      let S := Stored.setting interpret decls claims contracts
+      ∀ vs, ArgumentTypes decls [slice false] vs →
+        CallAt decls S.logic (Rattle.Typing.activation S Z.typing).claim
+          (.component 0 1) Z.typing.carried ⟨83,[]⟩ vs word) :
+    Rust.BorrowSafe src fn ∧
+    Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
+  have input := inputs frameOk header index own post
+  have same : Z.typing.frame.environment = inst :=
+    Option.some.inj (environment.symm.trans (by decide +kernel))
+  have ret := input.frame.result
+  rw [show fn.result = .generic 4 by decide +kernel,context_for,same] at ret
+  have result : Z.typing.frame.result = status := (Option.some.inj ret).symm
+  have program (k n : Nat) := (typed k n input.frame.locals same result).wellTyped
+    (b := mir.body) (env := {env 0 with first := doc.mir.size}) (by decide +kernel)
+    (input.frame.locals.trans (by decide +kernel)) (by decide +kernel) body
+  obtain ⟨g,checked⟩ := borrow
+  refine ⟨borrow,structured_cases (fun kn : Nat × Nat => program kn.1 kn.2) input
+    ?_ checked ?_⟩
+  · intro _
+    refine ⟨?_, fun _ h => nomatch h⟩
+    rintro _ _ _ ⟨rfl,rfl,rfl⟩
+    exact lengthCall
+  exact progress_of_order [0,1] (by decide +kernel)
+
+namespace Store
+
+private def facts (_ : Nat) : BorrowEvidence where
+  -- The mutable reference itself is neither copyable nor assignable.
+  permissions i path := ⟨i ≠ 0,.behind ∈ path⟩
+  outlives _ := False
+
+private def env (_ : Nat) : Rust.Structural.Interface where
+  first := 2
+  table := ⟨[],[],[],[.scalar (.int .u32),.scalar .bool,.scalar .usize,.named 8 ⟨[],[]⟩,.scalar .unit,.named 50 ⟨[],[4]⟩],6⟩
+  word := 0
+  wordType := rfl
+  result := 5
+  ty := fun t => if t == 0 then 4 else if t == 1 || t == 3 then 3 else if t == 2 then 2 else 1
+  tempType := fun k => match k.atSite.block,k.atSite.statementIndex,k.port with
+                        | _,_,.status => 5
+                        | 0,0,_ | 0,1,.input _ => 3
+                        | 0,1,.output | 0,2,.input _ | _,_,.index _ => 2
+                        | 1,1,.output => 4
+                        | _,_,_ => 1
+  projectionType := fun _ i => if i == 0 then 3 else 1
+  repeatCount := id
+  staticId := id
+  checks := fun _ => false
+  boolean := 1
+  float := fun _ => false
+  primitive := fun _ _ => .direct 52 ⟨[],[]⟩
+  resolve := fun _ _ => none
+
+private def mir := c[1]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir env).get (by decide +kernel)
+private def fn := (translated.lower[1]?.join).get (by decide +kernel)
+private def src := (facts 0).source c 1 (some fn)
+private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
+
+private def metadata : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[]⟩
+private def start : List Step :=
+  [.inspect 0 [],.write 3 [],.route metadata,.read 1 [] false,.read 4 [] false,.write 5 [],.read 5 [] true]
+private def finish : List Step :=
+  [.read 1 [] false,.write 0 [.behind,.left]]
+private def graph : Graph Step
+  | 0 => some (start,[1])
+  | 1 => some (finish,[])
+  | _ => none
+
+private theorem arity : fn.parameters.length = 2 := by decide +kernel
+private theorem first : src.accesses fn 0 = some (start.flatMap Step.source,[1]) := by decide +kernel
+private theorem last : src.accesses fn 1 = some (finish.flatMap Step.source,[]) := by decide +kernel
+private theorem borrow : Rust.BorrowSafe src fn := by
+  refine ⟨graph,linear_checks (xs := start ++ finish) ?_ ?_ ?_ ?_⟩
+  · have size : (local_types fn).length = 31 := by decide +kernel
+    refine ⟨fun i => i = 0 ∨ i = 1,.inl rfl,?_⟩
+    rintro _ (rfl | rfl)
+    · refine ⟨start,[1],rfl,first,by simp,?_,by simp [start],by decide +kernel,?_⟩
+      · intro i u mem
+        simp [Step.events,start,metadata,Route.events,Input.event] at mem
+        grind
+      · simp
+    refine ⟨finish,[],rfl,last,by simp,?_,by simp [finish],by decide +kernel,?_⟩
+    · intro i u mem
+      simp [Step.events,finish] at mem
+      grind
+    · intro _ h
+      have absent : src.contains fn.parameters.length [] = false := by decide +kernel
+      rw [absent] at h
+      contradiction
+  · let o : Flow.Origin := ⟨some (.input (0,[])),[],true⟩
+    have orig : (initialAt src 2).lookup (0,[]) = some o := by
+      simp [initialAt,o,show src.kind (0,[]) = some true by decide +kernel]
+    unfold Flow.initial
+    rw [arity]
+    refine ⟨?_,⟨by decide +kernel,trivial⟩,
+      ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [metadata],by simp [metadata],
+        by simp [metadata]⟩,?_,?_,?_,?_,?_,?_,trivial⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨trivial,?_⟩
+      intro item h
+      change _ ∈ src.components (0,[]) at h
+      rw [show src.components (0,[]) = [((0,[]),true)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨⟨o,true,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun _ => rfl⟩,by simp⟩
+    · intro op mem
+      cases List.mem_singleton.mp mem
+      rw [OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+    · rw [show src.components metadata.dest = [] by decide +kernel]
+      simp
+    all_goals
+      first
+      | exact ⟨by decide +kernel,⟨o,true,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun _ => rfl⟩,trivial⟩
+      | exact ⟨by decide +kernel,trivial⟩
+      | rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+        exact ⟨by decide +kernel,trivial⟩
+  · intro i _
+    rw [arity]
+    match i with
+    | 0 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,
+        ⟨.head _,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,
+        ⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | 2 => trivial
+    | 3 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 4 => exact ⟨⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,trivial⟩
+    | _ + 6 => trivial
+  · intro ys path
+    cases path with
+    | stop get sub =>
+        cases get
+        exact sub.trans ⟨finish,rfl⟩
+    | edge get mem rest =>
+        cases get
+        obtain rfl := List.mem_singleton.mp mem
+        cases rest with
+        | stop get sub =>
+            cases get
+            obtain ⟨zs,eq⟩ := sub
+            exact ⟨zs,congrArg (start ++ ·) eq⟩
+        | edge get mem => cases get; contradiction
+
+private def access : SliceAccess :=
+  ⟨1,0,13,25,23,29,.deref (.copy 19) .usize,.deref (.copy 18) (.generic 3),.bool⟩
+private def test : Body :=
+  transfer 18 20 3 4 (.generic 3) (
+    .assign 5 (.load (.deref (.copy 20) (.generic 3))) ⨾ .call 6 (.function 83 []) [.copy 5] ⨾
+    .store (.deref (.copy 21) .usize) (.copy 6) ⨾
+    .assign 7 (.load access.input) ⨾ .assign 8 (.load (.deref (.copy 21) .usize)) ⨾
+    .assign 9 (.binary .lt .usize (.copy 7) (.copy 8)) ⨾
+    .store (.deref (.copy 22) .bool) (.copy 9) ⨾
+    .assign 10 (.load (.deref (.copy 22) .bool)) ⨾
+    .cond (.copy 10) (toBlock 2 1 ⨾ .skip) (propagate 16 (.generic 5)) ⨾ .skip)
+
+private def writeResult : Body :=
+  .assign 11 (.operand (.constant .bool 1)) ⨾ .assign 12 (.operand (.copy 11)) ⨾
+  access.prepare (.store access.place (.copy 12) ⨾
+    .assign 14 (.operand (.constant .unit 0)) ⨾
+    .assign 15 (.construct (.generic 5) 1 [.copy 14]) ⨾
+    .return (.copy 15) ⨾ .skip)
+
+private def arms := Arms.arm [0] test (.arm [1] writeResult (.otherwise (.unreachable ⨾ .skip)))
+private theorem body : fn.body = (frame.plan mir.body.basicBlocks.toList arms).body := by decide +kernel
+
+private abbrev unitTy := Concrete.scalar .unit
+private def status := Concrete.instance_of 50 (to_args [unitTy])
+private def inst := [some (.scalar (.int .u32)),some bit,some word,some (slice true),some unitTy,some status]
+private def types : Nat → Concrete
+  | 0 => unitTy
+  | 1 | 3 => slice true
+  | 2 | 4 => word
+  | _ => bit
+
+private def homes : Homes :=
+  [(5,22,bit),(4,21,word),(3,20,slice true),(1,19,word),(0,18,slice true),(2,17,unitTy)]
+
+private abbrev params := parameters true
+
+-- Pass the value facts across dispatch only on the successful assertion.
+private def afterTest (k n : Nat) :=
+  replace (replace (replace (origins true k n) 3 (origins true k n 0)) 4 (number n)) 5 (.known (.bool (decide (k < n))))
+
+private theorem keep (x : Nat) (h : x < 17 ∨ 22 < x) : Preserves homes x := by
+  intro i a t mem
+  simp [homes] at mem
+  grind
+
+private theorem typed {F : Frame decls} (k n : Nat) (locals : F.locals = local_types fn)
+    (env : F.environment = inst) (ret : F.result = status) :
+    Rust.FrameTyping F frame mir.body.basicBlocks.toList arms src fn (.structured (params k n)) := by
+  have reg (i : Nat) (c : Concrete)
+      (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
+      local_type F i = some c := by rw [local_type,locals,env]; exact h
+  have wordRT : Write.RoundTrip (layout_for decls word) := Write.usize_roundtrip x86_64
+  refine ⟨rfl,types,?_,?_,?_⟩
+  · have size : frame.locals = 6 := by decide +kernel
+    constructor
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 := by omega
+      all_goals rw [context_for,env]; decide +kernel
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 := by omega
+      all_goals rfl
+    · intro i h
+      rw [show frame.arity = 2 by decide +kernel] at h
+      obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
+      · exact Write.RoundTrip.storable (spill true k n)
+      · exact wordRT.storable
+  · exact signatureOk arity (reg 0 (slice true) (by decide +kernel)) (reg 1 word (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  rw [show mir.body.basicBlocks.toList.length = 2 by decide +kernel,
+    show bindings frame types = homes by decide +kernel,show frame.pc = 2 by decide +kernel]
+  have size : F.locals.length = 31 := by rw [locals]; decide +kernel
+  have result : concrete (context_for F) (.generic 5) = some F.result := by
+    rw [ret,context_for,env]; rfl
+  have header : concrete (context_for F) (.generic 3) = some (slice true) := by
+    rw [context_for,env]; rfl
+  refine ⟨fun j st => if j = 0 then st = origins true k n else k < n ∧ st = afterTest k n,
+    rfl,?_⟩
+  intro j _ events next lt _ get st incoming
+  change j < 2 at lt
+  rw [arity]
+  obtain rfl | rfl : j = 0 ∨ j = 1 := by omega
+  · cases Option.some.inj (first.symm.trans get)
+    change st = origins true k n at incoming
+    subst st
+    -- The fake pointer is a temporary copy of the header, with no new loan.
+    refine .assign (d := slice true) (params := [slice true]) (regs := [3])
+      (events := [(0,⟨[],.inspect⟩)])
+      (before := fun tail => .assign 3 (.load access.header) ⨾ tail)
+      (op := fun tail => .assign 4 (.operand (.copy 3)) ⨾ tail)
+      (.observe (.inr rfl) (by rw [size]; decide)
+        (.whole (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) header)
+        (keep 3 (by decide)) (by simp) rfl (reg 3 _ (by decide +kernel)) .nil)
+      (origins true k n 0) (.tail _ (.tail _ (.head _))) (keep 4 (by decide)) header rfl
+      (spill true k n) (reg 4 (slice true) (by decide +kernel)) .copyFrom ?_
+    refine .assign (d := word) (params := [slice true]) (regs := [5])
+      (events := [(3,⟨[],.move⟩)])
+      (before := fun tail => .assign 5 (.load (.deref (.copy 20) (.generic 3))) ⨾ tail)
+      (op := fun tail => .call 6 (.function 83 []) [.copy 5] ⨾ tail)
+      (.load (move := true) (by rw [size]; decide) (.tail _ (.tail _ (.head _)))
+        (keep 5 (by decide)) (by simp) header rfl (reg 5 _ (by decide +kernel)) .nil)
+      (number n) (.tail _ (.head _)) (keep 6 (by decide)) rfl rfl wordRT
+      (reg 6 word (by decide +kernel))
+      (.invoke (callee := ⟨83,[]⟩) rfl (fun _ => rfl) (fun _ => rfl)
+        (.plain ⟨rfl,rfl,rfl⟩) (.component (D := decls) (c := slice true)
+          (types := [ptr,word]) (os := [.root 0,number n]) rfl rfl)) ?_
+    refine .assign (d := bit) (params := [word,word]) (regs := [7,8])
+      (events := [(1,⟨[],.copy⟩),(4,⟨[],.copy⟩)])
+      (before := fun tail => .assign 7 (.load access.input) ⨾
+        .assign 8 (.load (.deref (.copy 21) .usize)) ⨾ tail)
+      (op := fun tail => .assign 9 (.binary .lt .usize (.copy 7) (.copy 8)) ⨾ tail)
+      (.load (move := false) (by rw [size]; decide) (.tail _ (.tail _ (.tail _ (.head _))))
+        (keep 7 (by decide)) (by simp) rfl rfl (reg 7 _ (by decide +kernel))
+        (.load (move := false) (by rw [size]; decide) (.tail _ (.head _))
+          (keep 8 (by decide)) (by simp) rfl rfl (reg 8 _ (by decide +kernel)) .nil))
+      (.known (.bool (decide (k < n)))) (.head _) (keep 9 (by decide)) rfl rfl
+      (Write.bool_roundtrip x86_64) (reg 9 bit (by decide +kernel))
+      (.usizeLt (i := k) (n := n)) ?_
+    refine .assertLt (x := 10) (i := k) (n := n)
+      (before := fun tail => .assign 10 (.load (.deref (.copy 22) .bool)) ⨾ tail)
+      (.load (move := true) (by rw [size]; decide) (.head _)
+        (keep 10 (by decide)) (by simp) rfl rfl (reg 10 _ (by decide +kernel)) .nil) ?_ ?_
+    · intro bound
+      exact .jump (n := 1) (by decide) ⟨⟨1,by decide,rfl,by decide⟩,bound,rfl⟩
+    · intro _
+      refine .resume result ?_ ?_
+      · rw [ret]; exact reg 16 _ (by decide +kernel)
+      rw [ret]
+      let tag := (shape_of decls status).get (by decide +kernel)
+      exact Write.variant_typed (shape := tag) (fs := []) rfl rfl rfl rfl
+        (.inl (by decide +kernel)) .nil
+  · cases Option.some.inj (last.symm.trans get)
+    change k < n ∧ st = afterTest k n at incoming
+    obtain ⟨bound,rfl⟩ := incoming
+    have checked : access.Typed F (params k n).args homes (afterTest k n)
+        0 bit (number k) (number n) := by
+      have fields := components (homes := homes) (a := 18) (st := afterTest k n) (n := n)
+        header (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) rfl
+      refine ⟨by rw [size]; decide,by rw [size]; decide,
+        .whole (.tail _ (.tail _ (.tail _ (.head _)))) rfl,fields.1,fields.2,?_,by decide +kernel,
+        reg 13 word (by decide +kernel),reg 25 word (by decide +kernel),
+        reg 23 ptr (by decide +kernel),reg 29 ptr (by decide +kernel),rfl,rfl,?_⟩
+      · intro x h
+        apply keep
+        simp [SliceAccess.scratch,access] at h
+        grind
+      · intro base v w hv hw
+        refine ⟨k,n,hv.2,hw.2,bound,?_⟩
+        change (k*1,bit) ∈ (List.range n).map (fun j => (j,bit))
+        rw [Nat.mul_one]
+        exact List.mem_map.mpr ⟨k,List.mem_range.mpr bound,rfl⟩
+    refine .storeSlice (d := bit) (params := [bit]) (regs := [11]) (events := [])
+      (before := fun tail => .assign 11 (.operand (.constant .bool 1)) ⨾ tail)
+      (op := fun tail => .assign 12 (.operand (.copy 11)) ⨾ tail)
+      (.literal (v := .bool true) (keep 11 (by decide)) (by simp)
+        (reg 11 bit (by decide +kernel)) rfl ⟨rfl,_,rfl⟩ .nil)
+      checked rfl (keep 12 (by decide)) (by decide +kernel)
+      (reg 12 bit (by decide +kernel)) Write.bool_storable .copy ?_
+    refine .returnValue (params := [unitTy]) (regs := [14])
+      (before := fun tail => .assign 14 (.operand (.constant .unit 0)) ⨾ tail)
+      (op := fun tail => .assign 15 (.construct (.generic 5) 1 [.copy 14]) ⨾ tail)
+      (.literal (v := .unit) (keep 14 (by decide)) (by simp)
+        (reg 14 unitTy (by decide +kernel)) rfl ⟨rfl,_,rfl⟩ .nil)
+      (by rw [ret]; exact reg 15 _ (by decide +kernel)) (keep 15 (by decide))
+      (.construct result ?_)
+    rw [ret]
+    intro vs hv
+    let tag := (shape_of decls status).get (by decide +kernel)
+    exact Write.variant_typed (shape := tag) (fs := [⟨1,layout_for decls unitTy⟩])
+      rfl rfl rfl rfl (.inl (by decide +kernel)) hv
+
+/-- Both the indexed store and the panic exit are safe for every index and length. -/
+theorem write_safe {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C} {P : Nat → Value → Pred C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+    (frameOk : FrameMatches Z s around fn)
+    (header : ReferenceTo Z s 0 (headerArg true P))
+    (index : ReferenceTo Z s 1 indexArg)
+    (own : ∀ n, Footprint decls (P n) true ((List.range n).map fun i => (i,bit)))
+    (post : ∀ n p w, HasType decls Z.typing.frame.result w →
+      Entails (P n (.ptr p) ∗ Z.typing.carried)
+        ((Rattle.Typing.activation (Stored.setting interpret decls claims contracts) Z.typing).post w))
+    (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment)
+    (lengthCall :
+      let S := Stored.setting interpret decls claims contracts
+      ∀ vs, ArgumentTypes decls [slice true] vs →
+        CallAt decls S.logic (Rattle.Typing.activation S Z.typing).claim
+          (.component 0 1) Z.typing.carried ⟨83,[]⟩ vs word) :
+    Rust.BorrowSafe src fn ∧
+    Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
+  have input := inputs frameOk header index own post
+  have same : Z.typing.frame.environment = inst :=
+    Option.some.inj (environment.symm.trans (by decide +kernel))
+  have ret := input.frame.result
+  rw [show fn.result = .generic 5 by decide +kernel,context_for,same] at ret
+  have result : Z.typing.frame.result = status := (Option.some.inj ret).symm
+  have program (k n : Nat) := (typed k n input.frame.locals same result).wellTyped
+    (b := mir.body) (env := {env 0 with first := doc.mir.size}) (by decide +kernel)
+    (input.frame.locals.trans (by decide +kernel)) (by decide +kernel) body
+  obtain ⟨g,checked⟩ := borrow
+  refine ⟨borrow,structured_cases (fun kn : Nat × Nat => program kn.1 kn.2) input
+    ?_ checked ?_⟩
+  · intro _
+    refine ⟨?_, fun _ h => nomatch h⟩
+    rintro _ _ _ ⟨rfl,rfl,rfl⟩
+    exact lengthCall
+  exact progress_of_order [0,1] (by decide +kernel)
+
+end Store
+end OpenSlices

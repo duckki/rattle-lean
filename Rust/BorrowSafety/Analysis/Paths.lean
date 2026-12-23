@@ -49,3 +49,19 @@ def LifetimeBound (src : Source) (f : Function) (p : Path) (m : Bool) :=
   ∨ StaticRoute src f m
 
 end Rust.Borrow.Flow
+
+namespace Rust.Coverage
+open Rattle.Language (Local local_types)
+open Rust.Borrow.Places
+
+abbrev Traces := Local → List Use
+
+/-- The source correspondence mentions only original events. Compiler
+    temporaries must be accounted for when the body uses them. -/
+def SourcePath (src : Borrow.Flow.Source) (f : Rattle.Language.Function)
+    (traces : Traces) :=
+  ∃ raw,
+    Borrow.Flow.Walk (src.accesses f) 0 raw
+    ∧ ∀ i, i < (local_types f).length → onLocal i raw = traces i
+
+end Rust.Coverage

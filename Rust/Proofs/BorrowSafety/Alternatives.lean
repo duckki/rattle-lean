@@ -62,6 +62,50 @@ private theorem block_choice (rs : Transfers) (n : Nat) (r chosen : Route)
     exact ⟨_,List.mem_map.mpr ⟨_,List.mem_map.mpr ⟨row,inside,rfl⟩,rfl⟩⟩
   · exact ⟨_,List.mem_map.mpr ⟨(n,r),here,rfl⟩,List.mem_map.mpr ⟨chosen,member,rfl⟩⟩
 
+/-- A successful graph justifies every declared joint outcome on every
+    visit, with its own writes and result checked in the same environment. -/
+theorem every_branch (src : Source) (count : Nat) (cases : Cases)
+    (f : Rattle.Language.Function) (safe : Rust.BorrowSafe (src.branch count cases) f)
+    {b prior} (lt : b < count)
+    (path : Reaches ((src.branch count cases).accesses f) b prior) {rows row n chosen}
+    (raw : cases b = some rows) (inside : row ∈ rows) (found : (n,chosen) ∈ row)
+    : let graph := src.branch count cases
+      ∃ xs next before,
+        src.accesses f b = some (xs,next)
+        ∧ before.flatMap Step.source = prior ++ xs.take n
+        ∧ Follows graph f (Borrow.Flow.initial graph f) before
+        ∧ CanRoute graph (before.foldl Borrow.Flow.update (Borrow.Flow.initial graph f))
+            chosen := by
+  intro graph
+  obtain ⟨i,atIndex⟩ := List.mem_iff_getElem?.mp inside
+  have bound := (List.getElem?_eq_some_iff.mp atIndex).choose
+  have pos : 0 < count := Nat.zero_lt_of_lt lt
+  have high : ¬ alternative count b i < count := by
+    unfold alternative
+    rw [Nat.mul_succ]
+    omega
+  have base : alternative count b i % count = b := by
+    rw [alternative,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt lt]
+  have index : alternative count b i / count - 1 = i := by
+    rw [alternative,Nat.add_mul_div_left _ _ pos,Nat.div_eq_of_lt lt]
+    omega
+  let edges := (List.range (rows).length).map (alternative count b)
+  have entry : graph.accesses f b = some ([],edges) := by
+    have nonempty : rows ≠ [] := fun h => by rw [h] at inside; contradiction
+    simp [graph,Source.branch,branchRows,lt,raw,guard,nonempty,edges]
+  have reached : Reaches (graph.accesses f) (alternative count b i) prior := by
+    simpa using Reaches.edge path entry
+      (show alternative count b i ∈ edges from List.mem_map.mpr ⟨i,List.mem_range.mpr bound,rfl⟩)
+  have routes : graph.routes (alternative count b i) = some row := by
+    simp [graph,Source.branch,high,base,index,raw,atIndex]
+  obtain ⟨xs,next,before,get,history,flow,ok⟩ :=
+    reachable_route _ _ safe _ _ reached row routes n chosen found
+  simp only [Source.branch,branchRows,ite_eq_right high,base] at get
+  obtain ⟨⟨es,js⟩,raw,get⟩ := Option.bind_eq_some_iff.mp get
+  obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp get
+  cases Option.some.inj same
+  exact ⟨_,_,before,raw,history,flow,ok⟩
+
 /-- Every possible origin must justify its constraints after precisely
     the preceding accesses, including on subsequent visits to a loop. -/
 theorem all_selections
@@ -86,34 +130,8 @@ theorem all_selections
                               chosen := by
   intro src count f graph safe b prior lt path rs raw n r present chosen member
   obtain ⟨row,inside,found⟩ := block_choice rs n r chosen present member
-  obtain ⟨i,atIndex⟩ := List.mem_iff_getElem?.mp inside
-  have bound := (List.getElem?_eq_some_iff.mp atIndex).choose
-  have pos : 0 < count := Nat.zero_lt_of_lt lt
-  have high : ¬ alternative count b i < count := by
-    unfold alternative
-    rw [Nat.mul_succ]
-    omega
-  have base : alternative count b i % count = b := by
-    rw [alternative,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt lt]
-  have index : alternative count b i / count - 1 = i := by
-    rw [alternative,Nat.add_mul_div_left _ _ pos,Nat.div_eq_of_lt lt]
-    omega
-  let edges := (List.range (choices rs).length).map (alternative count b)
-  have entry : graph.accesses f b = some ([],edges) := by
-    have nonempty : choices rs ≠ [] := fun h => by rw [h] at inside; contradiction
-    simp [graph,Source.distinguish,Source.alternatives,lt,raw,guard,nonempty,edges]
-  have reached : Reaches (graph.accesses f) (alternative count b i) prior := by
-    simpa using Reaches.edge path entry
-      (show alternative count b i ∈ edges from List.mem_map.mpr ⟨i,List.mem_range.mpr bound,rfl⟩)
-  have routes : graph.routes (alternative count b i) = some row := by
-    simp [graph,Source.distinguish,high,base,index,raw,atIndex]
-  obtain ⟨xs,next,before,get,history,flow,ok⟩ :=
-    reachable_route _ _ safe _ _ reached row routes n chosen found
-  simp only [graph,Source.distinguish,Source.alternatives,ite_eq_right high,base] at get
-  obtain ⟨⟨es,js⟩,raw,get⟩ := Option.bind_eq_some_iff.mp get
-  obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp get
-  cases Option.some.inj same
-  exact ⟨_,_,before,raw,history,flow,ok⟩
+  exact every_branch src count src.selections f safe lt path
+    (by simp [Source.selections,raw]) inside found
 
 end Rust.Borrow.Flow
 
@@ -193,9 +211,9 @@ theorem untouched_input
             exact ⟨
               empty,
               by
-                simp only [update,writeThrough,same,route,miss,keep,ite_eq_right away,present]; rfl,
+                simp only [update,writeThrough,no_install_without_loan empty,same,route,miss,keep,ite_eq_right away,present]; rfl,
               by
-                simp only [update,writeThrough,same,route,miss,keep,ite_eq_right away]; rfl
+                simp only [update,writeThrough,no_install_without_loan empty,same,route,miss,keep,ite_eq_right away]; rfl
             ⟩
         | _ => exact ⟨empty,present,rfl⟩
       obtain ⟨look,still⟩ := ih _ preserve.1 preserve.2.1 ok.2 rest

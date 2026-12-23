@@ -118,6 +118,10 @@ private def item (i : Nat) : Option Rattle.Language.Function := do
   let mir ← (Rust.translate RustMir.source).toOption
   return (← mir.functions[i]?).item
 
+-- The original Copy goes through the open stack-based embedding as well.
+example : Tests.Resources.Structural.VerifiedTransfer RustMir.source[18] false :=
+  Tests.Resources.Structural.safe_identity false
+
 example : item 18 = some Tests.Rust.Control.echo := by decide +kernel
 open Tests.Rust.Control in
 example : Rust.Coverage.Covered (item 17) (events RustMir.source[17] false) perms := by
@@ -134,6 +138,10 @@ example : Rust.Coverage.Covered (item 19) (events RustMir.source[19] true) perms
 open Tests.Rust.Routes in
 example : ∃ f, Tests.Rust.Places.lower RustMir.source[2] = some f ∧
     Rust.BorrowSafe (splitSource RustMir.source[2]) f := split_safe
+
+-- Isolate the actual caller so the callee is supplied by an external contract.
+example : Tests.Resources.StackForward.Verified RustMir.source[22] :=
+  Tests.Resources.StackForward.verified
 
 open Tests.Rust.Routes.Call in
 set_option maxHeartbeats 5000000 in

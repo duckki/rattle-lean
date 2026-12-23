@@ -140,6 +140,69 @@ theorem repeat_safe (entry : Entry laws s around goal repeatIf)
     (repeat_rows entry.locals (Option.some.inj entry.result.symm)) partialClaim ledger
     repeat_analyzed
 
+-- The register theorem also covers a conditional back edge with no
+-- reference parameters. Both targets are justified by the source row.
+open Rust.References
+private def scalarArgs : RegisterTypes :=
+  { roots := [], cap := fun _ => false, fields := fun _ => [] }
+
+private theorem repeat_typed (locals : F.locals = local_types repeatIf)
+    (result : F.result = .scalar .bool)
+    : Rust.WellTyped F repeatSource repeatIf (.registers scalarArgs) := by
+  have pc : local_type F 2 = some (.scalar (.int .u32)) := by rw [local_type,locals]; rfl
+  have arg : local_type F 0 = some (.scalar .bool) := by rw [local_type,locals]; rfl
+  have ret : local_type F 1 = some (.scalar .bool) := by rw [local_type,locals]; rfl
+  have read : TypedOperand F repeatIf (.scalar .bool) (.copy 0) [(0,⟨[],.copy⟩)] :=
+    .register (move := false) (by decide) arg
+  refine .dispatch (pc := 2) (arms := repeatArms) (count := 3)
+    (offsets := fun _ => Eq initialLocations)
+    ⟨by decide,by simp [scalarArgs],by simp [repeatSource]⟩
+    rfl (by decide) rfl rfl pc rfl ?_
+  rintro j _ xs next _ bound _ row rfl
+  change j < 3 at bound
+  match j with
+  | 0 =>
+      cases row
+      exact ⟨
+        [],
+        rfl,
+        .ordinary <| .jump pc rfl (by decide) ⟨rfl,1,by decide,rfl,by decide,rfl⟩
+      ⟩
+  | 1 =>
+      cases row
+      refine ⟨[],rfl,.ordinary <| .branch (reads := [(0,⟨[],.copy⟩)]) read ?_ ?_⟩
+      · exact .jump pc rfl (by decide) ⟨rfl,1,by decide,rfl,by decide,rfl⟩
+      · exact .jump pc rfl (by decide) ⟨rfl,2,by decide,rfl,by decide,rfl⟩
+  | 2 =>
+      cases row
+      refine ⟨[],rfl,.ordinary <| .assign (reads := [(0,⟨[],.copy⟩)]) read ret rfl ?_⟩
+      exact .ret (move := true) (by decide) (result.symm ▸ ret)
+  | _ + 3 => omega
+
+-- The 1 → 1 back edge cannot be ranked. Keep an arbitrary postcondition
+-- while using the ordinary memory-safety claim.
+theorem repeat_partial {C : Type} {interpret : C → Triples.State.Pred C}
+    {m : Triples.State.RunClaims} {contracts : Triples.State.Contracts C}
+    {base : Scene D (Stored.setting interpret D m contracts)}
+    {rules : HolderLaws (Rust.partialScene base)}
+    (entry : FrameMatches (Rust.partialScene base) s around repeatIf)
+    (post
+      : ∀ w,
+          HasType D base.typing.frame.result w
+          → Entails (Rust.partialScene base).typing.carried
+              ((activation (Stored.setting interpret D m contracts) base.typing).post w))
+    : Safe rules s around goal
+        (.about .to_go_on (.before_body repeatIf.body .in_function)) := by
+  refine Rust.Compatibility.safety_compatibility (Z := base) (laws := {rules with}) _ _ _
+    (repeat_typed entry.locals (Option.some.inj entry.result.symm))
+    (.registers (P := fun _ _ => emp)
+      ⟨⟨entry,by simp [scalarArgs],by simp [scalarArgs]⟩,?_⟩)
+    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩
+    (Rust.Borrow.Flow.analyzed_iff.mp repeat_analyzed)
+  intro base' w ty
+  rw [show bundle (fun _ _ => emp) base' scalarArgs.roots = emp by rfl,emp_sep]
+  exact post w ty
+
 end Repeat
 
 def echo : Language.Function :=

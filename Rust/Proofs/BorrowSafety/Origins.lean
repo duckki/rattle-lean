@@ -165,15 +165,9 @@ private theorem no_static_issue {m : Bool} {env : Environment} (h : NoStatic m e
           ∀ o ∈ parents env i pre path,
             o.root ≠ some .fresh ∧ (m = false → o.root ≠ some .static) := by
     intro i pre path
-    induction path generalizing pre with
-    | nil => simp [parents]
-    | cons side path ih =>
-        cases side with
-        | left | right => exact ih _
-        | behind =>
-            intro o mem
-            simp only [parents,List.mem_append,Option.mem_toList] at mem
-            exact mem.elim (h _ _) (ih _ o)
+    intro o mem
+    obtain ⟨s,_,found⟩ := List.mem_filterMap.mp mem
+    exact h s o found
   intro s o eq
   simp only [issue] at eq
   split at eq
@@ -224,7 +218,10 @@ private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Env
       | route r =>
           have empty := plain k r (.head _)
           intro s o eq
-          change (route env r).lookup (view env r.dest s) = some o at eq
+          change (writeThrough env r).lookup s = some o at eq
+          simp only [writeThrough] at eq
+          split at eq
+          · exact h _ _ eq
           simp only [Route.lasting,List.append_eq_nil_iff] at empty
           simp only [route,empty.1,List.not_mem_nil,↓reduceIte] at eq
           split at eq
@@ -309,7 +306,7 @@ theorem component_lifetime
       obtain ⟨o,root,look,_,source,bound,allowed,fit⟩ := esc
       cases root with
       | thread => exact False.elim allowed
-      | input slot => exact .inl ⟨slot,bound,allowed,fit⟩
+      | input slot => exact .inl ⟨slot,bound,allowed,fit.primary⟩
       | static =>
           exact .inr (after.resolve_left (fun h =>
             (h _ _ look).2 (Option.some.inj (ref.symm.trans allowed)) source))

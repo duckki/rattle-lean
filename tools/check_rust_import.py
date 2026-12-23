@@ -150,6 +150,23 @@ pub fn decoy(_: u32) -> u32 { 42 }
     (out / "calls-open.json").write_text(run(EXPORTER, calls, "--open"))
 
 
+def check_lifetimes(out):
+    """Use the same bodies as the Lean proofs, changing only their result lifetimes."""
+    capture("lifetimes", [], out)
+    source = (FIXTURES / "lifetimes.rs").read_text()
+    invalid = out / "too_long.rs"
+    invalid.write_text(source.replace("-> &'r mut", "-> &'b mut"))
+    result = subprocess.run(
+        [*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=metadata", "--error-format=json",
+         invalid, "-o", out / "too_long.rmeta"],
+        capture_output=True, text=True, cwd=ROOT,
+    )
+    errors = [d["message"] for d in map(json.loads, result.stderr.splitlines())
+              if d.get("level") == "error" and d.get("spans")]
+    if not result.returncode or errors != ["lifetime may not live long enough"] * 2:
+        raise ValueError(f"expected both lifetime extensions to fail: {result.stderr}")
+
+
 def open_captures(out):
     """Use the Lean decoder on all fixtures, including the native comparison drivers."""
     directory = out / "open"
@@ -181,6 +198,54 @@ def open_captures(out):
     client.write_text("pub fn call<T>(x: T) -> T { upstream::indirect(x) }\n")
     dependency = ["--extern", f"upstream={lib}", "-L", out]
     export("downstream", client, "--edition=2018", *dependency)
+    export("transfers", source, "forward", "move_pair", "--cfg", "with_upstream", *dependency)
+    export("field", FIXTURES / "borrow.rs", "field_write")
+    export("echo", FIXTURES / "typing.rs", "read_echo")
+    export("packed", FIXTURES / "typing.rs", "packed")
+    export("unpacked", FIXTURES / "typing.rs", "unpacked")
+    export("choose", FIXTURES / "typing.rs", "choose")
+    export("slices", FIXTURES / "typing.rs", "read", "write")
+    export("slice_refs", FIXTURES / "permissions.rs", "counters", "limits", "limit_at",
+           "read_counter", "clear_counter", "port_slice")
+    export("indexed", FIXTURES / "permissions.rs", "set_slot", "swap_slot", "set_then_get",
+           "clear_ends", "changed_index")
+    export("replace_counter", FIXTURES / "typing.rs", "replace_counter")
+    (out / "replace_counter.json").write_text(run(EXPORTER, FIXTURES / "typing.rs", "replace_counter"))
+    for entry in [
+        "reset", "reset_field", "sample", "take_reading", "resample", "retry",
+        "redirect", "replace_limit", "forward_cursor", "forward_port", "forward_queue",
+        "counters", "limits", "limit_at", "read_counter", "clear_counter", "port_slice",
+        "set_slot", "swap_slot", "set_then_get", "clear_ends", "changed_index",
+        "set_panel", "forward_set", "leading", "set_first",
+        "exchange_handles", "exchange_views", "exchange_nested", "exchange_read",
+    ]:
+        (out / f"{entry}.json").write_text(run(EXPORTER, FIXTURES / "permissions.rs", entry))
+    capture("effects", [], out)
+    check_lifetimes(out)
+    capture("permissions", ["indicator", "reading"], out)
+    (out / "cell-effects.json").write_text(run(
+        EXPORTER, FIXTURES / "permissions.rs", "hand_off", "rotate_ports", "test_lamps", "update_lamp",
+    ))
+    export("arguments", source, "pass", "nested", "endpoints", "array", "entries")
+    export("buffers", source, "buffer", "storage", "object", "nested_buffer", "slice_buffer")
+    export("repeats", FIXTURES / "patterns.rs", "again", "splat")
+    export("growing", source, "grow")
+    for name in [
+        "OpenBorrow", "OpenFields", "OpenReturned", "OpenProduct", "OpenSwitch",
+        "OpenSlices", "OpenArguments", "Replace", "PlaceAccess", "LoopJoin", "Forwarding",
+        "SliceReferences", "SliceUpdates", "IndexSelection", "Lifetimes", "Swap", "Calls", "Effects", "CallView",
+    ]:
+        proof = out / f"{name}.lean"
+        proof.write_text((FIXTURES / f"{name}.lean.in").read_text())
+        subprocess.run(["lake", "env", "lean", proof], cwd=ROOT, check=True)
+    print("Checked open borrow coverage and entry safety for calls, returned references, "
+          "product fields, switches and slice accesses")
+    print("Checked open and linked mem::replace routes and linked entry safety")
+    print("Checked reference-cell swaps, linked swap entry safety and direct call effects")
+    print("Checked split, retained and correlated call effects, repeated receivers and typed field views")
+    print("Checked nested lifetime shortening, rejected extensions and shared payload copies")
+    print("Checked borrow and typing proofs for place accesses, loop joins, transfers and slices")
+
     binding = out / "callable.json"
     binding.write_text(json.dumps({"traits": {"std::ops::FnOnce": 1007}}))
     (out / "apply.json").write_text(run(EXPORTER, source, "apply", "--bindings", binding))

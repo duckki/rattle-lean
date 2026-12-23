@@ -11,6 +11,73 @@ open Rattle.Language (Function local_types)
 
 variable {src : Source} {f : Function} {g : Graph Step}
 
+@[simp]
+theorem single_parent (env : Environment) (i : Rattle.Language.Local)
+    : (parents env i [] [.behind]).tail = [] := by
+  simp only [parents,dereferences,List.filterMap_cons]
+  cases env.lookup (i,[]) <;> rfl
+
+theorem no_install_without_loan {env : Environment} (empty : ∀ k, env.active k = none)
+    (r : Route) (s : Slot)
+    : installedFrom env r s = none := by
+  have noWrite (w : Slot × Requirement) : writeBack env s w = none := by
+    rcases w with ⟨a,(_|_|⟨i,(_|⟨b,bs⟩)⟩|_)⟩ <;> try rfl
+    cases b <;> try rfl
+    simp [writeBack]
+    split <;> simp [empty]
+  have absent (xs : List (Slot × Requirement))
+      : xs.findSome? (writeBack env s) = none := by
+    induction xs with
+    | nil => rfl
+    | cons a xs ih => simp [List.findSome?,noWrite,ih]
+  simp [installedFrom,absent,guard]
+
+/-- The parent's original view receives the new reference even after the
+    temporary loan expires. The result read the old value before the write. -/
+theorem installed_after_expiry {env : Environment} {r : Route} {target input : Slot}
+    {o : Origin} (hit : installedFrom env r target = some input)
+    (get : env.lookup input = some o) (independent : o.keys = []) (k : Rattle.Typing.Key)
+    : (expire (update env (.route r)) k).lookup target = some o := by
+  simp [expire,update,writeThrough,hit,get,independent]
+
+/-- A checked effect through a live receiver puts the pre-call origin
+    into the parent's selected slot. The write survives all allowed loan
+    ends, including when one call updates several receivers. -/
+theorem checked_writeback {env : Environment} {r : Route} {input p : Slot}
+    {owner child : Rattle.Language.Local} {key : Rattle.Typing.Key} {path rest : Path}
+    (legal : CanRoute src env r)
+    (effect : (input,Requirement.install (child,.behind :: rest)) ∈ r.requires)
+    (bound : env.origins child = some ⟨some (.input p),[key],true⟩)
+    (active : env.active key = some ⟨⟨owner,child,key,path,true⟩,false⟩)
+    (ends : List Rattle.Typing.Key) (localEnds : ∀ k ∈ ends, k ∉ src.regions.lasting)
+    : (ends.foldl expire (update env (.route r))).lookup (owner,path ++ rest)
+      = env.lookup input := by
+  obtain ⟨_,_,_,_,_,receiver,_,_,root,_,_,_,⟨deps,get,lasts⟩,_⟩ :=
+    (legal.2.2.2.2.2.2 _ _ effect).2
+  rcases receiver with ⟨_,h⟩ | ⟨_,i,q,k,_,ref,loan,_,_,_,_,_,_,_,hit⟩
+  · change env.origins child = _ at h
+    rw [bound] at h
+    cases h
+  change env.origins child = _ at ref
+  rw [bound] at ref
+  cases ref
+  rw [active] at loan
+  cases loan
+  rw [get]
+  suffices ∀ e : Environment, e.lookup (owner,path ++ rest) = some ⟨some root,deps,true⟩ →
+      (ends.foldl expire e).lookup (owner,path ++ rest) = some ⟨some root,deps,true⟩ by
+    apply this
+    change installedFrom env r (owner,path ++ rest) = some input at hit
+    simp [update,writeThrough,hit,get]
+  induction ends with
+  | nil => exact fun _ h => h
+  | cons k ks ih =>
+      intro e h
+      have free : k ∉ deps := fun mem => localEnds k (.head _)
+        (List.contains_iff_mem.mp (List.all_eq_true.mp lasts k mem))
+      exact ih (fun j mem => localEnds j (.tail _ mem)) (expire e k)
+        (by simp [expire,h,free])
+
 theorem routed {xs : List Step} {n offset : Nat} {r : Route}
     (h : (n,r) ∈ routing xs offset)
     : ∃ pre post,
@@ -158,7 +225,26 @@ theorem store_writeback
     · simp [view,same]
     · simp [view,same,full,behind,sub,owner]
   have direct : view env r.dest (r.dest.1,p) = (r.dest.1,p) := by simp [view]
-  simp only [next,expire,update,writeThrough,selected,direct,and_self]
+  have blocked (x) : installedFrom env r x = none := by
+    have h : r.dest.2.isEmpty = false := by
+      cases e : r.dest.2 <;> simp_all
+    simp [installedFrom,h,guard]
+  simp only [next,expire,update,writeThrough,blocked,selected,direct,and_self]
+
+/-- Publishing a reborrow never allows the loan schedule to free its
+    referent before the end of the function. -/
+theorem no_early_finish {env : Environment} {xs : List Step} {k : Rattle.Typing.Key}
+    (lasting : k ∈ src.regions.lasting) (flow : Follows src f env xs)
+    (i : Rattle.Language.Local)
+    : Step.finish i k ∉ xs := by
+  induction xs generalizing env with
+  | nil => simp
+  | cons x xs ih =>
+      intro h
+      rcases List.mem_cons.mp h with rfl | later
+      · obtain ⟨_,_,_,release⟩ := flow.1
+        simp [lasting] at release
+      · exact ih flow.2 later
 
 /-- A present reference stored through an exclusive input must have
     an origin outside this frame and outlive the target's named region. -/
@@ -172,7 +258,7 @@ theorem store_lifetime
             → env.absent s = false
             → ∃ o b,
                 env.lookup s = some o
-                ∧ o.keys = []
+                ∧ o.keys.all src.regions.lasting.contains = true
                 ∧ src.regions.region d = some b
                 ∧ (o.root = some .static
                     ∨ o.root = some .fresh
@@ -185,7 +271,8 @@ theorem store_lifetime
   obtain ⟨b,region⟩ := Option.isSome_iff_exists.mp named
   have linked := (links s d link).2.2
   rw [present,ite_eq_right (by decide : ¬ false = true)] at linked
-  obtain ⟨v,_,get,_,_,_,bound,_⟩ := linked
+  obtain ⟨v,_,get,_,_,_,fits,_⟩ := linked
+  have bound := fits.primary
   cases Option.some.inj (lookup.symm.trans get)
   rw [region] at bound
   refine ⟨_,b,lookup,keys,region,?_⟩
@@ -230,7 +317,8 @@ theorem alternative_escape
                 ∧ Root.InScope f root
                 ∧ Root.MayReturn src d root
                 ∧ src.regions.Satisfies (some root) (src.regions.region d) := by
-  rintro src f env r ok s d link ⟨o,root,get,ready,parent,bound,allowed,region⟩
+  rintro src f env r ok s d link ⟨o,root,get,ready,parent,bound,allowed,fit⟩
+  have region := fit.primary
   obtain ⟨t,first,lookup⟩ : ∃ t, (t,d) ∈ r.links ∧ env.lookup t = some o := by
     unfold route at get
     simp only at get
@@ -252,7 +340,8 @@ theorem alternative_escape
   obtain ⟨other,origin,localEq⟩ := Option.map_eq_some_iff.mp base
   have checked := (ok.2.2.2.2.1 s d link).2.2
   rw [present,ite_eq_right (by decide : ¬ false = true)] at checked
-  obtain ⟨v',_,get',valid,_,_,fits,_⟩ := checked
+  obtain ⟨v',_,get',valid,_,_,fit',_⟩ := checked
+  have fits := fit'.primary
   cases Option.some.inj (source.symm.trans get')
   rw [origin] at fits
   refine ⟨_,_,source,valid,origin,?_,?_,fits⟩

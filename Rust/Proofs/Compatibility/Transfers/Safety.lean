@@ -41,7 +41,7 @@ theorem on_write
     split <;> simp
   · simp [before, set, h]
 
-private theorem on_read {p : Path} {a : Access} (mode : ReadMode a)
+theorem on_observe {p : Path} {a : Access} (mode : ReadMode a ∨ a = .inspect)
     (bound : i < F.locals.length)
     : Initialized F init (before (some (i, ⟨p, a⟩)) xs)
       ↔ init i = true ∧ Initialized F init xs := by
@@ -50,7 +50,7 @@ private theorem on_read {p : Path} {a : Access} (mode : ReadMode a)
       simp only [Bool.false_eq_true, false_and, iff_false]
       intro h
       specialize h i bound
-      rcases mode with rfl | rfl <;> cases p <;>
+      rcases mode with (rfl | rfl) | rfl <;> cases p <;>
         simp [before, hi, fromEntry, afterInitialization] at h
   | true =>
       simp only [true_and]
@@ -60,6 +60,11 @@ private theorem on_read {p : Path} {a : Access} (mode : ReadMode a)
       · subst j
         simp [before, fromEntry, hi]
       · simp [before, h]
+
+theorem on_read {p : Path} {a : Access} (mode : ReadMode a) (bound : i < F.locals.length)
+    : Initialized F init (before (some (i, ⟨p, a⟩)) xs)
+      ↔ init i = true ∧ Initialized F init xs :=
+  on_observe (.inl mode) bound
 
 private theorem in_range (ty : local_type F i = some c) : i < F.locals.length := by
   apply Nat.lt_of_not_le
@@ -336,7 +341,9 @@ theorem run_transfers {b : Body} (body : TypedTransfers F b xs)
         ∧ (run_body (context_for F) F.locals b l).raw.out.1 = .ret (.returning v) :=
   (execution body ready).1 ok
 
-private theorem initialized (entry : Entry laws s around goal f)
+/-- A faulting first read contradicts safety at a possible entry.
+    This direction uses no postcondition entailment. -/
+theorem initialized_of_safe (frame : FrameMatches Z s around f)
     (body : TypedTransfers Z.typing.frame f.body xs)
     (real : Realized laws s around goal f)
     (safe : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)))
@@ -348,7 +355,7 @@ private theorem initialized (entry : Entry laws s around goal f)
     exact empty i (Nat.le_of_not_gt (of_decide_eq_false e))
   apply Classical.byContradiction
   intro missingRead
-  have fault := (execution body (at_entry entry.toFrameMatches hw knows)).2 missing missingRead
+  have fault := (execution body (at_entry frame hw knows)).2 missing missingRead
   apply no_fault
   exact root_fault
     (bind_fault (k := resume Z.typing.frame (Stack.in_function (R := R))) fault)
@@ -375,7 +382,7 @@ theorem transfer_initialization
               → (fromEntry (decide (i < f.parameters.length)) (xs i)).isSome = true) := by
   intro entry body real
   rw [← entry.locals]
-  exact ⟨initialized entry body real, safe_of_initialized entry body⟩
+  exact ⟨initialized_of_safe entry.toFrameMatches body real, safe_of_initialized entry body⟩
 
 /-- Construct a derivation at the actual MIR position for every checker world.
     The forward implication needs coverage of the actual trace. Extra

@@ -1,7 +1,7 @@
 -- Local: Compose Rust borrow facts with local Rattle resource proofs at dispatch.
 module
 
-public import Rust.Correctness.Compatibility
+public import Rust.Proofs.Compatibility.Resources
 public import Rust.Proofs.Coverage.OpenCrate
 public import Rust.Proofs.Compatibility.Storage.Scope
 
@@ -10,11 +10,23 @@ public import Rust.Proofs.Compatibility.Storage.Scope
 namespace Rust.Compatibility
 open Rattle Rattle.Language Rattle.Assertions Rattle.Triples Rattle.Triples.State
 open Rattle.Sep.Statements Rattle.Denotation Rattle.Trees Rust.Transfers Rust.Proofs
-open Rust.Borrow.Places Rust.Borrow.Flow Rust.Correctness Rust.Coverage Rust.Translation
+open Rust.Borrow.Places Rust.Borrow.Flow Rust.Coverage Rust.Translation
 
 variable {C : Type} {D : Declarations} {L : Logic (space C)} {F : Frame D}
   {claim : Claim} {src : Source} {f : Language.Function} {g : Graph Step}
   {count pc : Nat} {arms : Arms} {post : Flow → Pred C} {own : OwnershipAt C}
+
+/-- At a reachable, selected arm the borrow proof supplies block validity.
+    Ruling out an immediate machine fault requires the arm's resource proof
+    and a possible ownership state for this visit. -/
+theorem BlockResources.no_immediate_fault {mode : Progress claim} {i : Nat} {p : Point}
+    {l : Locals} (blocks : BlockResources L F mode src f g count pc arms own post)
+    (checked : Checks src f g) (bound : src.arm i < count)
+    (here : Arrives g (Borrow.Flow.entry src f) i p)
+    (selected : Selected pc l (src.arm i)) (possible : Possible L (own i p l))
+    : root (run_body (context_for F) F.locals (blockAt (src.arm i) arms) l) ≠ .fault := by
+  obtain ⟨xs,next,row,valid⟩ := checked.valid_at here
+  exact (blocks i p bound here xs next row valid l selected).no_immediate_fault possible
 
 -- The loop invariant remembers the actual path's borrow state. A join
 -- need not identify two incompatible incoming loan environments.
@@ -26,17 +38,7 @@ private def atHead (arm : Nat → Nat) (g : Graph Step) (start : Point) (count p
         fun p =>
           given (arm i < count ∧ Arrives g start i p ∧ Selected pc l (arm i)) (own i p l)
 
-private theorem unpack {A : Type} {t : Code Flow} {P : A → Pred C}
-    (cases : ∀ a, Triple L claim (P a) t post)
-    : Triple L claim (someA P) t post := by
-  constructor
-  apply Leads.by_cases A (fun a => at_tree t (P a))
-  · rintro _ _ _ ⟨eq,a,h⟩
-    exact ⟨a,eq,h⟩
-  exact fun a => (cases a).leads
-
-private theorem again_mono {P Q : Pred C} {l y : Locals}
-    (mode : Progress claim) (h : Entails P Q)
+theorem again_mono {P Q : Pred C} {l y : Locals} (mode : Progress claim) (h : Entails P Q)
     : Entails (mode.again L l y P) (mode.again L l y Q) := by
   cases mode with
   | partialClaim => exact under_free _ h
@@ -56,17 +58,7 @@ private theorem one_iteration {mode : Progress claim}
   intro p
   apply with_fact
   rintro ⟨hi,here,selected⟩
-  obtain ⟨live,first,closed⟩ := checked.1.1.complete
-  have visited : live i := by
-    clear hi selected
-    induction here with
-    | entry => exact first
-    | edge _ row mem ih =>
-        obtain ⟨_,_,got,edges⟩ := closed _ ih
-        cases Option.some.inj (got.symm.trans row)
-        exact edges _ mem
-  obtain ⟨xs,next,row,_⟩ := closed i visited
-  have valid := ((reachable_blocks _ _ _).mp checked).2 i p here xs next row
+  obtain ⟨xs,next,row,valid⟩ := checked.valid_at here
   obtain ⟨v,read,bits⟩ := selected
   apply dispatch_step read bits
   apply consequence (entails_refl _)
@@ -90,7 +82,7 @@ private theorem cycle {mode : Progress claim} {l : Locals}
   | partialClaim h => exact loop_partial h (one_iteration checked blocks)
   | decreasing _ wf => exact loop_wf wf (one_iteration checked blocks)
 
-private theorem setup_safe {claims : RunClaims} {b : Body} {l : Locals} {P : Pred C}
+theorem setup_safe {claims : RunClaims} {b : Body} {l : Locals} {P : Pred C}
     (machine : L.machine_state = machine_state C claims) (target : L.target = D.target)
     (checked : Checks src f g)
     (proof : Setup L F claim src f g count b l P post)
@@ -105,10 +97,10 @@ private theorem setup_safe {claims : RunClaims} {b : Body} {l : Locals} {P : Pre
       apply bind_when step
       rintro _ rfl
       exact ih
-  | start mode own first run bits enter blocks =>
+  | start mode own first slot enter blocks =>
       rw [run_body]
       change Triple _ _ _ (run_statement _ _ _ _ >>= _) _
-      rw [bind_return run,and_then]
+      rw [bind_return (run_toBlock slot (n := 0) (by decide)),and_then]
       apply trailing_skip rfl
       apply consequence _ (cycle checked blocks) (fun _ => entails_refl _)
       rintro view bank h
@@ -118,9 +110,9 @@ private theorem setup_safe {claims : RunClaims} {b : Body} {l : Locals} {P : Pre
         ⟨
           by rw [first.2]; exact first.1,
           .entry,
-          _,
+          .int .u32 (.pos 0),
           by simp [Denotation.update,eqb],
-          bits.trans (congrArg some first.2.symm)
+          by rw [first.2]; rfl
         ⟩,
         enter view bank h
       ⟩
@@ -130,38 +122,63 @@ variable {interpret : C → Pred C} {claims : RunClaims} {contracts : Contracts 
   {Z : Scene D (Stored.setting interpret D claims contracts)} {laws : HolderLaws Z}
   {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
 
-theorem safety_compatibility : SafetyCompatibility laws s around goal := by
-  rintro src f count resources ⟨g,checked⟩
+/-- The borrow and resource proofs must use the same placement of loan ends. -/
+theorem dispatch_compatibility (src : Source) (f : Language.Function) (count : Nat)
+    (g : Graph Step) (checked : Checks src f g)
+    (resources : ResourcesFor laws s around goal src f count g)
+    : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)) := by
   apply safe_iff.mpr
   intro W holds always ended started l knows _
   have body := setup_safe (claims := claims) rfl rfl checked
-    (resources g checked.1.1 W holds always ended started l knows)
+    (resources W holds always ended started l knows)
   apply bind_triple body
   exact fun _ => Triple.ret (entails_refl _)
 
-theorem open_safety_compatibility
+/-- Open coverage supplies a checked graph for the lowered function at
+    each index. The remaining ownership obligations use that graph. -/
+theorem open_dispatch_compatibility
     : ∀ (crate : MIR.Crate) (env : Nat → Structural.Interface)
         (facts : Nat → BorrowEvidence),
         OpenCrateCoverage crate env facts
         → ∀ i src,
             crate[i]? = some src
-            → ∀ f,
+            → ∃ f g,
                 embeddedFunction crate env i = some f
-                → ResourcesFor laws s around goal ((facts i).openSource crate env i) f
-                    src.body.basicBlocks.size
-                → Safe laws s around goal
-                    (.about .to_go_on (.before_body f.body .in_function)) := by
-  intro crate env facts covered i src found f lowered resources
-  obtain ⟨other,eq,checked⟩ := covered i (Array.getElem?_eq_some_iff.mp found).choose
-  cases Option.some.inj (eq.symm.trans lowered)
-  exact safety_compatibility _ _ _ resources checked
+                ∧ Checks ((facts i).openSource crate env i) f g
+                ∧ (ResourcesFor laws s around goal ((facts i).openSource crate env i) f
+                      src.body.basicBlocks.size g
+                    → Safe laws s around goal
+                        (.about .to_go_on (.before_body f.body .in_function))) := by
+  intro crate env facts covered i src found
+  obtain ⟨f,eq,g,checked⟩ := covered i (Array.getElem?_eq_some_iff.mp found).choose
+  exact ⟨f,g,eq,checked,dispatch_compatibility _ _ _ _ checked⟩
 
-theorem module_compatibility : ModuleCompatibility laws s around goal := by
-  intro c env facts runtime covered
+/-- Lift the dispatch proof to each typed item and its lowered function.
+    The remaining resources are indexed by that item's checked graph. -/
+theorem module_compatibility (c : MIR.Crate) (env : Nat → Structural.Interface)
+    (facts : Nat → BorrowEvidence)
+    (runtime : ∀ src ∈ c, Structural.runtime src.body = true)
+    (covered : OpenCrateCoverage c env facts)
+    : ∃ m : TypedBody.Module,
+        Structural.embedCrate (c.map MIR.Function.body) env = some m
+        ∧ ∀ i src,
+            c[i]? = some src
+            → ∃ item f g,
+                m.items[i]? = some item
+                ∧ m.lower[i]? = some (some f)
+                ∧ Typed.lower_function (TypedBody.languageItems m.first) item.body
+                  = some f
+                ∧ Checks ((facts i).openSource c env i) f g
+                ∧ (ResourcesFor laws s around goal ((facts i).openSource c env i) f
+                      src.body.basicBlocks.size g
+                    → Safe laws s around goal
+                        (.about .to_go_on (.before_body f.body .in_function))) := by
   obtain ⟨m,ok,point,_⟩ := open_characterization c env facts runtime
   refine ⟨m,ok,?_⟩
   intro i src found
-  obtain ⟨f,eq,safe⟩ := covered _ (Array.getElem?_eq_some_iff.mp found).choose
+  obtain ⟨f,g,eq,checked,safe⟩ :=
+    open_dispatch_compatibility (laws := laws) (s := s) (around := around) (goal := goal)
+      c env facts covered i src found
   have actual : m.lower[i]?.join = some f := (point i).trans eq
   cases atIndex : m.items[i]? with
   | none => simp [TypedBody.Module.lower,TypedBody.Module.functions,atIndex] at actual
@@ -171,7 +188,6 @@ theorem module_compatibility : ModuleCompatibility laws s around goal := by
         simp [TypedBody.Module.lower,TypedBody.Module.functions,atIndex]
       rw [mapped] at actual
       change Typed.lower_function _ item.body = some f at actual
-      exact ⟨item,f,rfl,mapped.trans (congrArg some actual),actual,safe,
-        fun resources => safety_compatibility _ _ _ resources safe⟩
+      exact ⟨item,f,g,rfl,mapped.trans (congrArg some actual),actual,checked,safe⟩
 
 end Rust.Compatibility

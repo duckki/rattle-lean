@@ -32,7 +32,9 @@ def transfer (s : Source) (n : Nat) (r : Route) : Bool :=
           ∧ (s.kind l.1).isSome = true
           ∧ s.kind l.1 = s.kind l.2
           ∧ s.regions.region l.1 = s.regions.region l.2
-          ∧ ∀ other ∈ r.links, l.1 = other.1 → other.2 = l.2))
+          -- A single read of a shared reference may initialize several
+          -- elements. Only an exclusive origin requires a unique target.
+          ∧ (s.kind l.1 = some true → DirectTransfer r l.1 l.2)))
 
 def plan (n : Nat) (r : Route) (call : Bool) : Plan :=
   fun b =>

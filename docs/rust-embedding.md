@@ -45,7 +45,9 @@ functions. The number of functions equals the number of input bodies,
 and each typed item has the control graph of the body at the same index.
 `Rust.Structural.runtime_of_parseOpen` supplies the premise for the
 stronger per-item properties in `crate_embedding`.
-
+With a successful [borrow projection and checked source evidence](rust-coverage.md#from-open-mir-to-borrowsafe),
+`Rust.Coverage.imported_borrow_safe` gives `BorrowSafe` for each lowered
+function in the same order.
 
 For linked input, use
 `Rust.Structural.embedCrate (c.map Rust.MIR.Function.body) env`.
@@ -135,19 +137,22 @@ the implementation of a call.
 | Moves and borrows | The typed syntax distinguishes reads from takes and borrows from raw addresses. Lean proves in [`lowering_erasures`](../Rust/Proofs/Embedding/Lowering.lean) that copy and move operands lower identically, read and take lower identically, and every borrow lowers like an address at the same destination and type. Lifetimes, mutability checks, two-phase activation and loan validity require separate evidence. |
 | Storage and provenance | Homes live for the entire invocation. A storage helper receives an address. This alone cannot establish fresh allocation identity on reuse, invalidation of stale pointers, Rust aliasing rules or equivalence of undefined behavior. |
 | Layout and values | Rattle variants use indices. Rust can expose explicit discriminants, niches and layout-dependent byte representations. Constants, promotions, padding, raw pointers, slice metadata, casts, arithmetic and floating-point behavior need representation arguments. |
-| Boolean switches | [`switch_on`](../Rattle/Compiler/Body/Lowering.lean) lowers a scalar selector to a direct switch. [`as_bits`](../Rattle/Logic/Semantics/Denotation/Context.lean) accepts integer values only. For a selector declared as Boolean, [`Frame.selectCases`](../Rust/Translation/Structural.lean) casts to `u32` in the now unused program counter before switching. The interface must identify the Boolean type of the selector. |
+| Boolean switches | [`switch_on`](../Rattle/Compiler/Body/Lowering.lean) lowers a scalar selector to a direct switch. [`as_bits`](../Rattle/Logic/Semantics/Denotation/Context.lean) accepts integer values only. For a selector declared as Boolean, [`Frame.selectCases`](../Rust/Translation/Structural.lean) casts to `u32` in the now unused program counter before switching. [`BoolTest.run`](../Rust/Proofs/Compatibility/Storage/Operations.lean) proves selection at zero for false and one for true. The interface must identify the Boolean type of the selector. |
 | Unit returns | When the result temporary has unit type, structural lowering emits the unit constant. Rustc can omit the final assignment to slot zero. An ordinary return still needs an initialized result. |
-| Slice indexing | When the interface identifies a slice, the indexed place keeps the fat reference for Rattle's two-word lowering. The temporary used by rustc's `FakeForPtrMetadata` needs the same two-word representation as the slice. This case does not justify arbitrary raw pointer dereferences. |
+| Slice indexing | When the interface identifies a slice, the indexed place keeps the fat reference for Rattle's two-word lowering. The [slice rules](rust-compatibility.md#slice-indexing) justify an in-bounds load or store from a matching footprint. For an indexed read and write of a Boolean slice the bounds assertion establishes index validity. The temporary used by rustc's `FakeForPtrMetadata` needs the same two-word representation as the slice. This case does not justify arbitrary raw pointer dereferences. |
 | Control and diagnostics | Imaginary edges, source spans, loop hints, fake reads, type ascriptions, coverage, constant-evaluation counters and drop hints carry no executable effect here. Assertion messages, panic payloads and termination reasons are erased. Forwarding a tail call's report keeps an ordinary call frame. |
 | Assembly and foreign code | The assembly import receives inputs and output addresses in operand order. Its selector chooses a normal target by index or unwinds on an out-of-range value. The model must justify clobbers, when output addresses are evaluated and which writes happen on each exit. A foreign callee needs a wrapper for the reporting convention. |
 | Scope and suspension | The uniform frame matches the executable emitter's single-scope dispatch by `dispatch_agrees`. Nested storage scopes, the production translator's specialized operations and the correctness of coroutine and async drop elaboration are outside this proof. |
 
 The result adds no Rust-specific rule to Rattle. The separate
-[safety compatibility theorem](rust-compatibility.md) compares
-`BorrowSafe` and `Checker.Safe` on each lowered function. It requires
-the source evidence erased here and Rattle resource proofs for the
-stack, individual dispatch arms and chosen imports. Graph recovery
-alone gives no safety conclusion.
+[safety compatibility theorem](rust-compatibility.md#type-soundness)
+derives `Checker.Safe` for a well-typed function given `BorrowSafe`,
+valid inputs and sound call contracts. The borrow judgment uses source
+facts erased by lowering. [Runtime entry soundness](rust-compatibility.md#runtime-entry-soundness)
+uses the exact frame shape to derive allocations and spills from the
+typed MIR locals. For operations outside the typing rules, a caller
+can supply a checked borrow graph and prove instruction conditions
+for that graph. Graph recovery alone gives no safety conclusion.
 
 ## Verification
 

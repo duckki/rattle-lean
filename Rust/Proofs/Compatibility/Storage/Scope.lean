@@ -153,9 +153,27 @@ theorem with_spill {src : Operand}
   cases eq
   exact ⟨align,bytes,owned⟩
 
+-- A spilled value gives a whole writable cell. Recover every permission
+-- used by the alias proof from the static type and offset equalities.
+private theorem slot_chain {refs} (ops : SlotUses F c refs b xs)
+    : Chain F (Writable C D c) (fun _ _ => True) refs b xs := by
+  induction ops with
+  | finish tail post => exact .finish tail post
+  | returnRef reg mode result post => exact .returnRef reg mode result post
+  | assign dest input _ ih => exact .assign dest input ih
+  | project reg mode proj zero slot _ ih =>
+      exact .project reg mode proj (by rw [zero]; exact .base) slot ih
+  | read reg proj same layout dest _ ih =>
+      obtain ⟨rfl,zero,rfl⟩ := same
+      exact .read reg proj (by rw [zero]; exact .whole) layout dest ih
+  | store reg proj same layout valid input _ ih =>
+      obtain ⟨rfl,zero,_⟩ := same
+      exact .store reg proj (by rw [zero]; exact .whole) layout valid input ih
+  | endLoan _ ih => exact .endLoan ih
+
 theorem scoped_body {init : Local → Bool}
     (machine : L.machine_state = machine_state C m) (target : L.target = D.target)
-    (body : Scoped C F b xs) (ready : Ready F init l) (ok : Initialized F init xs)
+    (body : Scoped F b xs) (ready : Ready F init l) (ok : Initialized F init xs)
     : Triple L claim P (run_body (context_for F) F.locals b l)
         (fun flow => given (∃ v, HasType D F.result v ∧ flow = .returning v) P) := by
   cases body with
@@ -169,7 +187,8 @@ theorem scoped_body {init : Local → Bool}
       refine ⟨⟨x,read,hx⟩,?_⟩
       have same : ∀ j ∈ [i], set init i j = true ∧ entered j = some (.ptr p) := by
         intro j hj; cases List.mem_singleton.mp hj; exact ⟨known,stored⟩
-      apply run_chain machine more typed same start (after_access next (.inl known))
+      apply run_chain machine (slot_chain more) typed same start
+        (after_access next (.inl known))
       intro result has _
       apply frame (entails_refl _)
       apply frame (entails_refl _)
@@ -189,7 +208,7 @@ variable {interpret : C → Pred C} {contracts : Contracts C}
     generated temporaries, check the accesses used to justify initialization. -/
 theorem stack_safety
     : Entry laws s around goal f
-      → Storage.Scoped C Z.typing.frame f.body xs
+      → Storage.Scoped Z.typing.frame f.body xs
       → (∀ i, f.parameters.length ≤ i → i < (local_types f).length → desc f.body i (xs i))
       → Covered (some f) desc perms
       → Safe laws s around goal

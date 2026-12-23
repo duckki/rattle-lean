@@ -1,0 +1,400 @@
+-- Local: Borrow and typing proofs for counter accesses and stack references.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.Typing
+
+namespace PlaceAccess
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rattle Rattle.Language Rattle.Sep.Statements Rattle.Denotation
+open Rust.References Rust.Transfers
+set_option maxHeartbeats 3000000
+
+private abbrev word := Concrete.scalar (.int .u32)
+private abbrev pointer := Concrete.scalar .non_null
+variable {D : Declarations} {F : Frame D}
+
+private theorem storable : Storable D word :=
+  Write.RoundTrip.storable (Write.unsigned_roundtrip D.target .u32 rfl)
+
+private theorem oneBlock {s : Source} {f : Language.Function} {xs : List Step}
+    (row : s.accesses f 0 = some (xs.flatMap Step.source,[]))
+    (table : s.routes 0 = some (routing xs 0))
+    (bound : (xs.flatMap Step.events).all (fun e => e.1 < (local_types f).length))
+    (plain : s.contains f.parameters.length [] = false)
+    (last
+      : xs.all
+          (fun x =>
+            match x with
+            | .giveBack _ => false
+            | _ => true))
+    (flow : Follows s f (Flow.initial s f) xs)
+    (access
+      : ∀ i,
+          i < (local_types f).length
+          → AcceptsFrom (s.permissions i) (decide (i < f.parameters.length)) (uses xs i))
+    : Rust.BorrowSafe s f := by
+  refine ⟨single xs,single_checks ?_ flow access⟩
+  refine ⟨(· = 0),rfl,?_⟩
+  rintro _ rfl
+  refine ⟨xs,[],rfl,row,by simp,?_,?_,table,by simp [plain]⟩
+  · intro i u mem
+    exact of_decide_eq_true (List.all_eq_true.mp bound (i,u) mem)
+  · intro i mem
+    cases List.all_eq_true.mp last (.giveBack i) mem
+
+namespace Update
+private def counter := rust_crate% "reset.json"
+private def pair := rust_crate% "reset_field.json"
+
+private def facts (write : Prop) : BorrowEvidence where
+  permissions i p := ⟨i = 0 ∧ p ≠ [],i = 0 ∧ p ≠ [] ∧ write⟩
+  outlives _ := False
+
+private def steps (p : Path) : List Step :=
+  [.write 0 p,.read 0 p false,.write 1 [],.read 1 [] true]
+
+private def code (place : Place) :=
+  (.assign 2 (.operand (.constant (.int .u32) 0))
+    ⨾ .store place (.copy 2)
+    ⨾ .assign 3 (.load place)
+    ⨾ .assign 1 (.operand (.copy 3))
+    ⨾ .return (.copy 1)
+    ⨾ .skip)
+
+-- A concrete layout is required for a field. The scalar case discharges
+-- this premise for every frame with the emitted local types.
+private def Tested (c : Rust.MIR.Crate) (p : Path) (place : Place) :=
+  ∃ f,
+    linkedFunction c 0 = some f
+    ∧ Rust.BorrowSafe ((facts True).source c 0) f
+    ∧ ¬ Rust.BorrowSafe ((facts False).source c 0) f
+    ∧ ∀ {D : Declarations} (F : Frame D) off,
+        F.locals = local_types f
+        → F.result = word
+        → Rust.References.Projection F 0 place p word off
+        → Rust.WellTyped F ((facts True).source c 0) f (.reference 0 true [(off,word)])
+
+private theorem update (c : Rust.MIR.Crate) (f : Language.Function) (path : Path)
+    (place : Place) (linked : linkedFunction c 0 = some f) (body : f.body = code place)
+    (locals : (local_types f).take 4 = [.non_null,.int .u32,.int .u32,.int .u32])
+    (arity : f.parameters.length = 1)
+    (k : ((facts True).source c 0).reference 0 = some true)
+    (others
+      : (List.range 3).all fun i => ((facts True).source c 0).reference (i + 1) == none)
+    (fields : ((facts True).source c 0).fields 0 = [])
+    (result : ((facts True).source c 0).fields 1 = [])
+    (row
+      : ((facts True).source c 0).accesses f 0
+        = some ((steps (.behind :: path)).flatMap Step.source,[]))
+    (table : ((facts True).source c 0).routes 0 = some [])
+    (kind : path = [] ∨ path = field 0)
+    : Tested c (.behind :: path) place := by
+  let src := (facts True).source c 0
+  have no (i) (h : i ∈ [1,2,3]) : src.reference i = none := by
+    simp at h
+    rcases h with rfl|rfl|rfl
+    · exact eq_of_beq (List.all_eq_true.mp others 0 (by decide))
+    · exact eq_of_beq (List.all_eq_true.mp others 1 (by decide))
+    · exact eq_of_beq (List.all_eq_true.mp others 2 (by decide))
+  have size : 4 ≤ (local_types f).length := by
+    have h := congrArg List.length locals
+    simp at h
+    omega
+  refine ⟨f,linked,?_,?_,?_⟩
+  · have via (m : Bool) : ViaSlot src (Flow.initial src f) (0,[]) m :=
+      ⟨⟨some (.input (0,[])),[],true⟩,true,by simp [Flow.initial,initialAt,arity,Source.kind,k,src],
+        ⟨rfl,by simp⟩,k,fun _ => rfl⟩
+    have through (m : Bool) : Reachable src (Flow.initial src f) 0 (.behind :: path) m := by
+      refine ⟨by simp [Source.contains,src,fields],?_⟩
+      rcases kind with rfl|rfl <;> exact ⟨via m,trivial⟩
+    have plain : src.contains 1 [] = false := by
+      simp [Source.contains,no 1 (by decide),show src.fields 1 = [] from result]
+    refine oneBlock (xs := steps (.behind :: path)) row table ?_ (by rwa [arity]) rfl ?_
+      ?_
+    · simp [steps,Step.events]; constructor <;> exact Nat.lt_of_lt_of_le (by decide) size
+    · have w := through true
+      have r := through false
+      refine ⟨w,?_,⟨plain,trivial⟩,?_,trivial⟩
+      · change OperandOk src (Flow.initial src f) ⟨(0,.behind :: path),false⟩
+        rw [OperandOk,ite_eq_right (by simp [r.1])]
+        exact r
+      · change OperandOk src (Flow.initial src f) ⟨(1,[]),true⟩
+        rw [OperandOk,ite_eq_right (by simp [plain])]
+        exact ⟨plain,trivial⟩
+    · intro i _
+      rw [arity]
+      match i with
+      | 0 =>
+          refine ⟨
+            ⟨⟨rfl,by simp,trivial⟩,by simp⟩,
+            initial_allowed _,
+            ⟨⟨rfl,by simp⟩,by simp [readMode]⟩,?_,
+            trivial
+          ⟩
+          have equal : Places.advance (fun _ => available) ⟨.behind :: path,.write⟩ =
+              (fun _ => available) := by funext q; simp [Places.advance]
+          rw [equal]
+          exact initial_allowed _
+      | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
+      | _ + 2 => trivial
+  · intro ok
+    let xs := (steps (.behind :: path)).flatMap Step.source
+    have raw : Rust.Coverage.SourcePath ((facts False).source c 0) f (fun i => onLocal i xs) :=
+      ⟨xs,.stop row,fun _ _ => rfl⟩
+    have allowed := function_permissions raw ok (i := 0) (by omega)
+    rw [arity] at allowed
+    exact (allowed ⟨.behind :: path,.write⟩ (.head _)).1.2.2
+  · intro D F off types ret projection
+    have reg (i) (hi : i ∈ [1,2,3]) : local_type F i = some word := by
+      rw [local_type,types,← List.getElem?_take_of_lt (show i < 4 by simp at hi; omega),
+        locals]
+      simp at hi
+      rcases hi with rfl|rfl|rfl <;> rfl
+    have ptr : local_type F 0 = some pointer := by
+      rw [local_type,types,← List.getElem?_take_of_lt (show 0 < 4 by decide),locals]; rfl
+    refine .direct (args := .one 0 true [(off,word)]) ⟨by simp [RegisterTypes.one],?_,?_⟩
+      row table ?_
+    · intro i h; change i ∈ [0] at h; obtain rfl := List.mem_singleton.mp h; exact ⟨by rw [arity]; decide,ptr,k⟩
+    · intro i h _; have : i = 0 := by omega
+      subst i; exact .head _
+    rw [body]
+    refine .store (reads := []) projection ptr
+      (by simp [RegisterTypes.one,RegisterTypes.cellsAt,initialLocations]) rfl storable
+      (.constant (v := .int .u32 (.pos 0)) rfl ⟨rfl,_,rfl⟩) (reg 2 (by decide))
+      (no 2 (by decide)) ?_
+    refine .load projection ptr
+      (by simp [RegisterTypes.one,RegisterTypes.cellsAt,initialLocations]) rfl
+      (reg 3 (by decide)) (reg 1 (by decide)) (no 3 (by decide)) (no 1 (by decide)) ?_
+    exact .ret (move := true) (by omega) (ret.symm ▸ reg 1 (by decide))
+
+private def scalar := Place.deref (.copy 0) (.int .u32)
+
+private def ScalarCase (c : Rust.MIR.Crate) :=
+  ∃ f,
+    linkedFunction c 0 = some f
+    ∧ Rust.BorrowSafe ((facts True).source c 0) f
+    ∧ ¬ Rust.BorrowSafe ((facts False).source c 0) f
+    ∧ ∀ {D : Declarations} (F : Frame D),
+        F.locals = local_types f
+        → F.result = word
+        → Rust.WellTyped F ((facts True).source c 0) f (.reference 0 true [(0,word)])
+
+private theorem scalar_case {c} (h : Tested c [.behind] scalar) : ScalarCase c := by
+  obtain ⟨f,link,ok,bad,typed⟩ := h
+  exact ⟨f,link,ok,bad,fun F locals ret => typed F 0 locals ret (.base rfl)⟩
+
+example : ScalarCase counter := by
+  apply scalar_case
+  apply update _ ((linkedFunction counter 0).get (by decide +kernel)) []
+  all_goals decide +kernel
+
+example
+    : Tested pair (.behind :: field 0)
+        (.field_of (.deref (.copy 0) (.generic 2)) 0 0) := by
+  apply update _ ((linkedFunction pair 0).get (by decide +kernel)) (field 0)
+  all_goals decide +kernel
+
+end Update
+
+namespace Stack
+
+private def facts (writable : Bool) : BorrowEvidence where
+  permissions i _ := ⟨True,i = 0 ∧ writable = true⟩
+  outlives _ := False
+
+namespace Retirement
+private def crate := rust_crate% "sample.json"
+private def fn := (linkedFunction crate 0).get (by decide +kernel)
+private def src := (facts false).source crate 0
+private def loan : Loan := ⟨0,2,1,[],false⟩
+
+private def steps : List Step :=
+  [.borrow loan,.read 2 [.behind] false,.finish 0 1,.write 1 [],.read 1 [] true]
+
+private theorem row : src.accesses fn 0 = some (steps.flatMap Step.source,[]) := by
+  decide +kernel
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  refine oneBlock (xs := steps) row (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl ?_ ?_
+  · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨loan,false,rfl,rfl⟩,
+      ⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
+    refine ⟨⟨none,[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
+    intro k mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨loan,rfl⟩
+  · intro i _
+    rw [show fn.parameters.length = 1 by decide +kernel]
+    match i with
+    | 0 =>
+        exact ⟨⟨trivial,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,trivial⟩
+    | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
+    | 2 => exact ⟨⟨trivial,by simp [readMode]⟩,initial_allowed _,trivial⟩
+    | _ + 3 => trivial
+
+-- The spill and load temporary have no Rust source locals.
+private def emitted : Rust.Coverage.Traces :=
+  before (some (3,⟨[],.write⟩))
+    (before (some (0,⟨[],.copy⟩))
+      (before (some (3,⟨[.behind],.write⟩))
+        (before (some (3,⟨[.behind],.share 1⟩))
+          (before (some (2,⟨[],.write⟩))
+            (before (some (2,⟨[.behind],.copy⟩))
+              (before (some (4,⟨[],.write⟩))
+                (before (some (4,⟨[],.copy⟩))
+                  (before (some (1,⟨[],.write⟩))
+                    (before (some (1,⟨[],.move⟩)) (fun _ => []))))))))))
+
+theorem typed (locals : F.locals = local_types fn) (ret : F.result = word)
+    : Rust.WellTyped F src fn .values := by
+  have ptr (i) (hi : i = 2 ∨ i = 3) : local_type F i = some pointer := by
+    have h : (local_types fn)[i]? = some .non_null := by rcases hi with rfl|rfl <;> decide +kernel
+    rw [local_type,locals,h]; rfl
+  have val (i) (hi : i = 0 ∨ i = 1 ∨ i = 4) : local_type F i = some word := by
+    have h : (local_types fn)[i]? = some (.int .u32) := by rcases hi with rfl|rfl|rfl <;> decide +kernel
+    rw [local_type,locals,h]; rfl
+  refine .spill (xs := emitted) ?_ ⟨_,.stop row,?_⟩
+  · have shape : fn.body =
+        (.with_storage 3 (.int .u32)
+          (.store (.deref (.copy 3) (.int .u32)) (.copy 0)
+           ⨾ .assign 2 (.address_of (.deref (.copy 3) (.int .u32)))
+           ⨾ .assign 4 (.load (.deref (.copy 2) (.int .u32)))
+           ⨾ .assign 1 (.operand (.copy 4)) ⨾ .return (.copy 1) ⨾ .skip)
+          ⨾ .skip) := by decide +kernel
+    rw [shape]
+    refine .spill (i := 3) (ty := .int .u32) (c := word)
+      (ptr 3 (by decide)) rfl rfl storable (.read (val 0 (by decide)) (.inl rfl)) ?_
+    refine .project (i := 3) (j := 2) (k := 1) (.head _) (.inl rfl)
+      (.base (ty := .int .u32) rfl) rfl (ptr 2 (by decide)) ?_
+    refine .read (i := 2) (j := 4) (.head _) (.base (ty := .int .u32) rfl) ⟨rfl,rfl,rfl⟩
+      rfl (val 4 (by decide)) ?_
+    exact .finish (.assign (val 1 (by decide)) (.read (val 4 (by decide)) (.inl rfl))
+      (.ret (.read (ret.symm ▸ val 1 (by decide)) (.inr rfl)))) (fun _ _ _ => trivial)
+  · intro i lo _
+    rw [show fn.parameters.length = 1 by decide +kernel] at lo
+    match i with
+    | 1 | 2 | _ + 5 => exact .inl rfl
+    | 3 | 4 => exact .inr ⟨rfl,_,rfl⟩
+
+end Retirement
+
+namespace LastUse
+private def crate := rust_crate% "take_reading.json"
+private def fn := (linkedFunction crate 0).get (by decide +kernel)
+private def src := (facts true).source crate 0
+private def reader : Loan := ⟨0,2,1,[],false⟩
+
+private def steps : List Step :=
+  [
+    .borrow reader,
+    .read 2 [.behind] false,
+    .write 3 [],
+    .finish 0 1,
+    .write 0 [],
+    .read 0 [] false,
+    .write 4 [],
+    .read 3 [] false,
+    .read 4 [] true,
+    .write 1 [],
+    .read 1 [] true
+  ]
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  refine oneBlock (xs := steps) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) rfl ?_ ?_
+  · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,
+      ⟨reader,false,rfl,rfl⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,
+      ⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
+    refine ⟨⟨none,[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
+    intro k mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨reader,rfl⟩
+  · intro i _
+    rw [show fn.parameters.length = 1 by decide +kernel]
+    match i with
+    | 0 =>
+        refine ⟨
+          ⟨trivial,by decide⟩,
+          initial_allowed _,
+          ⟨trivial,by decide⟩,
+          trivial,
+          ⟨⟨rfl,rfl⟩,by decide⟩,?_,
+          ⟨trivial,by decide⟩,?_,
+          trivial
+        ⟩
+        · exact ⟨fun _ _ _ => ⟨rfl,rfl⟩,fun _ _ => ⟨rfl,rfl⟩⟩
+        · exact ⟨fun _ _ _ => ⟨rfl,rfl⟩,fun _ => ⟨rfl,rfl⟩⟩
+    | 1 | 2 | 3 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 5 => trivial
+
+-- Finishing at either adjacent wrong point fails for different reasons.
+example
+    : ¬ Follows src fn (Flow.initial src fn)
+          [.borrow reader,.finish 0 1,.read 2 [.behind] false] := by
+  rintro ⟨_,_,⟨_,⟨o,m,get,ready,_⟩,_⟩,_⟩
+  change some ⟨none,[1],false⟩ = some o at get
+  cases get
+  exact Bool.false_ne_true ready.1
+
+example
+    : ¬ AcceptsFrom (src.permissions 0) true [⟨[],.share 1⟩,⟨[],.write⟩,release 1] := by
+  intro ok
+  cases (ok.2.2.2.1.2 [] (by decide)).2
+
+end LastUse
+
+namespace Expired
+private def crate := rust_crate% "resample.json"
+private def fn := (linkedFunction crate 0).get (by decide +kernel)
+private def src := (facts false).source crate 0
+private def first : Loan := ⟨3,4,2,[],false⟩
+private def second : Loan := ⟨2,5,4,[],false⟩
+
+-- Copy the number out before ending its loan. The second loan borrows
+-- the saved value in another slot and must not revive the first reference.
+private def steps : List Step :=
+  [
+    .read 0 [] false,
+    .write 3 [],
+    .borrow first,
+    .read 4 [.behind] false,
+    .write 2 [],
+    .finish 3 2,
+    .borrow second,
+    .read 5 [.behind] false,
+    .write 1 [],
+    .finish 2 4,
+    .read 1 [] true
+  ]
+
+theorem borrow : Rust.BorrowSafe src fn := by
+  refine oneBlock (xs := steps) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) rfl ?_ ?_
+  · refine ⟨⟨rfl,trivial⟩,⟨rfl,trivial⟩,
+      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨first,false,rfl,rfl⟩,
+      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨second,false,rfl,rfl⟩,
+      ⟨rfl,trivial⟩,trivial⟩
+    · refine ⟨⟨none,[2],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
+      intro k mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨first,rfl⟩
+    · refine ⟨⟨none,[4],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
+      intro k mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨second,rfl⟩
+  · intro i _
+    rw [show fn.parameters.length = 1 by decide +kernel]
+    match i with
+    | 0 | 1 | 4 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 2 | 3 =>
+        exact ⟨⟨trivial,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,trivial⟩
+    | _ + 6 => trivial
+
+example : ¬ Via src ((steps.take 7).foldl Flow.update (Flow.initial src fn)) 4 false := by
+  rintro ⟨o,_,get,ready,_⟩
+  change some ⟨none,[2],false⟩ = some o at get
+  cases get
+  exact Bool.false_ne_true ready.1
+
+end Expired
+end Stack
+end PlaceAccess

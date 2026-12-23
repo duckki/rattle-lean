@@ -94,10 +94,10 @@ private theorem canTake : CanRoute src env get := by
   · intro s t d hs ht _
     simp [get] at hs ht
     rcases hs with ⟨rfl,_⟩|⟨rfl,_⟩ <;> rcases ht with ⟨rfl,_⟩|⟨rfl,_⟩
-    · exact ⟨rfl,rfl,original 0,original 0,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 0,original 1,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 1,original 0,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 1,original 1,rfl,rfl,rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,original 0,original 0,rfl,rfl,rfl,rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,original 0,original 1,rfl,rfl,rfl,rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,original 1,original 0,rfl,rfl,rfl,rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,original 1,original 1,rfl,rfl,rfl,rfl,rfl,rfl⟩
   · intro pair hp
     change pair ∈ [(result,false)] at hp
     obtain rfl := List.mem_singleton.mp hp
@@ -133,7 +133,7 @@ private def distinct : Regions where
 example : ¬ CanRoute {src with regions := distinct} env get := by
   intro ok
   have uniform := ok.2.2.1.resolve_left (by decide)
-  obtain ⟨_,_,a,b,ha,hb,_,_,same⟩ :=
+  obtain ⟨_,_,a,b,ha,hb,_,_,same,_⟩ :=
     uniform (elem 0) (elem 1) result (.head _) (.tail _ (.head _)) (by decide)
   have e0 : env.lookup (elem 0) = some (original 0) := rfl
   have e1 : env.lookup (elem 1) = some (original 1) := rfl
@@ -338,10 +338,11 @@ theorem short_alternative : ¬ LinkedCrateCoverage #[mir] (distinctFacts False) 
     refine ⟨g,rebind graph.accesses rfl ?_ h h.1.1.fits⟩
     have linked : Rust.Translation.linkedFunction #[mir] 0 = some fn := by decide +kernel
     funext b
-    simp only [graph,raw,Source.distinguish,Rust.Translation.BorrowEvidence.source,
-      Rust.Translation.BorrowEvidence.project,Rust.Translation.Projection.bind,
-      Rust.Translation.borrowSource,linked,Option.bind_eq_bind,Option.bind_some]
-    simp [guard,Source.alternatives,distinctFacts]
+    simp only [graph,raw,Source.distinguish,Source.branch,
+      Rust.Translation.BorrowEvidence.source, Rust.Translation.BorrowEvidence.project,
+      Rust.Translation.Projection.bind, Rust.Translation.borrowSource,linked,
+      Option.bind_eq_bind,Option.bind_some]
+    simp [guard,Source.alternatives,branchRows,Source.selections,distinctFacts]
     <;> rfl
   have reach : Reaches (graph.accesses fn) 1 (before.flatMap Step.source) := by
     have first : Reaches (graph.accesses fn) 6 [] :=
@@ -360,6 +361,7 @@ theorem short_alternative : ¬ LinkedCrateCoverage #[mir] (distinctFacts False) 
   obtain ⟨o,_,lookup,_,_,_,fits,_⟩ := checked
   have start : (Flow.initial graph fn).lookup (elem 1) = some (original 1) := rfl
   cases Option.some.inj (lookup.symm.trans (untouched.1.trans start))
+  have fits := fits.primary
   change ∃ a, some 1 = some a ∧ Outlives graph.regions a 0 at fits
   obtain ⟨a,h,rel⟩ := fits
   have eq : ∀ {x y}, Outlives graph.regions x y → x = y := by

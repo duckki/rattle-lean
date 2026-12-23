@@ -9,9 +9,8 @@ public import Rust.BorrowSafety.Analysis.Blocks
 namespace Rust.Coverage
 open Borrow.Flow Translation
 
-/-- Every runtime body passes the source diagnostics before linking.
-    `Rust.Coverage.owned_coverage` in `Rust.Proofs.Coverage.Owned` gives a
-    sufficient condition for whole-input transfers. -/
+/-- Every function has a runtime body and passes the source diagnostics
+    before linking. -/
 def SourceChecked (c : MIR.Crate) (facts : Nat → BorrowEvidence) :=
   ∀ i src,
     c[i]? = some src
@@ -19,11 +18,8 @@ def SourceChecked (c : MIR.Crate) (facts : Nat → BorrowEvidence) :=
       ∧ let p := (facts i).project c i
         NoErrors p.metadata p.rows src.body.argumentCount src.body.locals.size
 
-/-- Every original function, including uncalled ones, must be present at
-    its own index and satisfy one judgment for the entire function.
-    `Rust.Coverage.linked_coverage_of_source_checked` in
-    `Rust.Proofs.Coverage.Diagnostics` derives this from source diagnostics and
-    linked frame bounds. -/
+/-- Translation succeeds and each original function, including uncalled
+    ones, satisfies `BorrowSafe` at its own index in the linked crate. -/
 def LinkedCrateCoverage (crate : MIR.Crate) (facts : Nat → BorrowEvidence) :=
   (Rust.translate crate).isOk = true
   ∧ ∀ i,
@@ -31,10 +27,8 @@ def LinkedCrateCoverage (crate : MIR.Crate) (facts : Nat → BorrowEvidence) :=
       → ∃ f,
           linkedFunction crate i = some f ∧ Rust.BorrowSafe ((facts i).source crate i) f
 
-/-- The same borrow judgment at every source index, without requiring
-    a closed executable for library calls. Proved for source-checked
-    crates by `Rust.Coverage.open_coverage_of_source_checked` in
-    `Rust.Proofs.Coverage.Diagnostics`. -/
+/-- Each source index has a lowered function satisfying `BorrowSafe`
+    under the supplied external bindings. -/
 def OpenCrateCoverage (crate : MIR.Crate) (env : Nat → Structural.Interface)
     (facts : Nat → BorrowEvidence) :=
   ∀ i,
@@ -48,13 +42,7 @@ end Rust.Coverage
 namespace Rust.Correctness
 open Borrow.Flow Translation Rust.Coverage
 
-/-- Acceptance concerns the original input. Failure to read MIR, lower a
-    function or project its accesses cannot remove it from the domain.
-    Coverage for all safe Rust programs accepted by rustc remains open.
-    `Rust.Coverage.linked_program_coverage_of_source_checked` in
-    `Rust.Proofs.Coverage.Diagnostics` proves this goal if every accepted
-    input imports to a crate satisfying
-    `LinkedFrames` and `SourceChecked`. -/
+/-- Every accepted input must import to a crate with linked borrow coverage. -/
 def LinkedProgramCoverage {Program : Type} (accepted : Program → Prop)
     (read : Program → Option MIR.Crate) (facts : Program → Nat → BorrowEvidence) :=
   ∀ p, accepted p → ∃ crate, read p = some crate ∧ LinkedCrateCoverage crate (facts p)

@@ -79,7 +79,7 @@ private theorem store_target (env : Environment) (root : Option Root) (dest : Sl
 theorem allowed_target (arity : Nat) (env : Environment) (x : Step)
     : AllowedAt {src with accesses := a} arity env x = AllowedAt src arity env x := by
   cases x <;> simp only [AllowedAt,CanRoute,OperandOk,Reachable,CanIssue,CanIssueField,
-    StoreThrough,through_target,store_target,EscapesAt] <;> rfl
+    StoreThrough,CanInstall,CanView,ProjectedReceiver,through_target,store_target,EscapesAt] <;> rfl
 
 private theorem follows_target (arity : h.parameters.length = f.parameters.length)
     (env : Environment) (xs : List Step)
@@ -161,7 +161,10 @@ private theorem bounded_step {n : Nat} {env : Environment} (s : Step)
     : Owners (update env s) n ∧ ∀ j u, (j,u) ∈ s.events → j < n := by
   cases s with
   | finish i k =>
-      obtain ⟨loan,r,atKey,rfl⟩ := ok
+      obtain ⟨loan,r,atKey,ends⟩ := ok
+      split at ends
+      · contradiction
+      subst i
       constructor
       · intro a active seen
         simp only [update,expire] at seen

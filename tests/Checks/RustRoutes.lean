@@ -117,9 +117,9 @@ private theorem pack_ok : CanRoute src refs (pack true) := by
     simp [pack] at h
     rcases h with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
     · exact ⟨⟨⟨(2,[]),true⟩,.head _,by decide⟩,by decide,a,true,rfl,readyA,rfl,rfl,
-        ⟨0,rfl,firstBound⟩,by simp [pack]⟩
+        ⟨0,rfl,firstBound⟩,by decide⟩
     · exact ⟨⟨⟨(3,[]),true⟩,.tail _ (.head _),by decide⟩,by decide,b,true,rfl,readyB,rfl,rfl,
-        ⟨0,rfl,secondBound⟩,by simp [pack]⟩
+        ⟨0,rfl,secondBound⟩,by decide⟩
   · simp [pack]
 
 private theorem follows : Follows src fn start steps := by
@@ -255,7 +255,7 @@ def contract (id : DefId) : BorrowInfo where
       some {returns := [((0,[]),[])],requires := [((0,[]),1)]}
     else
       none
-  regions := ⟨fun s => some s.1,fun a b => b = a + 1⟩
+  regions := {region := fun s => some s.1,bound := fun a b => b = a + 1}
 
 def fromCrate (crate : Rust.MIR.Crate) (i callee : Nat)
     (target : Option Function := linkedFunction crate i) :=
@@ -944,8 +944,8 @@ theorem shared_covered : LinkedCrateCoverage #[shared] facts := by
   have atChild : issued.lookup (2,[]) = some child := by
     change some (originOf (Flow.initial src f) take) = some child
     have fields : src.fields 0 = [(field 0,true)] := by decide +kernel
-    simp [originOf,take,get,parents,field,Flow.initial,initialAt,arity,Source.kind,fields,
-      child,arg]
+    simp [originOf,take,get,parents,dereferences,field,Flow.initial,initialAt,arity,
+      Source.kind,fields, child,arg]
   have ready : Ready issued child := by
     refine ⟨rfl,?_⟩
     intro k mem

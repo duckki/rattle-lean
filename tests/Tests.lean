@@ -16,6 +16,7 @@ import Checks.RustPlaces
 import Checks.RustRoutes
 import Checks.RustComponents
 import Checks.RustEntry
+import Checks.RustEffects
 import Checks.RustStorage
 import Checks.RustControl
 import Checks.RustEdges

@@ -1,0 +1,589 @@
+-- Local: Check construction, projection and dereference of a tuple of two shared roots in rustc MIR.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.Storage.Products
+import Rust.Proofs.Coverage.Owned
+import Rust.Proofs.Compatibility.RuntimeEntry
+
+namespace OpenProduct
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
+open Rattle.Language Rattle.Sep.Statements Rattle.Denotation
+open Rust.References Rust.Storage Rust.Transfers Rust.Compatibility
+
+set_option maxHeartbeats 4000000
+
+def doc := rust_open% "open/packed.json"
+#guard doc.bodies.map (·.name) == #["packed"]
+def c := (doc.borrowView.toOption.get (by decide +kernel)).functions
+private theorem view : doc.borrowView = .ok ⟨c⟩ := by
+  have get (r : Except String Rust.Translation.Import.BorrowView) (h : r.toOption.isSome = true) :
+      r = .ok (r.toOption.get h) := by
+    cases r
+    · contradiction
+    · rfl
+  exact get doc.borrowView (by decide +kernel)
+
+def facts (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨True,False⟩
+  outlives _ := False
+
+private def env (_ : Nat) : Rust.Structural.Interface where
+  first := 1
+  table := ⟨[],[],[],[.scalar (.int .u32),.scalar .non_null,.scalar .bool,
+    .named 51 ⟨[],[1,1]⟩,.named 50 ⟨[],[2]⟩],5⟩
+  word := 0
+  wordType := rfl
+  result := 4
+  ty := fun t => if t == 0 then 2 else if t == 2 then 3 else 1
+  tempType := fun k =>
+    match k.atSite.statementIndex,k.port with
+    | 0,.output => 3
+    | _,.status => 4
+    | n,_ => if n < 2 then 1 else 2
+  projectionType := fun p _ => if p.localId == 3 then 1 else 2
+  repeatCount := id
+  staticId := id
+  checks := fun _ => false
+  boolean := 2
+  float := fun _ => false
+  primitive := fun _ _ => .direct 52 ⟨[],[]⟩
+  resolve := fun _ _ => none
+
+private def mir := c[0]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir env).get (by decide +kernel)
+private def fn := (translated.lower[0]?.join).get (by decide +kernel)
+private def src := (facts 0).source c 0 (some fn)
+private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
+private def pack : Route :=
+  ⟨[⟨(0,[]),false⟩,⟨(1,[]),false⟩],(3,[]),
+    [((0,[]),(3,field 0)),((1,[]),(3,field 1))],[],[],[]⟩
+private def pick : Route :=
+  ⟨[⟨(3,field 1),false⟩],(4,[]),[((3,field 1),(4,[]))],[],[],[]⟩
+private def steps : List Step :=
+  [.route pack,.route pick,.read 4 [.behind] false,.write 2 [],.read 2 [] true]
+private def projection := (facts 0).project c 0
+private def events := steps.flatMap Step.source
+private theorem projected : projection.rows 0 = some (events,[]) := by decide +kernel
+private theorem row : src.accesses fn 0 = some (events,[]) := by decide +kernel
+private theorem arity : fn.parameters.length = 2 := by decide +kernel
+
+theorem checked : SourceChecked c facts := by
+  intro i item found
+  have lt := (Array.getElem?_eq_some_iff.mp found).choose
+  rw [show c.size = 1 by decide +kernel] at lt
+  obtain rfl : i = 0 := by omega
+  have eq : item = mir := Option.some.inj (found.symm.trans (Array.getElem?_eq_getElem _))
+  subst item
+  refine ⟨by decide +kernel,?_⟩
+  change ProjectionChecked projection mir.body.argumentCount mir.body.locals.size
+  rw [show mir.body.argumentCount = fn.parameters.length by decide +kernel,
+    show mir.body.locals.size = 5 by decide +kernel]
+  refine ProjectionChecked.of_single (xs := steps) projected ?_ ?_ ?_
+  · refine ⟨rfl,?_,by simp [steps],by decide +kernel,?_⟩
+    · intro i u h
+      simp [steps,Step.events,pack,pick,Route.events,Input.event] at h
+      grind
+    intro _ h
+    have absent : projection.metadata.contains fn.parameters.length [] = false := by decide +kernel
+    rw [absent] at h
+    contradiction
+  · let o := fun i => Flow.Origin.mk (some (.input (i,[]))) [] true
+    have a : (initialAt projection.metadata fn.parameters.length).lookup (0,[]) = some (o 0) := by
+      simp [initialAt,arity,o,show projection.metadata.kind (0,[]) = some false by decide +kernel]
+    have b : (initialAt projection.metadata fn.parameters.length).lookup (1,[]) = some (o 1) := by
+      simp [initialAt,arity,o,show projection.metadata.kind (1,[]) = some false by decide +kernel]
+    change Follows src fn _ _
+    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack],by simp [pack]⟩,
+      ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pick],by simp [pick]⟩,
+      ?_,?_,?_,trivial⟩
+    · intro op mem
+      simp [pack] at mem
+      rcases mem with rfl | rfl
+      · rw [OperandOk,ite_eq_left (by decide +kernel)]
+        refine ⟨trivial,?_⟩
+        intro item h
+        rw [show src.components (0,[]) = [((0,[]),false)] by decide +kernel] at h
+        obtain rfl := List.mem_singleton.mp h
+        exact ⟨⟨o 0,false,a,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
+      · rw [OperandOk,ite_eq_left (by decide +kernel)]
+        refine ⟨trivial,?_⟩
+        intro item h
+        rw [show src.components (1,[]) = [((1,[]),false)] by decide +kernel] at h
+        obtain rfl := List.mem_singleton.mp h
+        exact ⟨⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
+    · intro item h
+      rw [show src.components pack.dest = [((3,field 0),false),((3,field 1),false)] by decide +kernel] at h
+      simp only [List.mem_cons,List.not_mem_nil,or_false] at h
+      rcases h with rfl | rfl
+      · exact ⟨(0,[]),.head _⟩
+      · exact ⟨(1,[]),.tail _ (.head _)⟩
+    · intro s dst h
+      simp [pack] at h
+      rcases h with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
+      · exact ⟨⟨_,.head _,by decide⟩,by decide,o 0,false,a,⟨rfl,by simp [o]⟩,
+          by decide +kernel,by decide +kernel,trivial,by simp⟩
+      · exact ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,o 1,false,b,⟨rfl,by simp [o]⟩,
+          by decide +kernel,by decide +kernel,trivial,by simp⟩
+    · intro op mem
+      obtain rfl := List.mem_singleton.mp mem
+      rw [OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨trivial,?_⟩
+      intro item h
+      rw [show src.components (3,field 1) = [((3,field 1),false)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
+    · intro item h
+      rw [show src.components pick.dest = [((4,[]),false)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨_,.head _⟩
+    · intro s dst h
+      simp [pick] at h
+      obtain ⟨rfl,rfl⟩ := h
+      exact ⟨⟨_,.head _,by decide⟩,by decide,o 1,false,b,⟨rfl,by simp [o]⟩,
+        by decide +kernel,by decide +kernel,trivial,by simp⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,trivial⟩
+    · exact ⟨by decide +kernel,trivial⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+  · intro i hi
+    rw [arity]
+    obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+    all_goals exact ⟨⟨trivial,by intro h; first | contradiction | exact List.not_mem_nil⟩,
+      initial_allowed _,trivial⟩
+
+private def member := Place.field_of (.deref (.copy 16) (.generic 3)) 0 1
+
+private def arm : Body :=
+  .assign 3 (.load (.deref (.copy 14) .non_null)) ⨾
+  .assign 4 (.load (.deref (.copy 15) .non_null)) ⨾
+  .assign 5 (.construct (.generic 3) 0 [.copy 3,.copy 4]) ⨾
+  .store (.deref (.copy 16) (.generic 3)) (.copy 5) ⨾
+  .assign 6 (.load member) ⨾ .assign 7 (.operand (.copy 6)) ⨾
+  .store (.deref (.copy 17) .non_null) (.copy 7) ⨾
+  follow 17 18 .non_null (.assign 8 (.load (.deref (.copy 18) .bool)) ⨾
+    .assign 9 (.operand (.copy 8)) ⨾
+    .store (.deref (.copy 13) .bool) (.copy 9) ⨾ report 13 10 11 .bool (.generic 4))
+private def arms := Arms.arm [0] arm (.otherwise (.unreachable ⨾ .skip))
+private theorem body : fn.body = (frame.plan mir.body.basicBlocks.toList arms).body := by decide +kernel
+
+private abbrev bit := Concrete.scalar .bool
+private abbrev ptr := Concrete.scalar .non_null
+private def pair := Concrete.instance_of 51 (to_args [ptr,ptr])
+private def status := Concrete.instance_of 50 (to_args [bit])
+private def decls : Declarations :=
+  ⟨x86_64,⟨8⟩,fun i => if i = 51 then some (tupleDef 2)
+    else if i = 50 then some optionDef else none,fun _ => none,0,fun _ => none⟩
+private theorem pair_roundtrip : Write.RoundTrip (layout_for decls pair) := by
+  let shape := (shape_of decls pair).get (by decide +kernel)
+  change Write.RoundTrip (aggregate_layout decls.target pair shape)
+  let a : Field := ⟨0,pointer_layout x86_64 1⟩
+  let b : Field := ⟨8,pointer_layout x86_64 1⟩
+  refine Write.product_roundtrip (fs := [a,b]) rfl rfl rfl rfl ?_ ?_ ?_
+  · intro f h
+    simp at h
+    rcases h with rfl|rfl <;> decide +kernel
+  · refine List.pairwise_cons.mpr ⟨?_,by simp⟩
+    intro f h i hi
+    cases List.mem_singleton.mp h
+    change in_range (range 0 8) (8+i) = false
+    simp [in_range,range,end_of,leb,ltb]
+    exact Bool.eq_false_iff.mpr (fun h => by have := Nat.blt_eq.mp h; omega)
+  · intro f h
+    simp at h
+    rcases h with rfl|rfl <;> exact Write.pointer_roundtrip x86_64 1
+
+private def args : RegisterTypes where
+  roots := [0,1]
+  cap _ := false
+  fields _ := [(0,bit)]
+
+private def types (i : Nat) := if i = 0 then bit else if i = 3 then pair else ptr
+private def homes : Homes := [(4,17,ptr),(3,16,pair),(1,15,ptr),(0,14,ptr),(2,13,bit)]
+private def inst := [some (.scalar (.int .u32)),some ptr,some bit,some pair,some status]
+private def shape := (shape_of decls pair).get (by decide +kernel)
+private def parts : List Field := [⟨0,layout_for decls ptr⟩,⟨8,layout_for decls ptr⟩]
+private def product := Rust.Storage.Origin.product decls pair [ptr,ptr] [.root 0,.root 1]
+
+private theorem keep (x : Nat) (h : x < 13 ∨ x = 18) : Preserves homes x := by
+  intro i a t mem
+  simp [homes] at mem
+  grind
+
+private theorem second : PartOf decls pair product 8 ptr (.root 1) := by
+  refine PartOf.product (shape := shape) (fields := parts) (n := 1)
+    (part := ⟨8,layout_for decls ptr⟩) rfl rfl rfl rfl rfl rfl (by decide +kernel) ?_
+    (ReadsWithin.pointer x86_64 1)
+  change ∀ a : Nat, a % 8 = 0 → (a + 8) % 8 = 0
+  omega
+
+private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
+    (env : F.environment = inst) (ret : F.result = status) :
+    Rust.FrameTyping F frame mir.body.basicBlocks.toList arms src fn (.registers args) := by
+  have reg (i : Nat) (c : Concrete)
+      (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
+      local_type F i = some c := by rw [local_type,locals,env]; exact h
+  refine ⟨rfl,types,?_,⟨by simp [args],?_,?_⟩,?_⟩
+  · have size : frame.locals = 5 := by decide +kernel
+    have count : frame.arity = 2 := by decide +kernel
+    constructor
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+      all_goals rw [context_for,env]; decide +kernel
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+      all_goals rfl
+    · intro i h
+      rw [count] at h
+      obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
+      all_goals exact Write.non_null_storable
+  · intro i mem
+    simp [args] at mem
+    rcases mem with rfl | rfl
+    all_goals exact ⟨by rw [arity]; decide,reg _ _ (by decide +kernel),by decide +kernel⟩
+  · intro i h _
+    rw [arity] at h
+    simp [args]; omega
+  rw [show mir.body.basicBlocks.toList.length = 1 by decide +kernel,
+    show bindings frame types = homes by decide +kernel,show frame.pc = 2 by decide +kernel]
+  have result : concrete (context_for F) (.generic 4) = some F.result := by
+    rw [ret,context_for,env]; rfl
+  have tuple : concrete (context_for F) (.generic 3) = some pair := by rw [context_for,env]; rfl
+  have size : F.locals.length = 26 := by rw [locals]; decide +kernel
+  apply Rows.fixed
+  intro j _ xs next bound _ get
+  change j < 1 at bound
+  obtain rfl : j = 0 := by omega
+  cases Option.some.inj (row.symm.trans get)
+  rw [arity]
+  refine .assign (d := pair) (params := [ptr,ptr]) (regs := [3,4])
+    (events := [(0,⟨[],.copy⟩),(1,⟨[],.copy⟩)])
+    (before := fun tail => .assign 3 (.load (.deref (.copy 14) .non_null)) ⨾
+      .assign 4 (.load (.deref (.copy 15) .non_null)) ⨾ tail)
+    (op := fun tail => .assign 5 (.construct (.generic 3) 0 [.copy 3,.copy 4]) ⨾ tail)
+    (.load (move := false) (by rw [size]; decide) (.tail _ (.tail _ (.tail _ (.head _))))
+      (keep 3 (by decide)) (by simp) rfl rfl (reg 3 ptr (by decide +kernel))
+      (.load (move := false) (by rw [size]; decide) (.tail _ (.tail _ (.head _)))
+        (keep 4 (by decide)) (by decide) rfl rfl (reg 4 ptr (by decide +kernel)) .nil))
+    product (.tail _ (.head _)) (keep 5 (by decide)) tuple rfl pair_roundtrip
+    (reg 5 pair (by decide +kernel)) (.product tuple ?_) ?_
+  · intro vs hv
+    exact Write.variant_typed (shape := shape) (fs := parts)
+      rfl rfl rfl rfl (.inr rfl) hv
+  refine .assign (d := ptr) (params := [ptr]) (regs := [6])
+    (events := [(3,⟨field 1,.copy⟩)])
+    (before := fun tail => .assign 6 (.load member) ⨾ tail)
+    (op := fun tail => .assign 7 (.operand (.copy 6)) ⨾ tail)
+    (.select (move := false) (o := .root 1) (by rw [size]; decide)
+      (.field (a := 16) (parent := pair) (.tail _ (.head _))
+        (.fieldOf (shape := shape) (fields := parts) (part := ⟨8,layout_for decls ptr⟩)
+          (types := [ptr,ptr]) (.base tuple) rfl rfl rfl rfl rfl rfl) second)
+      (keep 6 (by decide)) (by simp) rfl (reg 6 ptr (by decide +kernel)) .nil)
+    (.root 1) (.head _) (keep 7 (by decide)) rfl rfl rfl (reg 7 ptr (by decide +kernel))
+    .copyFrom ?_
+  refine .assign (d := bit) (params := [bit]) (regs := [8])
+    (events := [(4,⟨[.behind],.copy⟩)])
+    (before := fun tail => follow 17 18 .non_null (.assign 8 (.load (.deref (.copy 18) .bool)) ⨾ tail))
+    (op := fun tail => .assign 9 (.operand (.copy 8)) ⨾ tail)
+    (.through (pre := []) (root := 1) (move := false)
+      ⟨by rw [size]; decide,.whole (.head _) rfl,keep 18 (by decide),reg 18 ptr (by decide +kernel),
+        ⟨0,.base rfl,.head _⟩,rfl⟩ (by simp) (keep 8 (by decide)) (by simp) (reg 8 bit (by decide +kernel)) .nil)
+    .value (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) (keep 9 (by decide)) rfl rfl Write.bool_storable
+    (reg 9 bit (by decide +kernel)) .copy ?_
+  refine .finish (by rw [size]; decide) (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) rfl rfl
+    (reg 10 bit (by decide +kernel)) result ?_ ?_
+  · rw [ret]; exact reg 11 _ (by decide +kernel)
+  rw [ret]
+  intro v hv
+  let tag := (shape_of decls status).get (by decide +kernel)
+  exact Write.variant_typed (shape := tag) (fs := [⟨0,layout_for decls bit⟩])
+    rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+
+theorem packed_safe {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C} {P : Local → Value → Pred C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+    (input : RegisterInput Z s around fn args P)
+    (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment) :
+    Rust.BorrowSafe src fn ∧
+    Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
+  have same : Z.typing.frame.environment = inst :=
+    Option.some.inj (environment.symm.trans (by decide +kernel))
+  have ret := input.frame.result
+  rw [show fn.result = .generic 4 by decide +kernel,context_for,same] at ret
+  have result : Z.typing.frame.result = status := (Option.some.inj ret).symm
+  refine imported_entry (i := 0) (b := mir) (f := fn) (env := env) (module' := translated)
+    (inputs := .registers args) view checked (Option.some_get _).symm
+    (Array.getElem?_eq_getElem _) (by decide +kernel) body
+    (typed input.frame.locals same result) (.registers input)
+    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ ?_
+  exact progress_of_order [0] (by decide +kernel)
+
+-- The same projected read now starts from an aggregate argument.
+namespace Parameter
+
+def doc := rust_open% "open/unpacked.json"
+#guard doc.bodies.map (·.name) == #["unpacked"]
+def c := (doc.borrowView.toOption.get (by decide +kernel)).functions
+private theorem view : doc.borrowView = .ok ⟨c⟩ := by
+  have get (r : Except String Rust.Translation.Import.BorrowView) (h : r.toOption.isSome = true) :
+      r = .ok (r.toOption.get h) := by
+    cases r
+    · contradiction
+    · rfl
+  exact get doc.borrowView (by decide +kernel)
+
+private def env (i : Nat) : Rust.Structural.Interface :=
+  { OpenProduct.env i with
+    ty := fun t => if t == 0 then 2 else if t == 1 then 3 else 1
+    tempType := fun k => match k.port with
+      | .status => 4
+      | _ => if k.atSite.statementIndex == 0 then 1 else 2
+    projectionType := fun p _ => if p.localId == 1 then 1 else 2 }
+
+private def mir := c[0]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir env).get (by decide +kernel)
+private def fn := (translated.lower[0]?.join).get (by decide +kernel)
+private def src := (facts 0).source c 0 (some fn)
+private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
+
+private def pick : Route :=
+  ⟨[⟨(0,field 1),false⟩],(2,[]),[((0,field 1),(2,[]))],[],[],[]⟩
+private def steps : List Step := [.route pick,.read 2 [.behind] false,.write 1 [],.read 1 [] true]
+private def projection := (facts 0).project c 0
+private def events := steps.flatMap Step.source
+private theorem projected : projection.rows 0 = some (events,[]) := by decide +kernel
+private theorem row : src.accesses fn 0 = some (events,[]) := by decide +kernel
+private theorem arity : fn.parameters.length = 1 := by decide +kernel
+
+theorem checked : SourceChecked c facts := by
+  intro i item found
+  have lt := (Array.getElem?_eq_some_iff.mp found).choose
+  rw [show c.size = 1 by decide +kernel] at lt
+  obtain rfl : i = 0 := by omega
+  have eq : item = mir := Option.some.inj (found.symm.trans (Array.getElem?_eq_getElem _))
+  subst item
+  refine ⟨by decide +kernel,?_⟩
+  change ProjectionChecked projection mir.body.argumentCount mir.body.locals.size
+  rw [show mir.body.argumentCount = fn.parameters.length by decide +kernel,
+    show mir.body.locals.size = 3 by decide +kernel]
+  refine ProjectionChecked.of_single (xs := steps) projected ?_ ?_ ?_
+  · refine ⟨rfl,?_,by simp [steps],by decide +kernel,?_⟩
+    · intro i u h
+      simp [steps,Step.events,pick,Route.events,Input.event] at h
+      grind
+    intro _ h
+    have absent : projection.metadata.contains fn.parameters.length [] = false := by decide +kernel
+    rw [absent] at h
+    contradiction
+  · let o : Flow.Origin := ⟨some (.input (0,field 1)),[],true⟩
+    have input : (initialAt projection.metadata fn.parameters.length).lookup (0,field 1) = some o := by
+      simp [initialAt,arity,o,show projection.metadata.kind (0,field 1) = some false by decide +kernel]
+    change Follows src fn _ _
+    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pick],by simp [pick]⟩,
+      ?_,?_,?_,trivial⟩
+    · intro op mem
+      obtain rfl := List.mem_singleton.mp mem
+      rw [OperandOk,ite_eq_left (by decide +kernel)]
+      refine ⟨trivial,?_⟩
+      intro item h
+      rw [show src.components (0,field 1) = [((0,field 1),false)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨⟨o,false,input,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
+    · intro item h
+      rw [show src.components pick.dest = [((2,[]),false)] by decide +kernel] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨_,.head _⟩
+    · intro s dst h
+      simp [pick] at h
+      obtain ⟨rfl,rfl⟩ := h
+      exact ⟨⟨_,.head _,by decide⟩,by decide,o,false,input,⟨rfl,by simp [o]⟩,
+        by decide +kernel,by decide +kernel,trivial,by simp⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,⟨o,false,input,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,trivial⟩
+    · exact ⟨by decide +kernel,trivial⟩
+    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
+      exact ⟨by decide +kernel,trivial⟩
+  · intro i hi
+    rw [arity]
+    obtain rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    all_goals exact ⟨⟨trivial,by intro h; first | contradiction | exact List.not_mem_nil⟩,
+      initial_allowed _,trivial⟩
+
+private def member := Place.field_of (.deref (.copy 10) (.generic 3)) 0 1
+private def arm : Body :=
+  .assign 2 (.load member) ⨾ .assign 3 (.operand (.copy 2)) ⨾
+  .store (.deref (.copy 11) .non_null) (.copy 3) ⨾
+  follow 11 12 .non_null (.assign 4 (.load (.deref (.copy 12) .bool)) ⨾
+    .assign 5 (.operand (.copy 4)) ⨾
+    .store (.deref (.copy 9) .bool) (.copy 5) ⨾ report 9 6 7 .bool (.generic 4))
+private def arms := Arms.arm [0] arm (.otherwise (.unreachable ⨾ .skip))
+private theorem body : fn.body = (frame.plan mir.body.basicBlocks.toList arms).body := by decide +kernel
+
+private def params : Parameters where
+  args := args
+  taken := [0]
+  component i := (0,field i)
+  sources i := if i = 0 then product else .value
+
+-- The two roots cannot both name the first component. A caller cannot
+-- meet the second footprint requirement by taking the first holder twice.
+example (F : Frame decls) :
+    ¬ Parameters.Matches {params with component := fun _ => (0,field 0)} F src fn := by
+  intro bad
+  have dup := bad.unique
+  simp [params,args] at dup
+
+example (F : Frame decls) :
+    ¬ Parameters.Matches {params with taken := [0,0]} F src fn := by
+  intro bad
+  have dup := bad.distinct
+  simp at dup
+
+private def homes : Homes := [(2,11,ptr),(0,10,pair),(1,9,bit)]
+private def types (i : Nat) := if i = 0 then bit else if i = 1 then pair else ptr
+
+private theorem keep (x : Nat) (h : x < 9 ∨ x = 12) : Preserves homes x := by
+  intro i a t mem
+  simp [homes] at mem
+  grind
+
+private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
+    (env : F.environment = inst) (ret : F.result = status) :
+    Rust.FrameTyping F frame mir.body.basicBlocks.toList arms src fn (.structured params) := by
+  have reg (i : Nat) (c : Concrete)
+      (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
+      local_type F i = some c := by rw [local_type,locals,env]; exact h
+  refine ⟨rfl,types,?_,?_,?_⟩
+  · have size : frame.locals = 3 := by decide +kernel
+    constructor
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+      all_goals rw [context_for,env]; decide +kernel
+    · intro i h
+      rw [size] at h
+      obtain rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+      all_goals rfl
+    · intro i h
+      rw [show frame.arity = 1 by decide +kernel] at h
+      obtain rfl : i = 0 := by omega
+      exact pair_roundtrip.storable
+  · refine ⟨by decide,by decide +kernel,by decide,by decide,?_,?_,?_,?_⟩
+    · intro r h
+      simp [params,args] at h
+      rcases h with rfl | rfl <;> decide +kernel
+    · intro i hi path cap get
+      rw [arity] at hi
+      obtain rfl : i = 0 := by omega
+      rw [Source.kind] at get
+      simp only [show src.reference 0 = none by decide +kernel,
+        show src.fields 0 = [(field 0,false),(field 1,false)] by decide +kernel] at get
+      by_cases first : path = field 0
+      · subst path; exact .head _
+      by_cases next : path = field 1
+      · subst path; exact .tail _ (.head _)
+      simp [List.lookup,beq_eq_false_iff_ne.mpr first,beq_eq_false_iff_ne.mpr next] at get
+    · intro i h c ty
+      obtain rfl := List.mem_singleton.mp h
+      cases Option.some.inj (ty.symm.trans (reg 0 pair (by decide +kernel)))
+      exact pair_roundtrip
+    · intro i h
+      simp [params] at h
+      simp [params,h]
+  rw [show mir.body.basicBlocks.toList.length = 1 by decide +kernel,
+    show bindings frame types = homes by decide +kernel,show frame.pc = 1 by decide +kernel]
+  have result : concrete (context_for F) (.generic 4) = some F.result := by
+    rw [ret,context_for,env]; rfl
+  have tuple : concrete (context_for F) (.generic 3) = some pair := by rw [context_for,env]; rfl
+  have size : F.locals.length = 20 := by rw [locals]; decide +kernel
+  apply Rows.fixed
+  intro j _ xs next bound _ get
+  change j < 1 at bound
+  obtain rfl : j = 0 := by omega
+  cases Option.some.inj (row.symm.trans get)
+  rw [arity]
+  refine .assign (d := ptr) (params := [ptr]) (regs := [2]) (events := [(0,⟨field 1,.copy⟩)])
+    (before := fun tail => .assign 2 (.load member) ⨾ tail)
+    (op := fun tail => .assign 3 (.operand (.copy 2)) ⨾ tail)
+    (.select (move := false) (o := .root 1) (by rw [size]; decide)
+      (.field (a := 10) (parent := pair) (.tail _ (.head _))
+        (.fieldOf (shape := shape) (fields := parts) (part := ⟨8,layout_for decls ptr⟩)
+          (types := [ptr,ptr]) (.base tuple) rfl rfl rfl rfl rfl rfl) second)
+      (keep 2 (by decide)) (by simp) rfl (reg 2 ptr (by decide +kernel)) .nil)
+    (.root 1) (.head _) (keep 3 (by decide)) rfl rfl rfl (reg 3 ptr (by decide +kernel))
+    .copyFrom ?_
+  refine .assign (d := bit) (params := [bit]) (regs := [4]) (events := [(2,⟨[.behind],.copy⟩)])
+    (before := fun tail => follow 11 12 .non_null (.assign 4 (.load (.deref (.copy 12) .bool)) ⨾ tail))
+    (op := fun tail => .assign 5 (.operand (.copy 4)) ⨾ tail)
+    (.through (pre := []) (root := 1) (move := false)
+      ⟨by rw [size]; decide,.whole (.head _) rfl,keep 12 (by decide),reg 12 ptr (by decide +kernel),
+        ⟨0,.base rfl,.head _⟩,rfl⟩ (by simp) (keep 4 (by decide)) (by simp) (reg 4 bit (by decide +kernel)) .nil)
+    .value (.tail _ (.tail _ (.head _))) (keep 5 (by decide)) rfl rfl Write.bool_storable
+    (reg 5 bit (by decide +kernel)) .copy ?_
+  refine .finish (by rw [size]; decide) (.tail _ (.tail _ (.head _))) rfl rfl
+    (reg 6 bit (by decide +kernel)) result ?_ ?_
+  · rw [ret]; exact reg 7 _ (by decide +kernel)
+  rw [ret]
+  intro v hv
+  let tag := (shape_of decls status).get (by decide +kernel)
+  exact Write.variant_typed (shape := tag) (fs := [⟨0,layout_for decls bit⟩])
+    rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+
+-- Open a single parameter holder just once. The tuple value and both
+-- component assertions must use the same two pointers.
+private def tupleOwn {C : Type} (P : Local → Value → Pred C) (v : Value) : Pred C :=
+  someA fun x : Pointer => someA fun y : Pointer =>
+    given (v = .aggregate pair 0 (to_values [.ptr x,.ptr y]) ∧
+      HasType decls ptr (.ptr x) ∧ HasType decls ptr (.ptr y))
+      (P 0 (.ptr x) ∗ P 1 (.ptr y))
+
+theorem unpacked_safe {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C} {P : Local → Value → Pred C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+    (frameOk : FrameMatches Z s around fn)
+    (holder : ReferenceTo Z s 0 (tupleOwn P))
+    (own : ∀ i ∈ args.roots, Footprint decls (P i) false [(0,bit)])
+    (post : ∀ base w, HasType decls Z.typing.frame.result w →
+      Entails (bundle P base args.roots ∗ Z.typing.carried)
+        ((Rattle.Typing.activation (Stored.setting interpret decls claims contracts) Z.typing).post w))
+    (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment) :
+    Rust.BorrowSafe src fn ∧
+    Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
+  have input : ParameterInput Z s around fn params (fun _ => tupleOwn P) P := by
+    refine ⟨⟨frameOk,fun _ => rfl,?_,?_,fun _ => own⟩,fun _ => post⟩
+    · intro i h
+      obtain rfl := List.mem_singleton.mp h
+      exact holder
+    intro values
+    change Entails (tupleOwn P (values 0) ∗ emp) _
+    rw [sep_emp]
+    rintro view bank ⟨x,y,⟨value,hx,hy⟩,cells⟩
+    let base : Local → Pointer := fun i => if i = 0 then x else y
+    refine ⟨(),base,?_,?_⟩
+    · intro i h
+      obtain rfl := List.mem_singleton.mp h
+      refine ⟨[.ptr x,.ptr y],value,.cons hx (.cons hy .nil),?_⟩
+      intro n o get
+      match n with
+      | 0 => cases get; exact ⟨.ptr x,rfl,rfl⟩
+      | 1 => cases get; exact ⟨.ptr y,rfl,rfl⟩
+      | _+2 => contradiction
+    · simpa [params,args,bundle,base,sep_emp] using cells
+  have same : Z.typing.frame.environment = inst :=
+    Option.some.inj (environment.symm.trans (by decide +kernel))
+  have ret := input.frame.result
+  rw [show fn.result = .generic 4 by decide +kernel,context_for,same] at ret
+  have result : Z.typing.frame.result = status := (Option.some.inj ret).symm
+  refine imported_entry (i := 0) (b := mir) (f := fn) (env := env) (module' := translated)
+    (inputs := .structured params) view checked (Option.some_get _).symm
+    (Array.getElem?_eq_getElem _) (by decide +kernel) body
+    (typed input.frame.locals same result) (.structured input)
+    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ ?_
+  exact progress_of_order [0] (by decide +kernel)
+
+end Parameter
+end OpenProduct

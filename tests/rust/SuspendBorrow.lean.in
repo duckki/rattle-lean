@@ -272,7 +272,7 @@ private theorem operand {env i p s} (h : holds env i p s) :
 private theorem moved {env i p s} (h : holds env i p s) :
     Flow.Allowed src fn env (.read i p true) := operand h
 
-private theorem passed {env i p s j d} (h : holds env i p s)
+private theorem passed {env i p s j d} (h : holds env i p s) (owned : Rattle.Typing.Side.behind ∉ s)
     (out : src.components (j,[]) = [((j,d),true)])
     (kind : src.kind (j,d) = some true) :
     Flow.Allowed src fn env (pass i p s j d) := by
@@ -293,7 +293,12 @@ private theorem passed {env i p s j d} (h : holds env i p s)
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp m)
     refine ⟨⟨_,.head _,sub⟩,⟨rfl,by simp⟩,?_⟩
     rw [present]
-    exact ⟨o,true,look,live,k,kind,trivial,fun _ other mem => (Prod.mk.inj (List.mem_singleton.mp mem)).2⟩
+    refine ⟨o,true,look,live,k,kind,?_,fun _ => ?_⟩
+    · unfold WithinRegion
+      split
+      · trivial
+      · exact ⟨trivial,by simp,fun _ _ => trivial⟩
+    · simp [DirectTransfer,Route.outputs,owned]
 
 private theorem called {env} (h : holds env 7 [] (field 0)) (k : holds env 9 [] []) :
     CanRoute src env invoke := by
@@ -366,9 +371,9 @@ private def atChild (resumed : Bool) :=
   let setupSteps := make ++ [.read 5 [] true,.write 4 []] ++ save
   (if resumed then restore else setupSteps).foldl Flow.update first
 private theorem start : Follows src fn (Flow.initial src fn) beginPoll := by
-  refine' ⟨passed (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,
-    passed (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,
-    passed (held (s := field 0) _ (initialReady _ (0,field 0)) _ _ trivial _ _ _) _ _,
+  refine' ⟨passed (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,
+    passed (held (s := []) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,
+    passed (held (s := field 0) _ (initialReady _ (0,field 0)) _ _ trivial _ _ _) _ _ _,
     readValue (by decide +kernel) ⟨accessFrame (by decide +kernel),trivial⟩,⟨by decide +kernel,trivial⟩,readValue (by decide +kernel) trivial,trivial⟩
   all_goals first
     | rfl
@@ -437,13 +442,13 @@ private theorem childFlow (r : Bool) : flows (atChild r) 2 := by
   simp at hj
   rcases hj with rfl|rfl
   · apply block rfl
-    · refine' ⟨passed (held (s := []) _ (loanReady _ _) _ _ trivial _ _ _) _ _,trivial⟩
+    · refine' ⟨passed (held (s := []) _ (loanReady _ _) _ _ trivial _ _ _) _ _ _,trivial⟩
       all_goals cases r <;> decide +kernel
     intro j hj
     obtain rfl := List.mem_singleton.mp hj
     apply block rfl
-    · refine' ⟨passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,
-        passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,trivial⟩
+    · refine' ⟨passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,
+        passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,trivial⟩
       all_goals cases r <;> decide +kernel
     intro j hj
     simp at hj
@@ -509,8 +514,8 @@ private theorem pollFlow : flows (Flow.initial src fn) 0 := by
   · exact silent rfl
   · exact silent rfl
   · apply block rfl
-    · refine' ⟨passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,
-          passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _,trivial⟩
+    · refine' ⟨passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,
+          passed (held (s := field 0) _ (initialReady _ (1,[])) _ _ trivial _ _ _) _ _ _,trivial⟩
       all_goals decide +kernel
     intro j hj
     obtain rfl := List.mem_singleton.mp hj

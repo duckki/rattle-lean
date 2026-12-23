@@ -113,6 +113,50 @@ theorem iterate_wf {lt : A → A → Prop} (wf : WellFounded lt)
 variable {D : Declarations} {F : Frame D} {l : Locals} {b : Body}
   {J : Locals → Assertion R} {T : Flow → Assertion R}
 
+theorem assign_value {b : Local} {c : Concrete} {v : Value} {rv : Rvalue}
+    (dest : local_type F b = some c) (typed : HasType D c v)
+    (eval : evaluate (context_for F) l rv = gives v)
+    (pure : ∀ t, (run_rvalue t rv (gives v)).raw.out.1 = .ret v)
+    : (run_statement (context_for F) F.locals (.assign b rv) l).raw.out.1
+      = .ret (.normally (Denotation.update l b v)) := by
+  rw [run_statement, eval, bind_return (pure _)]
+  simp only [finish_with,write_ok dest typed,Language.bind]
+  rfl
+
+theorem block_number {n : Nat} (h : n < 2 ^ 32)
+    : scalar_value (context_for F) (.int .u32) n = some (.int .u32 (.pos n))
+      ∧ HasType D (.scalar (.int .u32)) (.int .u32 (.pos n)) := by
+  have fit : fits .u32 (.pos n) = true := by
+    change (decide (0 ≤ n) && decide (n ≤ 2^32 - 1)) = true
+    simp; omega
+  have value : constant_value (.int .u32) n = some (.int .u32 (.pos n)) := by
+    simp [constant_value,ltb,width,only_if,h,from_bits,fit]
+  have typed : HasType D (.scalar (.int .u32)) (.int .u32 (.pos n)) := by
+    refine ⟨rfl,?_⟩
+    change ∃ bytes, (int_layout D.target .u32).encode 0 _ = some bytes
+    simp [int_layout,fit,show eqb_IntTy .u32 .u32 = true from rfl,only_if]
+  refine ⟨?_,typed⟩
+  obtain ⟨_,bytes,eq⟩ := typed
+  change (constant_value (.int .u32) n >>= fun v =>
+    only_if (has_type (context_for F) v (.int .u32)) v) = _
+  rw [value]
+  change only_if (is_some ((layout_for D (.scalar (.int .u32))).encode 0
+      (.int .u32 (.pos n)))) _ = _
+  rw [eq]
+  rfl
+
+/-- The compiler stores a block index in a u32. The register type and
+    index bound justify the store without a statement-level contract. -/
+theorem run_toBlock {pc n : Nat} (slot : local_type F pc = some (.scalar (.int .u32)))
+    (bound : n < 2 ^ 32)
+    : (run_statement (context_for F) F.locals (toBlock pc n) l).raw.out.1
+      = .ret (.normally (Denotation.update l pc (.int .u32 (.pos n)))) := by
+  obtain ⟨value,typed⟩ := block_number (F := F) bound
+  simp only [toBlock,run_statement,evaluate,Denotation.read,value]
+  rw [bind_return (a := Value.int .u32 (.pos n)) rfl]
+  simp only [finish_with,write_ok slot typed,Language.bind]
+  rfl
+
 theorem trailing_skip {s : Statement} (early : late_method s = none)
     (one : Triple L c P (run_statement (context_for F) F.locals s l) T)
     : Triple L c P (run_body (context_for F) F.locals (s ⨾ .skip) l) T := by
@@ -153,65 +197,6 @@ theorem loop_wf {lt : Locals → Locals → Prop} (wf : WellFounded lt)
   intro x
   apply bind_triple (one x)
   exact fun _ => Triple.ret (entails_refl _)
-
-/-- Invoke one row of the callee's contract. A measured call spends a
-    smaller measure. An unmeasured call must expose the empty ledger. -/
-theorem invoke {i : Invocation} (z : L.Ghost i) {carry : Assertion R}
-    (can : CanCall c.fold (L.fold i z))
-    (pre : Entails P (L.pre c.thread i z ∗ carry))
-    (ledger : (L.fold i z).measure = none → Entails P (free L c.thread P))
-    : Triple L c P (trigger (E := Op ⊕ₛ Call) (.inr i))
-        (fun v => L.post c.thread i z v ∗ carry) := by
-  let post := fun v => L.post c.thread i z v ∗ carry
-  have step : ∃ k : Value → Code Value,
-      root (trigger (E := Op ⊕ₛ Call) (.inr i)) = .op (.inr i) k ∧
-      ∀ v, (k v).raw.out.1 = .ret v := ⟨_,rfl,fun _ => rfl⟩
-  obtain ⟨k,head,ret⟩ := step
-  have row : Entails P (meets_row L c.thread i z (fun v => at_return post (k v))) := by
-    intro view r h
-    obtain ⟨x,y,j,p,q⟩ := pre view r h
-    exact ⟨x,y,j,p,fun v _ g s t k h => ⟨v,(eq_pure (ret v)).symm,s,y,R.comm k,h,carry.mono g (R.right_unit _) q⟩⟩
-  constructor
-  apply Leads.by_step
-  rintro _ v r ⟨rfl,p⟩
-  rw [tree_rule,head]
-  refine ⟨trivial,z,can,?_⟩
-  cases h : (L.fold i z).measure
-  · exact under_free _ row v r (ledger h v r p)
-  · exact row v r p
-
-theorem call_statement {dst : Local} {name : FunctionRef} {args : List Operand}
-    {callee : Callee} {vs : List Value} {ty : Concrete} {carry : Assertion R}
-    (depth : callee_too_deep (context_for F) l name = false)
-    (resolve : read_callee (context_for F) l name = some callee)
-    (read : Language.traverse (Denotation.read (context_for F) l) args = some vs)
-    (dest : local_type F dst = some ty)
-    (z : L.Ghost (.call callee vs ty))
-    (can : CanCall c.fold (L.fold _ z))
-    (pre : Entails P (L.pre c.thread _ z ∗ carry))
-    (ledger : (L.fold _ z).measure = none → Entails P (free L c.thread P))
-    (post
-      : ∀ v,
-          Entails (L.post c.thread _ z v ∗ carry)
-            (given (HasType D ty v) (T (.normally (Denotation.update l dst v)))))
-    : Triple L c P
-        (run_statement (context_for F) F.locals (.call dst name args) l) T := by
-  have result : Language.bind F.locals[dst]? (concrete (context_for F)) = some ty := by
-    obtain ⟨t,h,e⟩ := Option.bind_eq_some_iff.mp dest
-    rw [h]
-    exact e
-  rw [run_statement,depth,resolve]
-  simp only [Bool.cond_false,read,result]
-  rw [bind_return (t := or_fault (some callee)) (a := callee) rfl,
-    bind_return (t := or_fault (some vs)) (a := vs) rfl,
-    bind_return (t := or_fault (some ty)) (a := ty) rfl]
-  apply bind_triple (invoke z can pre ledger)
-  intro v
-  apply consequence (post v) _ (fun _ => entails_refl _)
-  apply with_fact
-  intro typed
-  simp only [finish_with,write_ok dest typed,Language.bind]
-  exact Triple.ret (entails_refl _)
 
 open Rattle.Checker Rattle.Ownership Rattle.Typing
 

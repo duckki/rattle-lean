@@ -1,7 +1,7 @@
 -- Local: Trace and typing premises for proofs about dispatch and branches.
 module
 
-public import Rust.Correctness.Compatibility.Resources
+public import Rust.Typing.Instructions.Entry
 public import Rust.Proofs.Compatibility.Transfers.Spec
 
 @[expose] public section

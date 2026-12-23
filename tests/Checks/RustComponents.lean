@@ -206,22 +206,25 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
     rw [fields] at hs
     simp at hs
     rcases hs with ⟨rfl,rfl⟩ | ⟨q,hq,rfl,rfl⟩
-    · rw [ite_eq_right (by simp [Flow.update,writeThrough,view,route,Flow.initial,initialAt])]
+    · rw [ite_eq_right (by simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,Flow.initial,initialAt])]
       refine ⟨
         input (0,[]),
         .input (0,[]),?_,
         ready _ _,
         rfl,
         by simp [Root.Within,args],?_,
-        trivial
+        by
+          simp [WithinRegion,Flow.update,writeThrough,installedFrom,guard,failure,view,
+            route, transferBounds,Route.views,Flow.initial,initialAt]
+          trivial
       ⟩
-      · simp [Flow.update,writeThrough,view,route,Flow.initial,initialAt,args,Source.kind,
-          param, input]
+      · simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,
+          Flow.initial,initialAt,args,Source.kind, param, input]
       · change 0 < mir.body.argumentCount
         omega
     · obtain ⟨diff,optional⟩ := inactive q hq
-      simp [Flow.update,writeThrough,view,route,Route.statics,Route.threads,Route.fresh,
-        optional, Under,Ne.symm diff,hq]
+      simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,Route.statics,
+        Route.threads,Route.fresh, optional, Under,Ne.symm diff,hq]
   · intro i _
     match i with
     | 0 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩

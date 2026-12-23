@@ -1,0 +1,225 @@
+-- Local: Check Boolean SwitchInt and the shared return block of a rustc conditional.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.References.Products
+import Rust.Proofs.Coverage.Owned
+import Rust.Proofs.Compatibility.RuntimeEntry
+
+namespace OpenSwitch
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
+open Rattle.Language Rattle.Sep.Statements Rattle.Denotation
+open Rust.References Rust.Storage Rust.Transfers Rust.Compatibility
+
+set_option maxHeartbeats 4000000
+
+def doc := rust_open% "open/choose.json"
+#guard doc.bodies.map (·.name) == #["choose"]
+def c := (doc.borrowView.toOption.get (by decide +kernel)).functions
+def facts (_ : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨True,False⟩
+  outlives _ := False
+
+private def env (_ : Nat) : Rust.Structural.Interface where
+  first := 1
+  table := ⟨[],[],[],[.scalar (.int .u32),.scalar .bool,.named 50 ⟨[],[1]⟩],3⟩
+  word := 0
+  wordType := rfl
+  result := 2
+  ty := fun _ => 1
+  tempType := fun k => if k.port = .status then 2 else 1
+  projectionType := fun _ _ => 1
+  repeatCount := id
+  staticId := id
+  checks := fun _ => false
+  boolean := 1
+  float := fun _ => false
+  primitive := fun _ _ => .direct 52 ⟨[],[]⟩
+  resolve := fun _ _ => none
+
+private def mir := c[0]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir env).get (by decide +kernel)
+private def fn := (translated.lower[0]?.join).get (by decide +kernel)
+private def src := (facts 0).source c 0 (some fn)
+private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mir.body
+
+private def steps : Nat → List Step
+  | 0 => [.read 0 [] false]
+  | 1 => [.write 2 []]
+  | 2 => [.read 1 [] false,.write 2 []]
+  | _ => [.read 2 [] true]
+
+private def targets : Nat → List Nat
+  | 0 => [2,1]
+  | 1 | 2 => [3]
+  | _ => []
+
+private theorem row (j : Nat) (lt : j < 4) :
+    src.accesses fn j = some ((steps j).flatMap Step.source,targets j) := by
+  match j with
+  | 0 | 1 | 2 | 3 => decide +kernel
+  | _ + 4 => omega
+
+private def point (j : Nat) :=
+  let initial := Flow.entry src fn
+  if j = 3 then initial.after [.write 2 []] else initial
+
+private theorem borrow : Rust.BorrowSafe src fn := by
+  refine ⟨fun j => some (steps j,targets j),(block_characterization _ _ _).mpr
+    ⟨⟨(· < 4),by decide,?_⟩,fun j p => j < 4 ∧ p = point j,⟨by decide,rfl⟩,?_⟩⟩
+  · intro j lt
+    refine ⟨_,_,rfl,row j lt,?_,?_,?_,?_,?_⟩
+    · match j with
+      | 0 | 1 | 2 | 3 => simp [targets]
+      | _ + 4 => omega
+    · intro i u h
+      rw [show (local_types fn).length = 22 by decide +kernel]
+      match j with
+      | 0 | 1 | 2 | 3 => simp [steps,Step.events] at h; grind
+      | _ + 4 => omega
+    · match j with
+      | 0 | 1 | 2 | 3 => simp [steps]
+      | _ + 4 => omega
+    · match j with
+      | 0 | 1 | 2 | 3 => decide +kernel
+      | _ + 4 => omega
+    · intro _ h
+      rw [show src.contains fn.parameters.length [] = false by decide +kernel] at h
+      contradiction
+  · rintro j _ ⟨lt,rfl⟩
+    refine ⟨_,_,rfl,⟨?_,?_⟩,?_⟩
+    · match j with
+      | 0 | 3 => exact ⟨⟨rfl,trivial⟩,trivial⟩
+      | 1 => exact ⟨⟨rfl,trivial⟩,trivial⟩
+      | 2 => exact ⟨⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
+      | _+4 => omega
+    · intro i _
+      unfold point Flow.entry Point.after
+      rw [show fn.parameters.length = 2 by decide +kernel]
+      match j with
+      | 0 | 1 | 2 | 3 =>
+        match i with
+        | 0 | 1 | 2 | _ + 3 =>
+          first | trivial | exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | _+4 => omega
+    · intro k h
+      match j with
+      | 0 | 1 | 2 =>
+        simp [targets] at h
+        first | subst k | rcases h with rfl | rfl
+        all_goals
+          refine ⟨by decide,?_⟩
+          unfold point Flow.entry Point.after
+          rw [show fn.parameters.length = 2 by decide +kernel]
+          congr 1 <;> funext i <;> match i with | 0 | 1 | 2 | _+3 => rfl
+      | 3 => contradiction
+      | _+4 => omega
+
+private def jump (n : Nat) := toBlock 2 n ⨾ .skip
+private def choices := Arms.arm [0] (jump 2) (.otherwise (jump 1))
+private def test : Body :=
+  .assign 3 (.load (.deref (.copy 12) .bool)) ⨾
+  .assign 2 (.cast .bool (.int .u32) (.copy 3)) ⨾ dispatch 2 choices
+private def yes : Body :=
+  .assign 4 (.operand (.constant .bool 1)) ⨾ .assign 5 (.operand (.copy 4)) ⨾
+  .store (.deref (.copy 11) .bool) (.copy 5) ⨾ jump 3
+private def arms := Arms.arm [0] test (.arm [1] yes
+  (.arm [2] (transfer 13 11 6 7 .bool (jump 3)) (.arm [3] (report 11 8 9 .bool (.generic 2))
+    (.otherwise (.unreachable ⨾ .skip)))))
+private theorem body : fn.body = (frame.plan mir.body.basicBlocks.toList arms).body := by decide +kernel
+
+private abbrev bit := Concrete.scalar .bool
+private def status := Concrete.instance_of 50 (to_args [bit])
+private def decls : Declarations :=
+  ⟨x86_64,⟨8⟩,fun i => if i = 50 then some optionDef else none,fun _ => none,0,fun _ => none⟩
+private def inst := [some (.scalar (.int .u32)),some bit,some status]
+private def homes : Homes := [(1,13,bit),(0,12,bit),(2,11,bit)]
+private theorem keep (x : Nat) (h : x < 11) : Preserves homes x := by
+  intro i a t mem
+  simp [homes] at mem
+  grind
+
+private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
+    (env : F.environment = inst) (ret : F.result = status) :
+    Rust.FrameTyping F frame mir.body.basicBlocks.toList arms src fn .values := by
+  have reg (i : Nat) (c : Concrete)
+      (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
+      local_type F i = some c := by rw [local_type,locals,env]; exact h
+  refine ⟨rfl,fun _ => bit,?_,trivial,?_⟩
+  · constructor
+    · intro i h
+      rw [show frame.locals = 3 by decide +kernel] at h
+      obtain rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+      all_goals rw [context_for,env]; decide +kernel
+    · exact fun _ _ => rfl
+    · exact fun _ _ => Write.bool_storable
+  rw [show mir.body.basicBlocks.toList.length = 4 by decide +kernel,
+    show bindings frame (fun _ => bit) = homes by decide +kernel,show frame.pc = 2 by decide +kernel]
+  have size : F.locals.length = 22 := by rw [locals]; decide +kernel
+  apply Rows.fixed
+  intro j _ events next lt _ h
+  change j < 4 at lt
+  cases Option.some.inj ((row j lt).symm.trans h)
+  rw [show fn.parameters.length = 2 by decide +kernel]
+  match j with
+  | 0 =>
+    refine .test (x := 3)
+      (before := fun tail => .assign 3 (.load (.deref (.copy 12) .bool)) ⨾ tail)
+      (.load (move := false) (by rw [size]; decide) (.tail _ (.head _))
+        (keep 3 (by decide)) (by simp) rfl rfl (reg 3 bit (by decide +kernel)) .nil)
+      (.switch (cases := choices)) ?_
+    rintro (_|_) _
+    · exact .jump (n := 2) (by decide) ⟨⟨2,by decide,rfl,by decide⟩,rfl⟩
+    · exact .jump (n := 1) (by decide) ⟨⟨1,by decide,rfl,by decide⟩,rfl⟩
+  | 1 =>
+    refine .assign (d := bit) (params := [bit]) (regs := [4]) (events := [])
+      (before := fun tail => .assign 4 (.operand (.constant .bool 1)) ⨾ tail)
+      (op := fun tail => .assign 5 (.operand (.copy 4)) ⨾ tail)
+      (.literal (v := .bool true) (keep 4 (by decide)) (by simp)
+        (reg 4 bit (by decide +kernel)) rfl ⟨rfl,_,rfl⟩ .nil)
+      .value (.tail _ (.tail _ (.head _))) (keep 5 (by decide)) rfl rfl Write.bool_storable
+      (reg 5 bit (by decide +kernel)) .copy ?_
+    exact .jump (n := 3) (by decide) ⟨⟨3,by decide,rfl,by decide⟩,by
+      funext i; simp [replace,Rust.Inputs.sources,Rust.Inputs.args,entrySources,RegisterTypes.empty]⟩
+  | 2 =>
+    refine .assign (d := bit) (params := [bit]) (regs := [6])
+      (events := [(1,⟨[],.copy⟩)])
+      (before := fun tail => .assign 6 (.load (.deref (.copy 13) .bool)) ⨾ tail)
+      (op := fun tail => .assign 7 (.operand (.copy 6)) ⨾ tail)
+      (.load (move := false) (by rw [size]; decide) (.head _)
+        (keep 6 (by decide)) (by simp) rfl rfl (reg 6 bit (by decide +kernel)) .nil)
+      .value (.tail _ (.tail _ (.head _))) (keep 7 (by decide)) rfl rfl Write.bool_storable
+      (reg 7 bit (by decide +kernel)) .copy ?_
+    exact .jump (n := 3) (by decide) ⟨⟨3,by decide,rfl,by decide⟩,by
+      funext i; simp [replace,Rust.Inputs.sources,Rust.Inputs.args,entrySources,RegisterTypes.empty]⟩
+  | 3 =>
+    refine .finish (by rw [size]; decide) (.tail _ (.tail _ (.head _))) rfl rfl
+      (reg 8 bit (by decide +kernel)) ?_ ?_ ?_
+    · rw [ret,context_for,env]; rfl
+    · rw [ret]; exact reg 9 _ (by decide +kernel)
+    rw [ret]
+    intro v hv
+    let tag := (shape_of decls status).get (by decide +kernel)
+    exact Write.variant_typed (shape := tag) (fs := [⟨0,layout_for decls bit⟩])
+      rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+  | _ + 4 => omega
+
+theorem choose_safe {C : Type} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C}
+    {Z : Scene decls (Stored.setting interpret decls claims contracts)}
+    {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+    (input : Entry laws s around goal fn)
+    (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment) :
+    Rust.BorrowSafe src fn ∧
+    Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
+  have same : Z.typing.frame.environment = inst :=
+    Option.some.inj (environment.symm.trans (by decide +kernel))
+  have ret := input.result
+  rw [show fn.result = .generic 2 by decide +kernel,context_for,same] at ret
+  have result : Z.typing.frame.result = status := (Option.some.inj ret).symm
+  have program := (typed input.locals same result).wellTyped
+    (b := mir.body) (env := {env 0 with first := doc.mir.size}) (by decide +kernel)
+    (input.locals.trans (by decide +kernel)) (by decide +kernel) body
+  refine ⟨borrow,type_soundness _ _ _ program (.values input) trivial borrow ?_⟩
+  exact progress_of_order [0,1,2,3] (by decide +kernel)
+
+end OpenSwitch

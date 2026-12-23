@@ -1,12 +1,11 @@
 -- Local: Rust borrow safety and Rattle entry safety for the same lowered bodies.
 module
 
-public import Rust.Correctness.Compatibility.Resources
-public import Rust.Correctness.Coverage
+public import Rust.Typing.Function
 
 @[expose] public section
 namespace Rust.Correctness
-open Rust.Translation Rust.Compatibility Rust.Coverage
+open Rust.Borrow.Flow (Checks)
 open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
 
 variable {C : Type} {D : Language.Declarations} {interpret : C → Pred C}
@@ -15,36 +14,64 @@ variable {C : Type} {D : Language.Declarations} {interpret : C → Pred C}
   (laws : HolderLaws Z) (s : Checker.State) (around : Around)
   (goal : Ends → Models → Prop)
 
-/-- Rattle safety at the actual function entry, with Rattle's own result
-    contract. No safety premise about the loop or enclosing function.
-    Proved by `Rust.Compatibility.safety_compatibility` in `Rust.Proofs.Compatibility.Function`. -/
+/-- For a well-typed function with valid inputs and sound call contracts,
+    `BorrowSafe` implies Rattle entry safety. For the single-threaded partial
+    claim, the empty obligation ledger suffices for `DispatchProgress`.
+    Proved by `Rust.Compatibility.safety_compatibility` in `Rust.Proofs.Compatibility.Typing`. -/
 def SafetyCompatibility : Prop :=
-  ∀ src f count,
-    ResourcesFor laws s around goal src f count
+  let rules : HolderLaws (partialScene Z) := {laws with}
+  ∀ src f inputs,
+    WellTyped Z.typing.frame src f inputs
+    → ValidInputs rules s around goal f inputs
+    → SoundCalls (partialScene Z) inputs
     → Rust.BorrowSafe src f
+    → Safe rules s around goal (.about .to_go_on (.before_body f.body .in_function))
+
+/-- For arbitrary Rattle claims, typing and borrow safety
+    imply Rattle entry safety given valid inputs, contracts for declared
+    calls and dispatch progress.
+    Proved by `Rust.Compatibility.type_soundness` in `Rust.Proofs.Compatibility.Typing`. -/
+def TypeSoundness : Prop :=
+  ∀ src f inputs,
+    WellTyped Z.typing.frame src f inputs
+    → ValidInputs laws s around goal f inputs
+    → SoundCalls Z inputs
+    → Rust.BorrowSafe src f
+    → DispatchProgress Z src f
     → Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function))
 
-/-- At each original index the very same typed item lowers to the function
-    used by both judgments. Resource contracts are obligations on this
-    particular target and are never transported as static loan facts.
-    Proved by `Rust.Compatibility.module_compatibility` in `Rust.Proofs.Compatibility.Function`. -/
-def ModuleCompatibility : Prop :=
-  ∀ (c : MIR.Crate) (env : Nat → Structural.Interface) (facts : Nat → BorrowEvidence),
-    (∀ src ∈ c, Structural.runtime src.body = true)
-    → OpenCrateCoverage c env facts
+/-- Every runtime body lowers to its canonical frame and dispatch. Entry safety
+    follows from `FrameTyping` and the other premises of `TypeSoundness`,
+    or from a checked borrow graph and instruction conditions for that graph.
+    Proved by `Rust.Compatibility.runtime_entry_soundness` in `Rust.Proofs.Compatibility.RuntimeEntry`. -/
+def RuntimeEntrySoundness : Prop :=
+  ∀ (c : Array Miri.MIR.Body) (env : Nat → Structural.Interface),
+    (∀ b ∈ c, Structural.runtime b = true)
     → ∃ m : TypedBody.Module,
-        Structural.embedCrate (c.map MIR.Function.body) env = some m
-        ∧ ∀ i src,
-            c[i]? = some src
-            → ∃ item f,
+        Structural.embedCrate c env = some m
+        ∧ ∀ (i : Nat) (b : Miri.MIR.Body),
+            c[i]? = some b
+            → let frame := Structural.frame {env i with first := c.size} b
+              let blocks := b.basicBlocks.toList
+              ∃ (item : TypedBody.Item) (f : Language.Function) (arms : Language.Arms),
                 m.items[i]? = some item
                 ∧ m.lower[i]? = some (some f)
                 ∧ Typed.lower_function (TypedBody.languageItems m.first) item.body
                   = some f
-                ∧ Rust.BorrowSafe ((facts i).openSource c env i) f
-                ∧ (ResourcesFor laws s around goal ((facts i).openSource c env i) f
-                      src.body.basicBlocks.size
+                ∧ f.body = (frame.plan blocks arms).body
+                ∧ (∀ src inputs,
+                    FrameTyping Z.typing.frame frame blocks arms src f inputs
+                    → Rust.BorrowSafe src f
+                    → ValidInputs laws s around goal f inputs
+                    → SoundCalls Z inputs
+                    → DispatchProgress Z src f
                     → Safe laws s around goal
                         (.about .to_go_on (.before_body f.body .in_function)))
+                ∧ ∀ src g,
+                    Checks src f g
+                    → Instructions.Conditions laws s around goal src f g
+                        b.basicBlocks.size (frame.plan blocks arms)
+                    → Safe laws s around goal
+                        (.about .to_go_on (.before_body f.body .in_function))
 
 end Rust.Correctness

@@ -34,13 +34,40 @@ theorem transfer_safe_of_borrow_safe {D : Rattle.Language.Declarations}
   rw [Initialized,entry.locals]
   exact function_initialization _ _ _ path safe
 
+section Transfers
+variable {D : Rattle.Language.Declarations}
+  {R : Rattle.Assertions.Resources} {S : Rattle.Typing.Setting R}
+  {Z : Rattle.Checker.Scene D S} {laws : Rattle.Checker.HolderLaws Z}
+  {s around goal} {xs : Traces}
+
+/-- For typed value transfers, Rattle safety at a possible entry supplies
+    initialization. On each projected walk, the source must also permit
+    the accesses and exclude reuse of moved places. -/
+theorem borrow_safe_of_transfer_safe (frame : FrameMatches Z s around f)
+    (real : Realized laws s around goal f)
+    (body : TypedTransfers Z.typing.frame f.body xs) (shape : ValueBody src f)
+    (safe : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)))
+    (accesses
+      : ∀ raw,
+          Walk (src.accesses f) 0 raw
+          → ∀ i,
+              i < (local_types f).length
+              → onLocal i raw <+: xs i
+                ∧ Permitted (src.permissions i) (decide (i < f.parameters.length))
+                    (onLocal i raw)
+                ∧ NoReuse [] (onLocal i raw))
+    : Rust.BorrowSafe src f := by
+  apply (value_characterization src f shape).mpr
+  intro raw walk i hi
+  obtain ⟨sub,permissions,noReuse⟩ := accesses raw walk i hi
+  have init := initialized_of_safe frame body real safe i (by rw [frame.locals]; exact hi)
+  apply (trace_characterization _ _ _).mp
+  exact (prefix_conditions body i _ sub init).mpr ⟨permissions,noReuse⟩
+
 /-- Straight-line value transfers with exact source access correspondence.
     Safe observes initialization. Copy, mutability, and use after move are
     the independent static conditions. -/
-theorem analysis_transfers {D : Rattle.Language.Declarations}
-    {R : Rattle.Assertions.Resources} {S : Rattle.Typing.Setting R}
-    {Z : Rattle.Checker.Scene D S} {laws : Rattle.Checker.HolderLaws Z}
-    {s around goal xs}
+theorem analysis_transfers
     : Entry laws s around goal f
       → Realized laws s around goal f
       → TypedTransfers Z.typing.frame f.body xs
@@ -58,25 +85,29 @@ theorem analysis_transfers {D : Rattle.Language.Declarations}
   intro entry real body shape path prefixBound
   rw [analyzed_iff]
   constructor
-  · intro safe
-    refine ⟨transfer_safe_of_borrow_safe entry body path safe,?_⟩
+  · intro ok
+    refine ⟨transfer_safe_of_borrow_safe entry body path ok,?_⟩
     obtain ⟨raw,walk,same⟩ := path
     intro i hi
-    have ok := (value_characterization src f shape).mp safe _ walk i hi
-    rw [same i hi] at ok
-    exact ((access_conditions body i _ _).mp ((trace_characterization _ _ _).mpr ok)).2
+    have valid := (value_characterization src f shape).mp ok _ walk i hi
+    rw [same i hi] at valid
+    exact ((access_conditions body i _ _).mp ((trace_characterization _ _ _).mpr valid)).2
   · rintro ⟨safe,extra⟩
-    have init := (transfer_initialization entry body real).mp safe
-    apply (value_characterization src f shape).mpr
+    apply borrow_safe_of_transfer_safe entry.toFrameMatches real body shape safe
     intro raw walk i hi
-    apply (trace_characterization _ _ _).mp
-    have ok := (access_conditions body i _ _).mpr ⟨init i hi, extra i hi⟩
-    obtain ⟨tail,eq⟩ := prefixBound raw walk i hi
+    have sub := prefixBound raw walk i hi
+    have init := initialized_of_safe entry.toFrameMatches body real safe i
+      (by rw [entry.locals]; exact hi)
+    refine ⟨sub,(prefix_conditions body i _ sub init).mp ?_⟩
+    have ok := (access_conditions body i _ _).mpr ⟨init,extra i hi⟩
+    obtain ⟨tail,eq⟩ := sub
     rw [← eq] at ok
-    generalize decide (i < f.parameters.length) = b at ok ⊢
+    generalize parameters f i = b at ok ⊢
     cases b
     · exact ((check_append _ none _ _).mp ok).1
     · exact ((check_append _ (some (fun _ => available)) _ _).mp ok).1
+
+end Transfers
 
 /-- Compiler control flow adds a dispatch local with no source counterpart.
     Each arm has to agree with the actual source accesses for the other locals. -/

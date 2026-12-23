@@ -23,25 +23,36 @@ variable {C : Type} {D : Declarations} {S : Setting (space C)}
   {f : Language.Function} {W : Checker.World S} {l : Denotation.Locals}
   {c : Concrete} {i : Local} {exclusive : Bool}
 
-private theorem found {h : Holding S} {vs : Variables S} {E : Atoms}
+-- Remove exactly one binding from the separating product. Other lookups
+-- are unchanged, even when the variable list includes shadowed bindings.
+private theorem separate {h : Holding S} {vs : Variables S} (E : Atoms)
     (get : variable_in S vs i = some h)
-    : Entails (variables S E vs) (held_variable S E outermost h) := by
+    : ∃ rest,
+        variables S E vs = held_variable S E outermost h ∗ variables S E rest
+        ∧ ∀ j, j ≠ i → variable_in S rest j = variable_in S vs j := by
   obtain ⟨a,b,rfl,fresh⟩ := List.lookup_eq_some_iff.mp get
   clear get fresh
-  induction a with
-  | nil => exact discard
-  | cons x xs ih =>
-      rw [List.cons_append, variables, sep_comm]
-      exact discard.then' ih
+  refine ⟨a ++ b,?_,?_⟩
+  · induction a with
+    | nil => rfl
+    | cons x xs ih =>
+        rw [List.cons_append,List.cons_append,variables,variables,ih]
+        ac_rfl
+  · intro j ne
+    simp [variable_in,List.lookup_append,List.lookup_cons,
+      show (j == i) = false from beq_eq_false_iff_ne.mpr ne]
 
-private theorem open_reference {P : Value → Pred C} (rules : Holders.Rules S)
+private theorem open_binding {P : Value → Pred C} (rules : Holders.Rules S)
     (typed : FrameMatches Z s around f) (param : i < f.parameters.length)
     (ref : ReferenceTo Z s i P) (hw : Holds laws s around W)
     (knows : Knows D W.assigned l) (ended : List Nat)
     : let Γ := Checker.context_of Z s around W []
       let E := atoms_of Γ ended
       let σ := with_atoms Γ.live Γ.token
-      ∃ v, l i = some v ∧ Steps S E σ (variables S E W.variables) (P v) := by
+      ∃ v h,
+        l i = some v
+        ∧ variable_in S W.variables i = some h
+        ∧ Steps S E σ (held_variable S E outermost h) (P v) := by
   intro Γ E σ
   obtain ⟨bound,has,_⟩ := typed.parameters i param
   let placed := hw i bound
@@ -53,7 +64,7 @@ private theorem open_reference {P : Value → Pred C} (rules : Holders.Rules S)
   let v := (local_for Z mem slot it.type value).2
   let held := holding_for laws it κ (site_for mem slot value) placed.loans (fun π => W.models π i)
   have get : variable_in S W.variables i = some held := placed.is
-  refine ⟨v, (knows.each i _ (placed.seat.local has)).1, ?_⟩
+  refine ⟨v,held,(knows.each i _ (placed.seat.local has)).1,get,?_⟩
   have own (x : Model) : Entails (held.bare.cell.full x) (P v) := by
     have place : has_places Z.tables mem it.type = true := ref.addressable
     have valid := ref.valid
@@ -76,14 +87,36 @@ private theorem open_reference {P : Value → Pred C} (rules : Holders.Rules S)
           Bool.false_eq_true, ↓reduceIte, Certified.bare, value_cell]
         exact valid κ x value
   have holder := held.bare.holder
-  have start : Entails (variables S E W.variables)
+  have start : Entails (held_variable S E outermost held)
       (holding S held.bare.form E outermost placed.seat.case.loans held.value) :=
-    (found get).then' (discard.then' (Holders.weaken holder (placed.fits E)))
+    discard.then' (Holders.weaken holder (placed.fits E))
   apply Holders.then_step (Holders.pure_step start)
   have use : σ.lifetime ⊑ held.lifetime := ref.lifetime W.atoms
   apply Holders.finish (Holders.rejoin rules holder use (ref.free _ placed.seat.listed))
   rintro view bank ⟨m, both⟩
   exact own m view bank (discard _ _ both)
+
+private theorem collect {roots : List Local} {E : Atoms} {σ : Token}
+    {vs : Variables S} {values : Local → Value} {P : Local → Value → Pred C}
+    (distinct : roots.Nodup)
+    (each
+      : ∀ i ∈ roots,
+          ∃ h,
+            variable_in S vs i = some h
+            ∧ Steps S E σ (held_variable S E outermost h) (P i (values i)))
+    : Steps S E σ (variables S E vs) (supplied P values roots) := by
+  induction roots generalizing vs with
+  | nil => exact Holders.pure_step Holders.forget
+  | cons i rest ih =>
+      obtain ⟨h,get,step⟩ := each i (.head _)
+      obtain ⟨others,eq,keep⟩ := separate E get
+      rw [eq,supplied]
+      apply Holders.on_each step
+      apply ih distinct.tail
+      intro j mem
+      obtain ⟨h',get',step'⟩ := each j (.tail _ mem)
+      have ne : j ≠ i := by rintro rfl; exact (List.nodup_cons.mp distinct).1 mem
+      exact ⟨h',(keep j ne).trans get',step'⟩
 
 -- Run the holder's ghost steps before the program performs its first
 -- operation. All other threads, the mint and the machine are framed out.
@@ -138,6 +171,85 @@ variable {interpret : C → Pred C} {m : RunClaims} {contracts : Contracts C}
   {goal : Ends → Models → Prop} {xs : Traces} {desc : Describes Use}
   {perms : Local → Path → Permissions}
 
+/-- Recover the assertion of each selected parameter at the actual
+    register value, including aggregate-valued parameters. -/
+theorem prepare_values {Q : Local → Value → Pred C} {taken : List Local}
+    (entry : FrameMatches Z' s around f) (distinct : taken.Nodup)
+    (bound : ∀ i ∈ taken, i < f.parameters.length)
+    (holders : ∀ i ∈ taken, ReferenceTo Z' s i (Q i))
+    {W : Checker.World (Stored.setting interpret D m contracts)}
+    (hw : Holds laws' s around W) (knows : Knows D W.assigned l) (ended : List Nat)
+    : let S := Stored.setting interpret D m contracts
+      let X := activation S Z'.typing
+      ∃ values : Local → Value,
+        (∀ i ∈ taken, l i = some (values i))
+        ∧ ∀ (t : Code Denotation.Flow) post,
+            Triple S.logic X.claim (supplied Q values taken ∗ Z'.typing.carried) t post
+            → Triple S.logic X.claim
+                (held (hypotheses Z'.typing (Checker.context_of Z' s around W []) ended))
+                t post := by
+  intro S X
+  let values := fun i => (l i).getD (.bool false)
+  have opened (i : Local) (mem : i ∈ taken) := open_binding
+    (Holders.Stored.loan_rules interpret D m contracts).toRules entry (bound i mem)
+    (holders i mem) hw knows ended
+  refine ⟨values,?_,fun _ _ => ?_⟩
+  · intro i h
+    obtain ⟨v,_,read,_⟩ := opened i h
+    simp [values,read]
+  apply start (Γ := Checker.context_of Z' s around W []) (X := Z'.typing) rfl
+  apply collect distinct
+  intro i mem
+  obtain ⟨v,h,read,get,step⟩ := opened i mem
+  exact ⟨h,get,by simpa only [values,read,Option.getD_some] using step⟩
+
+/-- Rejoin each distinct incoming holder once and keep their product
+    around the body. A reborrow never contributes a second copy. -/
+theorem prepare_registers {P : Local → Value → Pred C} {roots : List Local}
+    (entry : FrameMatches Z' s around f) (distinct : roots.Nodup)
+    (params
+      : ∀ i ∈ roots,
+          i < f.parameters.length
+          ∧ local_type Z'.typing.frame i = some (.scalar .non_null))
+    (refs : ∀ i ∈ roots, ReferenceTo Z' s i (P i))
+    {W : Checker.World (Stored.setting interpret D m contracts)}
+    (hw : Holds laws' s around W) (knows : Knows D W.assigned l) (ended : List Nat)
+    : let S := Stored.setting interpret D m contracts
+      let X := activation S Z'.typing
+      ∃ base : Local → Pointer,
+        (∀ i ∈ roots, l i = some (.ptr (base i)))
+        ∧ (∀ i ∈ roots, HasType D (.scalar .non_null) (.ptr (base i)))
+        ∧ ∀ (t : Code Denotation.Flow) Q,
+            Triple S.logic X.claim (bundle P base roots ∗ Z'.typing.carried) t Q
+            → Triple S.logic X.claim
+                (held (hypotheses Z'.typing (Checker.context_of Z' s around W []) ended))
+                t Q := by
+  intro S X
+  let base : Local → Pointer := fun i => match l i with
+    | some (.ptr p) => p
+    | _ => ⟨0,.no_provenance⟩
+  have pointers (i) (mem : i ∈ roots) :
+      l i = some (.ptr (base i)) ∧ HasType D (.scalar .non_null) (.ptr (base i)) := by
+    obtain ⟨bound,ty⟩ := params i mem
+    obtain ⟨v,get,typed⟩ := at_entry entry hw knows i _ ty (decide_eq_true bound)
+    obtain ⟨p,rfl⟩ := pointer_of_non_null typed
+    simpa [base,get] using And.intro get typed
+  refine ⟨base,fun i h => (pointers i h).1,fun i h => (pointers i h).2,fun _ _ => ?_⟩
+  obtain ⟨values,reads,run⟩ := prepare_values entry distinct
+    (fun i h => (params i h).1) refs hw knows ended
+  intro triple
+  apply run
+  have eq : ∀ i ∈ roots, values i = .ptr (base i) :=
+    fun i h => Option.some.inj ((reads i h).symm.trans (pointers i h).1)
+  suffices same : supplied P values roots = bundle P base roots by
+    rw [same]
+    assumption
+  clear run reads distinct params refs pointers triple
+  induction roots with
+  | nil => rfl
+  | cons i rest ih =>
+      rw [supplied,bundle,eq i (.head _),ih (fun j h => eq j (.tail _ h))]
+
 /-- Use the type-specific holder before entering an arbitrary body,
     including a dispatch loop with effects in different arms. -/
 theorem reference_body {P : Value → Pred C}
@@ -157,14 +269,13 @@ theorem reference_body {P : Value → Pred C}
     : Safe laws' s around goal (.about .to_go_on (.before_body f.body .in_function)) := by
   apply safe_iff.mpr
   intro W hw _ ended _ l knows _
-  obtain ⟨v, value, step⟩ := open_reference
-    (Holders.Stored.loan_rules interpret D m contracts).toRules entry param ref hw knows ended
-  have ready := at_entry entry hw knows
-  have hi : parameters f i = true := decide_eq_true param
-  obtain ⟨_,eq,typed⟩ := ready i _ source hi
-  cases Option.some.inj (value.symm.trans eq)
-  apply start (Γ := Checker.context_of Z' s around W []) (X := Z'.typing) rfl step
-  apply Proofs.bind_triple (run l v value typed ready)
+  obtain ⟨base,value,typed,beginRun⟩ :=
+    prepare_registers (roots := [i]) (P := fun _ => P) entry (by simp)
+      (by simpa using And.intro param source) (by simpa using ref) hw knows ended
+  apply beginRun
+  rw [bundle,bundle,sep_emp]
+  apply Proofs.bind_triple (run l (.ptr (base i)) (value i (.head _))
+    (typed i (.head _)) (at_entry entry hw knows))
   intro flow
   exact Triple.ret (entails_refl _)
 

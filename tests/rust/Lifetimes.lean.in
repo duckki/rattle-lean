@@ -1,0 +1,230 @@
+-- Local: Escaping nested borrows and copies on Rust 1.100.1 runtime MIR.
+import Rust.Tools.Import
+import Rust.Translation.Projection.Borrow
+import Rust.Proofs.BorrowSafety.Overlap
+
+namespace Lifetimes
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rattle.Language (Function local_types)
+set_option maxHeartbeats 3000000
+
+private def crate := rust_crate% "lifetimes.json"
+
+-- The inner lifetime 1 outlives the cell lifetime 0, which outlives
+-- the shorter result 2. Vary only the result, leaving both edges fixed.
+private def facts (i result : Nat) : BorrowEvidence where
+  permissions n p :=
+    ⟨i = 2 ∧ n = 0 ∧ p = [.behind],
+      (n = 0 ∧ p = [.behind,.behind]) ∨ (n = 2 ∧ p = .behind :: field 1)⟩
+  outlives n := n = 0
+  info :=
+    {
+      reborrows := if i == 1 then [1] else []
+      regions :=
+        {
+          region :=
+            fun
+            | (0,[]) => some 0
+            | (0,[.behind]) => some 1
+            | (1,[]) => some result
+            | _ => none
+          bound := fun a b => (a = 1 ∧ b = 0) ∨ (a = 0 ∧ b = 2)
+        }
+    }
+
+private def src (i result : Nat) := (facts i result).source crate i
+private def old (p : Path) : Origin := ⟨some (.input (0,p)),[],true⟩
+
+private theorem via {s : Source} {p : Path} {m b : Bool} (k : s.kind (0,p) = some m)
+    (ex : b = true → m = true) : ViaSlot s (initialAt s 1) (0,p) b :=
+  ⟨old p,m,by simp [initialAt,k,old],⟨rfl,by simp [old]⟩,k,ex⟩
+
+private theorem one {s : Source} {f : Function} {steps : List Step}
+    (arity : f.parameters.length = 1)
+    (row : s.accesses f 0 = some (steps.flatMap Step.source,[]))
+    (table : s.routes 0 = some (routing steps 0))
+    (bounds : (steps.flatMap Step.events).all (fun e => e.1 < (local_types f).length))
+    (last : steps.getLast? = some (.giveBack 1))
+    (returns : ∀ i, Step.giveBack i ∈ steps → i = 1)
+    (flow : Follows s f (initialAt s 1) steps)
+    (usesOk : ∀ i, AcceptsFrom (s.permissions i) (decide (i < 1)) (uses steps i))
+    : Rust.BorrowSafe s f := by
+  refine ⟨single steps,single_checks ?_ (by rw [Flow.initial,arity]; exact flow) ?_⟩
+  · refine ⟨(· = 0),rfl,?_⟩
+    rintro _ rfl
+    refine ⟨steps,[],rfl,row,by simp,?_,?_,table,by rw [arity]; exact fun _ _ => last⟩
+    · intro i u mem
+      exact of_decide_eq_true (List.all_eq_true.mp bounds (i,u) mem)
+    · intro i mem
+      exact ⟨rfl,by rw [returns i mem]; exact last⟩
+  · rw [arity]
+    exact fun i _ => usesOk i
+
+private def loan (child : Nat) : Loan := ⟨0,child,1,[.behind,.behind],true⟩
+private def issued (keys : List Nat) : Origin := ⟨some (.input (0,[.behind])),keys,true⟩
+
+private theorem shorter (i : Nat) : Outlives (src i 2).regions 1 2 :=
+  .trans (b := 0) (.declared (.inl ⟨rfl,rfl⟩)) (.declared (.inr ⟨rfl,rfl⟩))
+
+private theorem no_extension (i : Nat) :
+    ¬ (src i 1).regions.Satisfies (some (.input (0,[]))) (some 1) := by
+  rintro ⟨a,h,out⟩
+  change some 0 = some a at h
+  cases h
+  have mono {a b} (le : Outlives (src i 1).regions a b) : a ≠ 1 → b ≠ 1 := by
+    induction le with
+    | refl => exact id
+    | declared h => rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide
+    | trans _ _ ih jh => exact jh ∘ ih
+  exact mono out (by decide) rfl
+
+namespace Direct
+private def f := (linkedFunction crate 0).get (by decide +kernel)
+private def steps : List Step := [.borrow (loan 1),.giveBack 1]
+private theorem arity : f.parameters.length = 1 := by decide +kernel
+
+theorem shorten : Rust.BorrowSafe (src 0 2) f := by
+  refine one (steps := steps) arity (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl (by simp [steps]) ?_ ?_
+  · refine ⟨⟨rfl,by decide,rfl,⟨via (m := true) rfl id,via (m := true) rfl id,trivial⟩,
+        ⟨⟨1,rfl,shorter 0⟩,by decide,?_⟩⟩,⟨arity.symm,?_⟩,trivial⟩
+    · intro r h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
+    · intro p m k
+      cases p with
+      | cons => contradiction
+      | nil =>
+          refine ⟨issued [1],.input (0,[.behind]),rfl,⟨rfl,?_⟩,rfl,by rw [arity]; decide,
+            rfl,⟨⟨1,rfl,shorter 0⟩,by decide,?_⟩⟩
+          · intro key h
+            obtain rfl := List.mem_singleton.mp h
+            exact ⟨loan 1,rfl⟩
+          · intro r h
+            obtain rfl := List.mem_singleton.mp h
+            exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
+  · intro i
+    match i with
+    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+
+-- Both signatures project to exactly the same accesses. No alternative
+-- loan schedule permits returning the inner lifetime through this cell.
+theorem too_long : ¬ Rust.BorrowSafe (src 0 1) f := by
+  intro safe
+  have raw : (src 0 1).accesses f 0 =
+      some ([(0,⟨[.behind,.behind],.lend 1⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) :=
+    by decide +kernel
+  have ok := first_loan safe raw
+  rw [Flow.initial,arity] at ok
+  exact no_extension 0 (ok.2.2.2.2.2.2 _ (.head _))
+
+end Direct
+
+namespace Project
+-- Rustc materializes the inner pointer in local 2. Its lifetime is
+-- anonymous. The field reborrow must still inherit the original bound.
+private def f := (linkedFunction crate 1).get (by decide +kernel)
+private def take : Loan := ⟨2,1,2,.behind :: field 1,true⟩
+private def steps : List Step := [.borrow (loan 2),.borrow take,.giveBack 1]
+private def before (result : Nat) := issue (initialAt (src 1 result) 1) (loan 2) false
+private theorem arity : f.parameters.length = 1 := by decide +kernel
+
+theorem project : Rust.BorrowSafe (src 1 2) f := by
+  refine one (steps := steps) arity (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl (by simp [steps]) ?_ ?_
+  · have live : ViaSlot (src 1 2) (before 2) (2,[]) true := by
+      refine ⟨issued [1],true,rfl,⟨rfl,?_⟩,rfl,id⟩
+      intro k h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨loan 2,rfl⟩
+    refine ⟨⟨rfl,by decide,rfl,⟨via (m := true) rfl id,via (m := true) rfl id,trivial⟩,trivial⟩,
+      ⟨rfl,by decide,rfl,⟨live,trivial⟩,⟨⟨1,rfl,shorter 1⟩,by decide,?_⟩⟩,
+      ⟨arity.symm,?_⟩,trivial⟩
+    · intro r h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
+    · intro p m k
+      cases p with
+      | cons => contradiction
+      | nil =>
+          refine ⟨issued [2,1],.input (0,[.behind]),rfl,⟨rfl,?_⟩,rfl,by rw [arity]; decide,
+            rfl,⟨⟨1,rfl,shorter 1⟩,by decide,?_⟩⟩
+          · intro key h
+            change key ∈ [2,1] at h
+            simp only [List.mem_cons,List.not_mem_nil,or_false] at h
+            rcases h with rfl|rfl
+            · exact ⟨take,rfl⟩
+            · exact ⟨loan 2,rfl⟩
+          · intro r h
+            obtain rfl := List.mem_singleton.mp h
+            exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
+  · intro i
+    match i with
+    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 2 => exact ⟨⟨.inr ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 3 => trivial
+
+-- Ending the first loan early would invalidate the temporary.
+-- Keeping it live preserves the cell's shorter lifetime.
+theorem too_long : ¬ Rust.BorrowSafe (src 1 1) f := by
+  intro safe
+  have raw : (src 1 1).accesses f 0 = some (
+      [(0,⟨[.behind,.behind],.lend 1⟩),(2,⟨[],.write⟩),
+       (2,⟨.behind :: field 1,.lend 2⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) :=
+    by decide +kernel
+  have ok := first_reborrow safe raw
+  rw [Flow.initial,arity] at ok
+  exact no_extension 1 (ok.2.2.2.2.2.2 _ (.head _))
+
+-- Erasing the input binding cannot relax the captured lifetime.
+example : ¬ CanIssue (src 1 1) (consume (before 1) (0,[])) take := by
+  intro ok
+  exact no_extension 1 (ok.2.2.2.2.2.2 _ (.head _))
+
+end Project
+
+namespace Shared
+private def s := src 2 1
+private def f := (linkedFunction crate 2).get (by decide +kernel)
+private def copy : Route :=
+  ⟨[⟨(0,[.behind]),false⟩],(1,[]),[((0,[.behind]),(1,[]))],[],[],[]⟩
+
+-- Copying a shared payload does not borrow its cell for the result lifetime.
+theorem shared : Rust.BorrowSafe s f := by
+  have arity : f.parameters.length = 1 := by decide +kernel
+  have ready (env : Environment) : Ready env (old [.behind]) := ⟨rfl,by simp [old]⟩
+  refine one (steps := [.route copy,.giveBack 1]) arity (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) rfl (by simp) ?_ ?_
+  · refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [copy]⟩,
+      ⟨arity.symm,?_⟩,trivial⟩
+    · intro a h
+      obtain rfl := List.mem_singleton.mp h
+      refine ⟨⟨via (m := true) rfl (by simp),trivial⟩,?_⟩
+      intro v mem
+      change v ∈ [((0,[.behind]),false)] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨via (m := false) rfl id,fun _ _ => rfl⟩
+    · intro v mem
+      change v ∈ [((1,[]),false)] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact ⟨_,.head _⟩
+    · intro a b h
+      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+      exact ⟨⟨_,.head _,by decide⟩,by decide,old [.behind],false,rfl,ready _,rfl,rfl,
+        ⟨1,rfl,.refl _⟩,by simp⟩
+    · intro p m k
+      cases p with
+      | cons => contradiction
+      | nil =>
+          exact ⟨old [.behind],.input (0,[.behind]),rfl,ready _,rfl,by rw [arity]; decide,
+            rfl,⟨1,rfl,.refl _⟩⟩
+  · intro i
+    match i with
+    | 0 => exact ⟨⟨⟨rfl,rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 2 => trivial
+end Shared
+end Lifetimes

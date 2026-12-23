@@ -70,7 +70,7 @@ private theorem canPack : CanRoute src env pack := by
   · intro s t d hs ht _
     obtain ⟨es,ks,ls⟩ := member ((link _ _).mp hs).1
     obtain ⟨et,_,lt⟩ := member ((link _ _).mp ht).1
-    exact ⟨ks,rfl,origin s,origin t,ls,lt,rfl,congrArg (fun x => some (Root.input (x,[]))) (es.trans et.symm),rfl⟩
+    exact ⟨ks,rfl,origin s,origin t,ls,lt,rfl,congrArg (fun x => some (Root.input (x,[]))) (es.trans et.symm),rfl,rfl⟩
   · intro item h
     rw [show src.components pack.dest = [(payload,false)] by decide +kernel] at h
     obtain rfl := List.mem_singleton.mp h
@@ -79,7 +79,7 @@ private theorem canPack : CanRoute src env pack := by
     obtain ⟨hs,rfl⟩ := (link _ _).mp h
     obtain ⟨es,ks,ls⟩ := member hs
     exact ⟨⟨_,.head _,es.symm,by simp⟩,by decide,origin s,false,ls,ready _ _,
-      ks,by decide +kernel,⟨0,rfl,.refl _⟩,by simp⟩
+      ks,by change src.kind payload = some false; decide +kernel,⟨0,rfl,.refl _⟩,by simp⟩
 
 theorem covered : LinkedCrateCoverage crate (facts shared) := by
   refine ⟨by decide +kernel,?_⟩
@@ -125,13 +125,18 @@ theorem conflicting_regions : ¬ LinkedCrateCoverage crate (facts distinct) := b
   obtain ⟨f,linked,safe⟩ := h.2 0 (by decide)
   have same : f = fn := Option.some.inj (linked.symm.trans (by decide +kernel))
   subst f
-  have ok : CanRoute {src with regions := distinct} env pack :=
-    first_route _ _ safe [(0,pack)] (by decide +kernel) pack (.head _)
+  have ok := first_route ((facts distinct 0).source crate 0) fn safe [(0,pack)]
+    (by decide +kernel) pack (.head _)
   have uniform := ok.2.2.1.resolve_left (by decide +kernel)
-  obtain ⟨_,_,a,b,la,lb,_,_,eq⟩ :=
+  obtain ⟨_,_,a,b,la,lb,_,_,eq,_⟩ :=
     uniform leaf (child 1) payload (.head _) (.tail _ (.tail _ (.head _))) (by decide)
-  cases Option.some.inj ((member (s := leaf) (.head _)).2.2.symm.trans la)
-  cases Option.some.inj ((member (s := child 1) (.tail _ (.tail _ (.head _)))).2.2.symm.trans lb)
-  contradiction
+  have left : (Flow.initial ((facts distinct 0).source crate 0) fn).lookup leaf =
+      some (origin leaf) := by decide +kernel
+  have right : (Flow.initial ((facts distinct 0).source crate 0) fn).lookup (child 1) =
+      some (origin (child 1)) := by decide +kernel
+  cases Option.some.inj (left.symm.trans la)
+  cases Option.some.inj (right.symm.trans lb)
+  exact (by decide +kernel : ¬ (origin leaf).root.bind distinct.ofRoot =
+    (origin (child 1)).root.bind distinct.ofRoot) eq
 
 end TreeBorrow

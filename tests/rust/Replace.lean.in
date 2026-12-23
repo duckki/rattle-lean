@@ -1,0 +1,564 @@
+-- Local: Static reference transfers and entry safety for std::mem::replace.
+import Rust.Tools.Import
+import Rust.Proofs.BorrowSafety.Routes
+import Rust.Proofs.Compatibility.Instructions.Ownership
+import Rust.Proofs.Compatibility.RuntimeEntry
+
+namespace CounterExchange
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rattle.Language (local_types)
+set_option maxHeartbeats 4000000
+
+def crate := rust_crate% "replace_counter.json"
+def doc := rust_open% "open/replace_counter.json"
+private def view := doc.borrowView.toOption.get (by decide +kernel)
+private def code := (linkedFunction crate 0).get (by decide +kernel)
+private theorem arity : code.parameters.length = 2 := by decide +kernel
+
+-- The outer borrow of the cell has its own lifetime. The stored reference,
+-- incoming reference and result all use 'a. Rustc erased both final moves.
+private def facts (incoming : Nat) (consume : Bool) (output := 1) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives i := i = 0
+  info :=
+    {
+      moved := fun b n => b == 0 && (n == 0 || (consume && n == 1))
+      regions :=
+        {
+          region :=
+            fun
+            | (0,[]) => some 0
+            | (0,[.behind]) => some 1
+            | (1,[]) => some incoming
+            | (2,[]) => some output
+            | (3,[]) => some 1
+            | _ => none
+        }
+    }
+
+private def src := (facts 1 true).source crate 0
+
+private def exchange (consume : Bool) (dest := 2) : Route where
+  inputs := [⟨(0,[]),true⟩,⟨(1,[]),consume⟩]
+  dest := (dest,[])
+  links := [((0,[.behind]),(dest,[]))]
+  requires := [((1,[]),.install (0,[.behind]))]
+
+-- The open callee is abstract. Give its actual compiler ID the same
+-- contract as the linked primitive.
+private def target :=
+  doc.bodies[0]?.bind
+    fun item =>
+      item.types.findSome?
+        fun t =>
+          t.function.bind
+            fun ref =>
+              if ref.path == "std::mem::replace" then some ref.definition else none
+
+private def openFacts (summary : CallSummary) : BorrowEvidence :=
+  let e := facts 1 true
+  {
+    e with
+      info :=
+        {
+          e.info with
+            call := fun b id => if b == 0 && target == some id then some summary else none
+        }
+  }
+
+example
+    : ((openFacts CallSummary.replace).project view.functions 0).metadata.routes 0
+      = some [(0,exchange true)] := by decide +kernel
+
+private def blocks (r : Route) (tail : List Step) : Graph Step
+  | 0 => some ([.route r],[1])
+  | 1 => some (tail,[])
+  | _ => none
+
+private def graph := blocks (exchange true) [.giveBack 2]
+
+private theorem twoBlocks {s : Source} {f : Rattle.Language.Function}
+    {r : Route} {tail : List Step}
+    (first : s.accesses f 0 = some (r.events,[1]))
+    (last : s.accesses f 1 = some (tail.flatMap Step.source,[]))
+    (routes : s.routes 0 = some [(0,r)])
+    (endRoutes : s.routes 1 = some (routing tail 0))
+    (bound
+      : (r.events ++ tail.flatMap Step.events).all
+          (fun e => e.1 < (local_types f).length))
+    (ends : ∀ i, Step.giveBack i ∈ tail → tail.getLast? = some (.giveBack i))
+    (exit
+      : s.contains f.parameters.length []
+        → tail.getLast? = some (.giveBack f.parameters.length))
+    (flow : Follows s f (Flow.initial s f) (.route r :: tail))
+    (access
+      : ∀ i,
+          i < (local_types f).length
+          → AcceptsFrom (s.permissions i) (decide (i < f.parameters.length))
+              (uses (.route r :: tail) i))
+    : Checks s f (blocks r tail) := by
+  refine linear_checks (xs := .route r :: tail) ?_ flow access ?_
+  · refine ⟨fun i => i = 0 ∨ i = 1,.inl rfl,?_⟩
+    rintro _ (rfl|rfl)
+    · refine ⟨_,_,rfl,by simpa [Step.source,Step.events] using first,by simp,?_,by simp,routes,by simp⟩
+      intro i u mem
+      simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil,Step.events] at mem
+      exact of_decide_eq_true (List.all_eq_true.mp bound (i,u) (List.mem_append_left _ mem))
+    · refine ⟨_,_,rfl,last,by simp,?_,fun i h => ⟨rfl,ends i h⟩,endRoutes,fun _ => exit⟩
+      intro i u mem
+      exact of_decide_eq_true (List.all_eq_true.mp bound (i,u) (List.mem_append_right _ mem))
+  · intro ys path
+    cases path with
+    | stop row sub => cases row; exact sub.trans (List.prefix_append _ _)
+    | edge row mem rest =>
+        cases row
+        obtain rfl := List.mem_singleton.mp mem
+        cases rest with
+        | stop row sub => cases row; exact (List.prefix_append_right_inj _).mpr sub
+        | edge row mem => cases row; contradiction
+
+private def origin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
+
+-- All variants have the same simultaneous transfer. The reference
+-- being installed is copied only for the shared payload.
+private theorem canExchange (s : Source) (d : Nat) (m : Bool)
+    (outer : s.reference 0 = some true) (inner : s.fields 0 = [([.behind],m)])
+    (input : s.reference 1 = some m) (flat : s.fields 1 = [])
+    (dest : s.reference d = some m) (output : s.fields d = [])
+    (slot : s.regions.region (0,[.behind]) = some 1)
+    (arg : s.regions.region (1,[]) = some 1)
+    (ret : s.regions.region (d,[]) = some 1)
+    : CanRoute s (initialAt s 2) (exchange m d) := by
+  have ready (a) : Ready (initialAt s 2) (origin a) := ⟨rfl,by simp [origin]⟩
+  have root (i : Nat) (lt : i < 2) (p : Path) (v : Bool) (k : s.kind (i,p) = some v) :
+      (initialAt s 2).lookup (i,p) = some (origin (i,p)) := by simp [initialAt,lt,k,origin]
+  have k : s.kind (0,[.behind]) = some m := by simp [Source.kind,inner]
+  have fromCell := root 0 (by decide) [.behind] m k
+  have fromArg := root 1 (by decide) [] m input
+  have receiver := root 0 (by decide) [] true outer
+  have payload : s.components (1,[]) = [((1,[]),m)] := by
+    simp [Source.components,input,flat,Under]
+  refine ⟨
+    ?_,
+    .inl (by simp [exchange]),
+    .inl (by simp [exchange]),?_,?_,
+    by simp [exchange],?_
+  ⟩
+  · intro a mem
+    simp [exchange] at mem
+    rcases mem with rfl|rfl
+    · rw [OperandOk,ite_eq_left (by simp [Source.contains,outer])]
+      refine ⟨trivial,?_⟩
+      intro v h
+      simp [Source.components,outer,inner,Under] at h
+      rcases h with rfl|rfl
+      · exact ⟨⟨_,true,receiver,ready _,outer,fun _ => rfl⟩,by simp⟩
+      · exact ⟨⟨_,m,fromCell,ready _,k,by simp⟩,by simp⟩
+    · rw [OperandOk,ite_eq_left (by simp [Source.contains,input])]
+      refine ⟨trivial,?_⟩
+      intro v h
+      rw [payload] at h
+      obtain rfl := List.mem_singleton.mp h
+      exact ⟨⟨_,m,fromArg,ready _,input,by simp⟩,fun h _ => h⟩
+  · intro v h
+    simp [exchange,Source.components,dest,output,Under] at h
+    subst v
+    exact ⟨_,.head _⟩
+  · intro a b mem
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+    refine ⟨⟨_,.head _,by decide⟩,⟨rfl,List.prefix_refl _⟩,?_⟩
+    refine ⟨_,m,fromCell,ready _,k,dest,?_,by simp [exchange,DirectTransfer,Route.outputs]⟩
+    rw [ret]; exact ⟨1,slot,.refl _⟩
+  · intro a req h
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+    exact ⟨⟨_,.tail _ (.head _),⟨rfl,List.prefix_refl _⟩⟩,by decide,.head _,by simp [exchange,holder],by simp,
+      ⟨⟨_,true,receiver,ready _,outer,id⟩,trivial⟩,.inl ⟨(0,[]),receiver⟩,
+      m,1,.input (1,[]),k,input,slot,⟨[],fromArg,rfl⟩,⟨1,arg,.refl _⟩,by simp [exchange],
+      by simp [Source.components,outer,inner,Under,exchange],by simp [exchange,Consumed,Under]⟩
+
+private theorem step : CanRoute src (Flow.initial src code) (exchange true) := by
+  unfold Flow.initial
+  rw [arity]
+  apply canExchange
+  all_goals decide +kernel
+
+private theorem checked : Checks src code graph := by
+  refine twoBlocks
+    (r := exchange true)
+    (tail := [.giveBack 2])
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by decide +kernel)
+    (by simp)
+    (by rw [arity]; simp)
+    ⟨step,⟨arity.symm,?_⟩,trivial⟩ ?_
+  · intro p m h
+    cases p with
+    | cons => contradiction
+    | nil =>
+        unfold Flow.initial
+        rw [arity]
+        exact ⟨
+          origin (0,[.behind]),
+          .input (0,[.behind]),
+          rfl,
+          ⟨rfl,by simp [origin]⟩,
+          rfl,
+          by decide,
+          rfl,
+          ⟨1,rfl,.refl _⟩
+        ⟩
+  · intro i _
+    rw [arity]
+    have moved : ∀ p : Path → Permissions, Accepts p (fun _ => available) [⟨[],.move⟩] :=
+      fun _ => ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+    match i with
+    | 0 | 1 | 2 => exact moved (src.permissions _)
+    | _ + 3 => trivial
+
+-- Both operands are consumed. The result has the origin of the former
+-- contents of the slot, independently of the outer receiver lifetime.
+theorem borrow_safe : Rust.BorrowSafe src code := ⟨graph,checked⟩
+
+private def short := (facts 2 true).source crate 0
+
+private theorem same {i j} {r : Regions} (h : Outlives r i j)
+    (empty : ∀ a b, ¬ r.bound a b)
+    : i = j := by
+  induction h with
+  | refl => rfl
+  | declared h => exact False.elim (empty _ _ h)
+  | trans _ _ a b => exact a.trans b
+
+-- No placement of loan ends can make the replacement live long enough.
+example : ¬ Rust.BorrowSafe short code := by
+  intro ok
+  have legal := first_route _ _ ok [(0,exchange true)] (by decide +kernel) _ (.head _)
+  have installed := (legal.2.2.2.2.2.2 (1,[]) (.install (0,[.behind])) (.head _)).2
+  obtain ⟨_,_,_,_,_,_,_,n,root,_,_,slot,⟨ks,input,_⟩,valid,_⟩ := installed
+  change some 1 = some n at slot
+  cases slot
+  unfold Flow.initial at input
+  rw [arity] at input
+  change some (origin (1,[])) = some ⟨some root,ks,true⟩ at input
+  cases input
+  obtain ⟨a,eq,out⟩ := valid
+  change some 2 = some a at eq
+  cases eq
+  exact absurd (same out (fun _ _ h => h)) (by decide)
+
+-- The outgoing lifetime is checked against the displaced origin, even
+-- when the replacement itself has the right lifetime.
+example : ¬ Rust.BorrowSafe ((facts 1 true 2).source crate 0) code := by
+  intro ok
+  have legal := first_route _ _ ok [(0,exchange true)] (by decide +kernel) _ (.head _)
+  have moved := (legal.2.2.2.2.1 (0,[.behind]) (2,[]) (.head _)).2.2
+  unfold Flow.initial at moved
+  rw [arity,ite_eq_right (by decide +kernel)] at moved
+  obtain ⟨o,_,input,_,_,_,valid,_⟩ := moved
+  change some (origin (0,[.behind])) = some o at input
+  cases input
+  obtain ⟨a,eq,out⟩ := valid
+  change some 1 = some a at eq
+  cases eq
+  exact absurd (same out (fun _ _ h => h)) (by decide)
+
+-- Copying the incoming exclusive reference would leave two users.
+example : ¬ Rust.BorrowSafe ((facts 1 false).source crate 0) code := by
+  intro ok
+  have legal := first_route _ _ ok [(0,exchange false)] (by decide +kernel) _ (.head _)
+  have arg := legal.1 ⟨(1,[]),false⟩ (.tail _ (.head _))
+  rw [OperandOk,ite_eq_left (by decide +kernel)] at arg
+  exact Bool.false_ne_true ((arg.2 ((1,[]),true) (.head _)).2 rfl (by decide)).symm
+
+-- Keep the result, inputs and lifetimes of replace, but omit the
+-- replacement. A plain return would detach a borrowed exclusive value.
+example :
+    ¬ Rust.BorrowSafe
+      ((openFacts {CallSummary.replace with installs := []}).source view.functions 0 (some code)) code := by
+  intro ok
+  let r := {exchange true with requires := []}
+  have legal := first_route _ _ ok [(0,r)] (by decide +kernel) r (.head _)
+  have link := (legal.2.2.2.2.1 (0,[.behind]) (2,[]) (.head _)).2.2
+  rw [ite_eq_right (by decide +kernel)] at link
+  obtain ⟨_,m,_,_,kind,_,_,plain⟩ := link
+  have exclusive : m = true :=
+    Option.some.inj (kind.symm.trans (by decide +kernel))
+  subst m
+  exact (by decide : ¬ DirectTransfer r (0,[.behind]) (2,[])) (plain rfl)
+
+-- Even with correct lifetimes and two moves, the call cannot install
+-- the incoming exclusive reference and also give it to the caller.
+private def duplicate := {CallSummary.replace with returns := [((1,[]),[])]}
+
+example (f : Rattle.Language.Function)
+    : ¬ Rust.BorrowSafe ((openFacts duplicate).source view.functions 0 (some f)) f := by
+  intro ok
+  let forged := {exchange true with links := [((1,[]),(2,[]))]}
+  have projected : ((openFacts duplicate).project view.functions 0).metadata.routes 0 =
+      some [(0,forged)] := by decide +kernel
+  obtain ⟨env,legal⟩ := entry_route _ _ ok _ projected 0 forged (.head _)
+  have installed := (legal.2.2.2.2.2.2 (1,[]) (.install (0,[.behind])) (.head _)).2
+  obtain ⟨_,_,_,_,_,_,m,_,_,_,kind,_,_,_,_,_,once⟩ := installed
+  have shape
+      : ((openFacts duplicate).project view.functions 0).metadata.kind (1,[])
+        = some true := by
+    decide +kernel
+  cases Option.some.inj (shape.symm.trans kind)
+  exact (once rfl).2.1 (2,[]) (.head _)
+
+-- The caller discards the old reference and returns true. No input
+-- lifetime is allowed to supply the result in this version.
+namespace Discarded
+private def mir := rust_crate% "redirect.json"
+private def fn := (linkedFunction mir 0).get (by decide +kernel)
+
+private def source :=
+  ({facts 1 true with outlives := fun _ => False} : BorrowEvidence).source mir 0
+
+private def tail := [Step.write 2 [],.read 2 [] true]
+private theorem count : fn.parameters.length = 2 := by decide +kernel
+
+theorem borrow : Rust.BorrowSafe source fn := by
+  refine ⟨
+    _,
+    twoBlocks
+      (r := exchange true 3)
+      (tail := tail)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by simp [tail])
+      (by
+        rw [show source.contains fn.parameters.length [] = false by decide +kernel]; simp)
+      ⟨?_,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩ ?_
+  ⟩
+  · unfold Flow.initial
+    rw [count]
+    apply canExchange
+    all_goals decide +kernel
+  · intro i _
+    rw [count]
+    match i with
+    | 0 | 1 | 2 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 | _ + 4 => trivial
+end Discarded
+
+-- The limit is a shared reference. Copying it is legal even though
+-- copying an exclusive counter at the same argument position fails.
+namespace Shared
+private def mir := rust_crate% "replace_limit.json"
+private def fn := (linkedFunction mir 0).get (by decide +kernel)
+
+private def source :=
+  ({facts 1 false with permissions := fun i _ => ⟨i = 1,False⟩} : BorrowEvidence).source
+    mir 0
+
+private theorem count : fn.parameters.length = 2 := by decide +kernel
+
+theorem borrow : Rust.BorrowSafe source fn := by
+  refine ⟨
+    _,
+    twoBlocks
+      (r := exchange false)
+      (tail := [.giveBack 2])
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by decide +kernel)
+      (by simp)
+      (by rw [count]; simp)
+      ⟨?_,⟨count.symm,?_⟩,trivial⟩ ?_
+  ⟩
+  · unfold Flow.initial
+    rw [count]
+    apply canExchange
+    all_goals decide +kernel
+  · intro p m h
+    cases p with
+    | cons => contradiction
+    | nil =>
+        unfold Flow.initial
+        rw [count]
+        exact ⟨
+          origin (0,[.behind]),
+          .input (0,[.behind]),
+          rfl,
+          ⟨rfl,by simp [origin]⟩,
+          rfl,
+          by decide,
+          rfl,
+          ⟨1,rfl,.refl _⟩
+        ⟩
+  · intro i _
+    rw [count]
+    match i with
+    | 0 | 2 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨rfl,by decide⟩,initial_allowed _,trivial⟩
+    | _ + 3 => trivial
+
+-- The exclusive and shared examples use the same Rattle instructions.
+-- The difference in admissible copies is a source-level obligation.
+theorem same_body : fn.body = code.body := by decide +kernel
+
+end Shared
+
+open Rattle Rattle.Language Rattle.Assertions Rattle.Denotation Rattle.Triples
+open Rattle.Triples.State Rattle.Sep.Statements Rattle.Checker Rattle.Ownership
+open Rattle.Typing (activation hypotheses)
+open Rust.References Rust.Compatibility Rust.Proofs Rust.Transfers Rust.Instructions
+
+private def place := Place.deref (.copy 3) .non_null
+
+private def arms :=
+  Arms.arm [0]
+    (.assign 3 (.operand (.copy 0))
+      ⨾ .assign 4 (.operand (.copy 1))
+      ⨾ .assign 5 (.load place)
+      ⨾ .store place (.copy 4)
+      ⨾ .assign 2 (.operand (.copy 5))
+      ⨾ toBlock 6 1
+      ⨾ .skip)
+    (.arm [1] (.return (.copy 2) ⨾ .skip) (.otherwise (.unreachable ⨾ .skip)))
+
+private theorem shape : code.body = (toBlock 6 0 ⨾ .loop (dispatch 6 arms) ⨾ .skip) := by
+  decide +kernel
+
+private abbrev ptr := Concrete.scalar .non_null
+
+private theorem copy {D : Declarations} {F : Frame D} {l : Locals} {i j : Local}
+    {p : Pointer} (dest : local_type F j = some ptr) (get : l i = some (.ptr p))
+    (typed : HasType D ptr (.ptr p))
+    : (run_statement (context_for F) F.locals (.assign j (.operand (.copy i)))
+        l).raw.out.1
+      = .ret (.normally (Denotation.update l j (.ptr p))) := by
+  apply assign_value dest typed _ (fun _ => rfl)
+  simp [evaluate,Denotation.read,get]
+
+private theorem locate {D : Declarations} {F : Frame D} {l : Locals} {p : Pointer}
+    (get : l 3 = some (.ptr p))
+    : Located F l place p ptr := by
+  refine ⟨?_,fun _ => rfl⟩
+  intro k
+  simp [place,with_place,Denotation.read,get,as_pointer,Language.bind,concrete,ptr]
+  rfl
+
+variable {C : Type} {D : Declarations} {interpret : C → Pred C}
+  {claims : RunClaims} {contracts : Contracts C}
+  {Z : Scene D (Stored.setting interpret D claims contracts)} {laws : HolderLaws Z}
+  {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+
+-- The cell, old referent and new referent are separate. Only the
+-- pointer stored in the cell changes. Both u32 footprints stay intact.
+private abbrev payload (C : Type) (D : Declarations) := Writable C D (.scalar (.int .u32))
+
+private def keep (base : Local → Pointer) (old : Pointer) (carried : Pred C) : Pred C :=
+  payload C D (.ptr old) ∗ payload C D (.ptr (base 1)) ∗ carried
+
+theorem entry_safe (frame : FrameMatches Z s around code)
+    (receiver : ReferenceTo Z s 0 (NestedReference D (payload C D)))
+    (incoming : ReferenceTo Z s 1 (payload C D))
+    (result
+      : ∀ slot old,
+          HasType D ptr (.ptr old)
+          → Entails
+              (NestedReference D (payload C D) (.ptr slot)
+                ∗ payload C D (.ptr old)
+                ∗ Z.typing.carried)
+              ((activation (Stored.setting interpret D claims contracts) Z.typing).post
+                (.ptr old)))
+    : Safe laws s around goal
+        (.about .to_go_on (.before_body code.body .in_function)) := by
+  let F := Z.typing.frame
+  have slot (i : Nat) (hi : i ∈ [0,1,2,3,4,5]) : local_type F i = some ptr := by
+    have present : (local_types code)[i]? = some .non_null := by
+      simp at hi
+      rcases hi with rfl|rfl|rfl|rfl|rfl|rfl <;> decide +kernel
+    rw [local_type,show F.locals = _ from frame.locals,present]
+    rfl
+  have pc : local_type F 6 = some (.scalar (.int .u32)) := by
+    rw [local_type,show F.locals = _ from frame.locals,
+      show (local_types code)[6]? = some (.int .u32) by decide +kernel]
+    rfl
+  have ret : F.result = ptr := by
+    have h := frame.result
+    rw [show code.result = .non_null by decide +kernel] at h
+    exact (Option.some.inj h).symm
+  apply dispatch_compatibility _ _ 2 _ checked
+  intro W hw _ ended _ l knows
+  let P := fun i : Local => if i = 0 then NestedReference D (payload C D) else payload C D
+  obtain ⟨base,args,types,openHolder⟩ := prepare_registers (roots := [0,1]) (P := P) frame (by decide)
+    (by
+      intro i h
+      rw [arity]
+      simp only [List.mem_cons,List.not_mem_nil,or_false] at h
+      rcases h with rfl|rfl <;> exact ⟨by decide,slot _ (by decide)⟩)
+    (by
+      intro i h
+      simp at h
+      rcases h with rfl|rfl
+      · exact receiver
+      · exact incoming) hw knows ended
+  let start := held (hypotheses Z.typing (Checker.context_of Z s around W []) ended)
+  let own : OwnershipAt C := fun i _ regs =>
+    if i = 0 then
+      given (regs 0 = some (.ptr (base 0)) ∧ regs 1 = some (.ptr (base 1))) start
+    else
+      someA fun old => given (regs 2 = some (.ptr old) ∧ HasType D ptr (.ptr old))
+        (ReferenceCell C D (base 0) (base 1) ∗ keep (D := D) base old Z.typing.carried)
+  let height := fun regs : Locals => 1 - (((regs 6).bind as_bits).getD 0)
+  rw [shape]
+  refine .start (.decreasing _ (measure height).wf) own ⟨by decide,rfl⟩ pc ?_ ?_
+  · exact fun _ _ h => ⟨⟨args 0 (by decide),args 1 (by decide)⟩,h⟩
+  intro i point hi _ xs next row _ regs sel
+  change i < 2 at hi
+  rcases (by omega : i = 0 ∨ i = 1) with rfl|rfl
+  · cases row
+    apply with_fact
+    rintro ⟨a,b⟩
+    apply openHolder
+    simp only [bundle,P,ite_true,ite_false,show ¬ (1 : Local) = 0 by decide,sep_emp,
+      sep_assoc]
+    rw [NestedReference.frame]
+    apply unpack
+    intro old
+    apply body_sound
+    apply body_assign (copy (slot 3 (by decide)) a (types 0 (by decide)))
+    apply body_assign (copy (slot 4 (by decide)) (i := 1) _ (types 1 (by decide)))
+    · apply body_replace (m := claims) (slot := base 0) (new := base 1) (old := old)
+        rfl (locate rfl) (slot 5 (by decide)) (locate rfl) rfl (types 1 (by decide))
+      intro typed
+      apply body_assign (copy (slot 2 (by decide)) (i := 5) rfl typed)
+      apply jump _ _ pc (by decide)
+      intro _ _ h
+      refine ⟨?_,1,_,⟨.direct (by simp) (by decide),.int .u32 (.pos 1),rfl,rfl⟩,old,⟨rfl,typed⟩,h⟩
+      obtain ⟨v,get,bits⟩ := sel
+      change as_bits v = some 0 at bits
+      change 0 < height regs
+      simp [height,get,bits]
+    · exact b
+  · cases row
+    apply unpack
+    intro old
+    apply with_fact
+    rintro ⟨val,typed⟩
+    apply body_sound
+    apply body_return (F := F) (l := regs) (op := .copy 2) (v := .ptr old) val
+    intro v bank h
+    refine ⟨
+      by change HasType D F.result _; rw [ret]; exact typed,
+      result (base 0) old typed v bank ?_
+    ⟩
+    rw [NestedReference.frame]
+    refine ⟨base 1,?_⟩
+    unfold keep at h
+    rw [← sep_assoc (payload C D (.ptr old)),sep_comm (payload C D (.ptr old)),sep_assoc]
+      at h
+    exact h
+
+end CounterExchange

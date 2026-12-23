@@ -30,6 +30,9 @@ def Root.group : Root → Root
 structure Regions where
   region : Slot → Option Nat := fun _ => none
   bound : Nat → Nat → Prop := fun _ _ => False
+  -- Loans whose references escape into caller-owned storage. No
+  -- schedule may end one of these loans inside the current function.
+  lasting : List Rattle.Typing.Key := []
 
 inductive Outlives (r : Regions) : Nat → Nat → Prop where
   | refl (a) : Outlives r a a
@@ -61,11 +64,22 @@ def Under (parent child : Slot) := parent.1 = child.1 ∧ parent.2 <+: child.2
 
 instance (a b : Slot) : Decidable (Under a b) := by unfold Under; infer_instance
 
--- A named region comes from a call contract. A tail call additionally
--- requires all references passed to it to survive release of this frame.
+-- A call can borrow disjoint parts of one referent. Targets are result
+-- components or writes, and paths are relative to the source referent.
+-- A retained value lives in a consumed receiver after the call. Only
+-- loans of that value, or the reassembled receiver, may escape with it.
+structure Reborrows where
+  parts : List (Slot × Path)
+  retained : Option Slot := none
+deriving DecidableEq
+
+-- A call can demand a lifetime or install a reference through a consumed
+-- receiver. A tail call also requires its arguments to outlive the frame.
 inductive Requirement where
   | region (id : Nat)
   | outsideFrame
+  | install (cell : Slot)
+  | views (spec : Reborrows)
 deriving DecidableEq
 
 inductive Duration where
@@ -86,6 +100,21 @@ structure Route where
   inactive : List Slot := []
   constants : List (Slot × Duration) := []
 deriving DecidableEq
+
+def Route.views (r : Route) (s : Slot) : Option Reborrows :=
+  r.requires.findSome?
+    fun
+    | (v,.views spec) => if v = s then some spec else none
+    | _ => none
+
+def Route.writes (r : Route) (s : Slot) :=
+  r.requires.filterMap
+    fun
+    | (v,.install t) => if v = s then some t else none
+    | _ => none
+
+def Route.outputs (r : Route) (s : Slot) :=
+  r.links.filterMap fun (v,d) => if v = s then some d else none
 
 def Route.statics (r : Route) :=
   r.constants.filterMap fun (s,d) => if d = .program then some s else none

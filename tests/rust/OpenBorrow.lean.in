@@ -1,0 +1,419 @@
+-- Local: Prove BorrowSafe and Rattle entry safety on an open call and a tuple with two regions.
+import Rust.Tools.Import
+import Rust.Proofs.Compatibility.References.Products
+import Rust.Proofs.Coverage.Owned
+import Rust.Proofs.Compatibility.RuntimeEntry
+import Rust.Proofs.Compatibility.Boundary
+
+namespace OpenBorrow
+open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
+set_option maxHeartbeats 4000000
+
+def doc := rust_open% "open/transfers.json"
+#guard doc.bodies.map (·.name) == #["forward","move_pair"]
+def c := (doc.borrowView.toOption.get (by decide +kernel)).functions
+
+private theorem view : doc.borrowView = .ok ⟨c⟩ := by
+  have get (r : Except String Rust.Translation.Import.BorrowView) (h : r.toOption.isSome = true) :
+      r = .ok (r.toOption.get h) := by
+    cases r
+    · contradiction
+    · rfl
+  exact get doc.borrowView (by decide +kernel)
+
+private def target := doc.bodies[0]?.bind fun f =>
+  f.types.findSome? fun t => t.function.bind fun ref =>
+    if ref.path == "upstream::indirect" then some ref.definition else none
+
+-- The full argument is moved at the call, although optimized MIR says Copy.
+-- Each result component has the lifetime of its corresponding input.
+def facts (i : Nat) : BorrowEvidence where
+  permissions _ _ := ⟨False,False⟩
+  outlives j := j < ((c[i]?).map (·.body.argumentCount)).getD 0
+  info := {
+    moved := fun b k => i == 0 && b == 0 && k == 0
+    regions := {region := fun s => if s.2 == field 1 then some 1 else some 0}
+    call := fun b id =>
+      if i == 0 && b == 0 && some id == target then some {returns := [((0,[]),[])]}
+      else none
+  }
+
+theorem checked : SourceChecked c facts := by
+  apply owned_coverage _ _ (by decide +kernel)
+  intro i mir get j lt
+  change j < ((c[i]?).map (·.body.argumentCount)).getD 0
+  rw [get]
+  exact lt
+
+example (env : Nat → Rust.Structural.Interface) :
+    ∃ m : Rust.TypedBody.Module, Rust.Structural.embedCrate doc.mir env = some m ∧
+      ∀ i, i < doc.mir.size → ∃ f, m.lower[i]? = some (some f) ∧
+        Rust.BorrowSafe ((facts i).source c i (some f)) f :=
+  imported_borrow_safe view checked _
+
+-- The canonical frame and graph are fixed even for an open call.
+-- Check both the static row rule and the general instruction rule.
+section
+open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
+
+example {C : Type} {D : Language.Declarations} {interpret : C → Pred C}
+    {claims : RunClaims} {contracts : Contracts C}
+    {Z : Scene D (Stored.setting interpret D claims contracts)}
+    (laws : HolderLaws Z) (s : Checker.State) (around : Around)
+    (goal : Ends → Models → Prop) (env : Nat → Rust.Structural.Interface) :
+    ∃ m : Rust.TypedBody.Module, Rust.Structural.embedCrate doc.mir env = some m ∧
+      ∀ (i : Nat) (b : Rust.MIR.Function), c[i]? = some b →
+        let frame := Rust.Structural.frame {env i with first := doc.mir.size} b.body
+        let blocks := b.body.basicBlocks.toList
+        ∃ (f : Language.Function) (arms : Language.Arms) (g : Graph Step),
+          m.lower[i]? = some (some f) ∧ f.body = (frame.plan blocks arms).body ∧
+          let src := (facts i).source c i (some f)
+          Checks src f g ∧
+            (∀ inputs, Rust.FrameTyping Z.typing.frame frame blocks arms src f inputs →
+              Rust.ValidInputs laws s around goal f inputs → Rust.SoundCalls Z inputs →
+              Rust.DispatchProgress Z src f →
+              Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function))) ∧
+            (Rust.Instructions.Conditions laws s around goal src f g b.body.basicBlocks.size
+                (frame.plan blocks arms) →
+              Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function))) :=
+  Rust.Compatibility.imported_type_soundness view checked env
+end
+
+-- Specialize the per-item theorem on both original indices. The callee of
+-- forward remains external. The two mutable references move as one tuple.
+section
+open Rattle Rattle.Assertions Rattle.Triples.State Rattle.Checker Rattle.Ownership
+open Rattle.Language Rattle.Sep.Statements Rattle.Denotation
+open Rust.References Rust.Storage Rust.Transfers Rust.Compatibility
+
+private def interface (i : Nat) : Rust.Structural.Interface where
+  first := 2
+  table := ⟨[],[],[],[.scalar (.int .u32),.scalar .non_null,.named 51 ⟨[],[1,1]⟩,
+      .named 50 ⟨[],[1]⟩,.named 50 ⟨[],[2]⟩],5⟩
+  word := 0
+  wordType := rfl
+  result := 3+i
+  ty := fun _ => 1+i
+  tempType := fun k => match k.port with | .status => 3+i | _ => 1+i
+  projectionType := fun _ _ => 0
+  repeatCount := id
+  staticId := id
+  checks := fun _ => false
+  boolean := 0
+  float := fun _ => false
+  primitive := fun _ _ => .direct 52 ⟨[],[]⟩
+  resolve := fun _ _ => some (.direct 10 ⟨[],[]⟩)
+
+private def fwd := c[0]'(by decide +kernel)
+private def both := c[1]'(by decide +kernel)
+private def translated := (Rust.Structural.embedCrate doc.mir interface).get (by decide +kernel)
+private theorem embedded : Rust.Structural.embedCrate doc.mir interface = some translated :=
+  (Option.some_get _).symm
+
+private def forward := (translated.lower[0]?.join).get (by decide +kernel)
+private def pair := (translated.lower[1]?.join).get (by decide +kernel)
+
+private def forwardSrc := (facts 0).source c 0 (some forward)
+private def pairSrc := (facts 1).source c 1 (some pair)
+private abbrev frameAt (i : Nat) (item : Rust.MIR.Function) :=
+  Rust.Structural.frame {interface i with first := doc.mir.size} item.body
+
+private def forwardArms :=
+  let call := .assign 2 (.load (.deref (.copy 9) .non_null))
+    ⨾ callReport 3 13 4 (.function 41 []) [.copy 2]
+      (.store (.deref (.copy 8) .non_null) (.copy 4) ⨾ toBlock 1 1 ⨾ .skip)
+      (propagate 7 (.generic 3))
+  Arms.arm [0] call (.arm [1] (report 8 5 6 .non_null (.generic 3))
+    (.otherwise (.unreachable ⨾ .skip)))
+
+private def pairArms :=
+  Arms.arm [0] (transfer 8 7 2 3 (.generic 2) (report 7 4 5 (.generic 2) (.generic 4)))
+    (.otherwise (.unreachable ⨾ .skip))
+
+private theorem forwardBody : forward.body =
+    ((frameAt 0 fwd).plan fwd.body.basicBlocks.toList forwardArms).body := by decide +kernel
+
+private theorem pairBody : pair.body =
+    ((frameAt 1 both).plan both.body.basicBlocks.toList pairArms).body := by decide +kernel
+
+private theorem first : forwardSrc.accesses forward 0 = some ([(0,⟨[],.move⟩),(1,⟨[],.write⟩)],[1]) :=
+  by decide +kernel
+private theorem last : forwardSrc.accesses forward 1 = some ([(1,⟨[],.move⟩)],[]) := by decide +kernel
+private theorem moves : pairSrc.accesses pair 0 =
+    some ([(0,⟨[],.move⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) := by decide +kernel
+
+private abbrev ptr := Concrete.scalar .non_null
+private abbrev two := Concrete.instance_of 51 (to_args [ptr,ptr])
+
+variable {C : Type} {D : Declarations} {interpret : C → Pred C}
+  {claims : RunClaims} {contracts : Contracts C}
+  {Z : Scene D (Stored.setting interpret D claims contracts)}
+  {laws : HolderLaws Z} {s : Checker.State} {around : Around} {goal : Ends → Models → Prop}
+
+private def signature (t : Concrete) : RegisterTypes where
+  roots := [0]
+  cap _ := true
+  fields _ := [(0,.scalar (.int .u8))]
+  cellCalls := [⟨⟨41,[]⟩,[ptr],t,[(0,0)]⟩]
+  returns _ := .report ptr
+
+private theorem forward_typed
+    (input : FrameMatches Z s around forward)
+    (wrap : ∀ v, HasType D ptr v → HasType D Z.typing.frame.result
+      (success Z.typing.frame.result v)) :
+    Rust.FrameTyping Z.typing.frame (frameAt 0 fwd) fwd.body.basicBlocks.toList
+      forwardArms forwardSrc forward (.registers (signature Z.typing.frame.result)) := by
+  let F := Z.typing.frame
+  have ret := input.result
+  rw [show forward.result = .generic 3 by decide +kernel] at ret
+  have addr (i : Nat) (hi : i ∈ [0,2,4,5]) : local_type F i = some ptr := by
+    simp at hi
+    rcases hi with rfl|rfl|rfl|rfl <;>
+      rw [local_type,show F.locals = _ from input.locals,
+        show (local_types forward)[_]? = some .non_null by decide +kernel] <;> rfl
+  have status (i : Nat) (hi : i ∈ [3,6,7]) : local_type F i = some F.result := by
+    have slot : (local_types forward)[i]? = some (.generic 3) := by
+      simp at hi
+      rcases hi with rfl|rfl|rfl <;> decide +kernel
+    rw [local_type,show F.locals = _ from input.locals,slot]
+    exact ret
+  have tag : local_type F 13 = some (.scalar (.int .u32)) := by
+    rw [local_type,show F.locals = _ from input.locals,
+      show (local_types forward)[13]? = some (.int .u32) by decide +kernel]; rfl
+  have arity : forward.parameters.length = 1 := by decide +kernel
+  let homes : Homes := [(0,9,ptr),(1,8,ptr)]
+  have keep (i : Nat) (h : i ∈ [2,3,4,13]) : Preserves homes i := by
+    intro j a t mem
+    simp [homes] at mem
+    simp at h
+    grind
+  refine ⟨rfl,fun _ => ptr,?_,⟨by simp [signature],?_,?_⟩,?_⟩
+  · refine ⟨?_,fun _ _ => rfl,fun _ _ => Write.non_null_storable⟩
+    intro i h
+    rw [show (frameAt 0 fwd).locals = 2 by decide +kernel] at h
+    have slot : (frameAt 0 fwd).slotTy fwd.body.basicBlocks.toList i = .non_null := by
+      match i with
+      | 0 | 1 => decide +kernel
+      | _+2 => omega
+    rw [slot]; rfl
+  · intro i h
+    obtain rfl : i = 0 := List.mem_singleton.mp h
+    exact ⟨by rw [arity]; decide,addr 0 (by decide),by change forwardSrc.reference 0 = some true; decide +kernel⟩
+  · intro i hi _
+    rw [arity] at hi
+    obtain rfl : i = 0 := by omega
+    simp [signature]
+  rw [show fwd.body.basicBlocks.toList.length = 2 by decide +kernel,
+    show bindings (frameAt 0 fwd) (fun _ => ptr) = [(0,9,ptr),(1,8,ptr)] by decide +kernel,
+    show (frameAt 0 fwd).pc = 1 by decide +kernel]
+  change Rows F _ forward forwardSrc 2 homes 1 forwardArms
+  apply Rows.fixed
+  intro j _ events next bound _ row
+  rw [arity]
+  change j < 2 at bound
+  match j with
+  | 0 =>
+      cases Option.some.inj (first.symm.trans row)
+      refine .assign (d := ptr) (events := [(0,⟨[],.move⟩)]) (params := [ptr]) (regs := [2])
+        (before := fun tail => .assign 2 (.load (.deref (.copy 9) .non_null)) ⨾ tail)
+        (op := fun tail => callReport 3 13 4 (.function 41 []) [.copy 2] tail
+          (propagate 7 (.generic 3)))
+        (.load (move := true) (by rw [show F.locals = _ from input.locals]; decide +kernel)
+          (.head _) (keep 2 (by decide)) (by simp) rfl rfl (addr 2 (by decide)) .nil)
+        .value (.tail _ (.head _)) (keep 4 (by decide)) rfl rfl Write.non_null_storable
+        (addr 4 (by decide)) ?_ (.jump (by decide) ⟨⟨1,by simp,rfl,by decide⟩,replace_same rfl⟩)
+      exact .call (status := F.result)
+        (.declared (callee := ⟨41,[]⟩) rfl (fun _ => rfl) (fun _ => rfl)
+          (.cell (site := ⟨⟨41,[]⟩,[ptr],F.result,[(0,0)]⟩) (.head _) (by simp)
+              (by rintro n i h; obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+                  exact ⟨.head _,rfl⟩)) .value (status 3 (by decide)) (keep 3 (by decide))
+          tag (keep 13 (by decide)) (by decide))
+        ret (status 7 (by decide)) id
+  | 1 =>
+      cases Option.some.inj (last.symm.trans row)
+      exact .finish (by rw [show F.locals = _ from input.locals]; decide +kernel)
+        (.tail _ (.head _)) rfl rfl (addr 5 (by decide)) ret (status 6 (by decide)) wrap
+  | _+2 => omega
+
+theorem pair_safe {P : Local → Value → Pred C}
+    (input : RegisterInput Z s around pair RegisterTypes.empty P)
+    (payload : concrete (context_for Z.typing.frame) (.generic 2) = some two)
+    (layout : HasLayout D two) (store : Storable D two)
+    (wrap : ∀ v, HasType D two v → HasType D Z.typing.frame.result
+      (success Z.typing.frame.result v)) :
+    Rust.BorrowSafe pairSrc pair ∧
+    Safe laws s around goal (.about .to_go_on (.before_body pair.body .in_function)) := by
+  let F := Z.typing.frame
+  have ret := input.frame.result
+  rw [show pair.result = .generic 4 by decide +kernel] at ret
+  have reg (i : Nat) (hi : i ∈ [2,3,4]) : local_type F i = some two := by
+    have slot : (local_types pair)[i]? = some (.generic 2) := by
+      simp at hi
+      rcases hi with rfl|rfl|rfl <;> decide +kernel
+    rw [local_type,show F.locals = _ from input.frame.locals,slot]
+    exact payload
+  have status : local_type F 5 = some F.result := by
+    rw [local_type,show F.locals = _ from input.frame.locals,
+      show (local_types pair)[5]? = some (.generic 4) by decide +kernel]
+    exact ret
+  have arity : pair.parameters.length = 1 := by decide +kernel
+  let homes : Homes := [(0,8,two),(1,7,two)]
+  have keep (i : Nat) (h : i < 7) : Preserves homes i := by
+    intro j a t mem
+    simp [homes] at mem
+    grind
+  apply imported_entry (i := 1) (b := both) (f := pair) (inputs := .registers RegisterTypes.empty)
+    view checked embedded (by exact (Array.getElem?_eq_getElem _))
+    (by decide +kernel) pairBody _ (.registers input) ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩
+    (progress_of_order [0] (by decide +kernel))
+  refine ⟨rfl,fun _ => two,?_,⟨by simp [RegisterTypes.empty],?_,?_⟩,?_⟩
+  · refine ⟨?_,fun _ _ => layout,fun _ _ => store⟩
+    intro i h
+    rw [show (frameAt 1 both).locals = 2 by decide +kernel] at h
+    have slot : (frameAt 1 both).slotTy both.body.basicBlocks.toList i = (.generic 2) := by
+      match i with
+      | 0 | 1 => decide +kernel
+      | _+2 => omega
+    rw [slot]; exact payload
+  · intro i h; contradiction
+  · intro i hi
+    rw [arity] at hi
+    obtain rfl : i = 0 := by omega
+    intro h
+    have ref : pairSrc.reference 0 = none := by decide +kernel
+    change (pairSrc.reference 0).isSome = true at h
+    rw [ref] at h; contradiction
+  rw [show both.body.basicBlocks.toList.length = 1 by decide +kernel,
+    show bindings (frameAt 1 both) (fun _ => two) = [(0,8,two),(1,7,two)] by decide +kernel,
+    show (frameAt 1 both).pc = 1 by decide +kernel]
+  change Rows F _ pair pairSrc 1 homes 1 pairArms
+  apply Rows.fixed
+  intro j _ events next bound _ row
+  rw [arity]
+  change j < 1 at bound
+  obtain rfl : j = 0 := by omega
+  cases Option.some.inj (moves.symm.trans row)
+  refine .assign (d := two) (events := [(0,⟨[],.move⟩)]) (params := [two]) (regs := [2])
+    (before := fun tail => .assign 2 (.load (.deref (.copy 8) (.generic 2))) ⨾ tail)
+    (op := fun tail => .assign 3 (.operand (.copy 2)) ⨾ tail)
+    (.load (move := true) (by rw [show F.locals = _ from input.frame.locals]; decide +kernel)
+      (.head _) (keep 2 (by decide)) (by simp) payload layout (reg 2 (by decide)) .nil)
+    .value (.tail _ (.head _)) (keep 3 (by decide)) payload layout store (reg 3 (by decide)) .copy ?_
+  exact .finish (by rw [show F.locals = _ from input.frame.locals]; decide +kernel)
+    (.tail _ (.head _)) payload layout (reg 4 (by decide)) ret status wrap
+
+-- Discharge the layout assumptions using the actual tuple declaration.
+private def decls : Declarations :=
+  ⟨x86_64,⟨8⟩,fun i => if i = 51 then some (tupleDef 2)
+    else if i = 50 then some optionDef else none,fun _ => none,0,fun _ => none⟩
+
+private theorem pair_roundtrip : Write.RoundTrip (layout_for decls two) := by
+  let shape := (shape_of decls two).get (by decide +kernel)
+  change Write.RoundTrip (aggregate_layout decls.target two shape)
+  let a : Field := ⟨0,pointer_layout x86_64 1⟩
+  let b : Field := ⟨8,pointer_layout x86_64 1⟩
+  refine Write.product_roundtrip (fs := [a,b]) rfl rfl rfl rfl ?_ ?_ ?_
+  · intro f h
+    simp at h
+    rcases h with rfl|rfl <;> decide +kernel
+  · refine List.pairwise_cons.mpr ⟨?_,by simp⟩
+    intro f h i hi
+    cases List.mem_singleton.mp h
+    change in_range (range 0 8) (8+i) = false
+    simp [in_range,range,end_of,leb,ltb]
+    exact Bool.eq_false_iff.mpr (fun h => by have := Nat.blt_eq.mp h; omega)
+  · intro f h
+    simp at h
+    rcases h with rfl|rfl <;> exact Write.pointer_roundtrip x86_64 1
+
+private def statusOf (t : Concrete) := Concrete.instance_of 50 (to_args [t])
+private def types := [some (.scalar (.int .u32)),some ptr,some two,
+  some (statusOf ptr),some (statusOf two)]
+
+-- The imported forwarding call lends one byte. The reporting ABI says
+-- nothing about whether the returned pointer equals the input pointer.
+private def api : Rust.Boundary.Interface :=
+  fun callee sig => callee = ⟨41,[]⟩ ∧
+    sig = ⟨[ptr],statusOf ptr,some ptr,[⟨0,true,[(0,.scalar (.int .u8))]⟩]⟩
+
+theorem forward_x86
+    {base : Scene decls (Stored.setting interpret decls claims (Rust.Boundary.contracts C decls api))}
+    {rules : HolderLaws (Rust.Boundary.scene base)} {P : Local → Value → Pred C}
+    (input : RegisterOwnership (Rust.Boundary.scene base) s around forward
+      (signature base.typing.frame.result) P)
+    (env : instantiate decls forward.generics [] = some base.typing.frame.environment) :
+    Rust.BorrowSafe forwardSrc forward ∧
+    Safe rules s around goal (.about .to_go_on (.before_body forward.body .in_function)) := by
+  let scene := Rust.Boundary.scene base
+  have same : scene.typing.frame.environment = types :=
+    Option.some.inj (env.symm.trans (by decide +kernel))
+  have ret := input.frame.result
+  rw [show forward.result = .generic 3 by decide +kernel,context_for,same] at ret
+  have eq : scene.typing.frame.result = statusOf ptr := (Option.some.inj ret).symm
+  have uses : Rust.Boundary.Uses api (.registers (signature base.typing.frame.result)) := by
+    change base.typing.frame.result = _ at eq
+    rw [eq]
+    refine ⟨fun _ _ _ h => False.elim h,?_⟩
+    intro site mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨some ptr,⟨rfl,rfl⟩,rfl⟩
+  have own : Rust.Boundary.InputsAt scene s around forward
+      (.registers (signature base.typing.frame.result)) := .registers input
+  refine imported_entry (i := 0) (b := fwd) (f := forward)
+    view checked embedded (by exact (Array.getElem?_eq_getElem _))
+    (by decide +kernel) forwardBody (forward_typed input.frame ?_) own.valid
+    (Rust.Boundary.sound_calls uses) partial_progress
+  change ∀ v, HasType decls ptr v → HasType decls scene.typing.frame.result
+      (success scene.typing.frame.result v)
+  rw [eq]
+  intro v hv
+  let shape := (shape_of decls (statusOf ptr)).get (by decide +kernel)
+  exact Write.variant_typed (shape := shape) (fs := [⟨0,layout_for decls ptr⟩])
+    rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+
+theorem pair_x86 {scene : Scene decls (Stored.setting interpret decls claims contracts)}
+    {rules : HolderLaws scene} {P : Local → Value → Pred C}
+    (input : RegisterInput scene s around pair RegisterTypes.empty P)
+    (env : instantiate decls pair.generics [] = some scene.typing.frame.environment) :
+    Rust.BorrowSafe pairSrc pair ∧
+    Safe rules s around goal (.about .to_go_on (.before_body pair.body .in_function)) := by
+  have same : scene.typing.frame.environment = types :=
+    Option.some.inj (env.symm.trans (by decide +kernel))
+  have payload : concrete (context_for scene.typing.frame) (.generic 2) = some two := by
+    rw [context_for,same]; rfl
+  have ret := input.frame.result
+  rw [show pair.result = .generic 4 by decide +kernel,context_for,same] at ret
+  have eq : scene.typing.frame.result = statusOf two := (Option.some.inj ret).symm
+  apply pair_safe input payload rfl (Write.RoundTrip.storable pair_roundtrip)
+  rw [eq]
+  intro v hv
+  let shape := (shape_of decls (statusOf two)).get (by decide +kernel)
+  exact Write.variant_typed (shape := shape) (fs := [⟨0,layout_for decls two⟩])
+    rfl rfl rfl rfl (.inr rfl) (.cons hv .nil)
+
+end
+
+-- Removing the contract leaves the MIR unchanged. At the entry block
+-- no proposed placement of loan ends can supply the missing reference route.
+def noSummary := {facts 0 with info := {(facts 0).info with call := fun _ _ => none}}
+example (f) : ¬ Rust.BorrowSafe (noSummary.source c 0 (some f)) f := by
+  rintro ⟨g,⟨⟨_,root,rows⟩,_⟩,_⟩
+  obtain ⟨xs,next,_,_,_,_,_,routes,_⟩ := rows 0 root
+  change (noSummary.project c 0).metadata.routes 0 = some _ at routes
+  have absent : (noSummary.project c 0).metadata.routes 0 = none := by decide +kernel
+  rw [absent] at routes
+  contradiction
+
+-- Type displays never supply missing reference metadata. A malformed
+-- shape or a call with an invented second shape must fail projection.
+#guard !(rust_open% "open/pair.json").borrowView.isOk
+private def replaceType (i : Nat) (shape : Option Rust.MIR.Ty) : Bool := Id.run do
+  let some f := doc.bodies[0]? | return false
+  let some t := f.types[i]? | return false
+  let f := {f with types := f.types.set! i {t with shape? := shape}}
+  return ({doc with bodies := doc.bodies.set! 0 f}).borrowView.isOk
+#guard !replaceType 0 none
+#guard !replaceType 0 (some (.ref .Mut 999))
+#guard !replaceType 1 (some .unit)
+
+end OpenBorrow

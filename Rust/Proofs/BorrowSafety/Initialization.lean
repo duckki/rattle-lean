@@ -1,4 +1,4 @@
--- Local: Project source walks and prove initialization requirements after moves and storage ends.
+-- Local: Project source walks and prove initialization and permission requirements.
 module
 
 public import Rust.Proofs.BorrowSafety.Function
@@ -12,7 +12,7 @@ open Rattle.Language (Function local_types)
 
 variable {src : Source} {f : Function} {g : Graph Step}
 
-private theorem erase (xs : List Step) (i : Rattle.Language.Local)
+theorem visible_uses (xs : List Step) (i : Rattle.Language.Local)
     : (uses xs i).filter actual = onLocal i (xs.flatMap Step.source) := by
   have commute (ys : List Event)
       : (onLocal i ys).filter actual = onLocal i (ys.filter fun e => actual e.2) := by
@@ -69,8 +69,9 @@ theorem lift_walk {live : Nat → Prop}
       obtain ⟨ys,follow,rfl⟩ := ih (closed _ step)
       exact ⟨xs ++ ys,.edge h step follow,List.flatMap_append⟩
 
-theorem same_first (ready : Bool) (xs : List Use)
-    : (fromEntry ready (xs.filter actual)).isSome = (fromEntry ready xs).isSome := by
+private theorem erase_entry (ready : Bool) (xs : List Use)
+    : fromEntry ready (xs.filter actual)
+      = (fromEntry ready xs).map (List.filter actual) := by
   cases ready with
   | true => rfl
   | false =>
@@ -79,6 +80,10 @@ theorem same_first (ready : Bool) (xs : List Use)
       | cons u xs ih =>
           obtain ⟨path,action⟩ := u
           cases action <;> cases path <;> first | rfl | exact ih
+
+theorem same_first (ready : Bool) (xs : List Use)
+    : (fromEntry ready (xs.filter actual)).isSome = (fromEntry ready xs).isSome := by
+  rw [erase_entry,Option.isSome_map]
 
 private theorem projected {traces : Traces} {i : Nat} (source : SourcePath src f traces)
     (safe : Rust.BorrowSafe src f) (hi : i < (local_types f).length)
@@ -94,7 +99,7 @@ private theorem projected {traces : Traces} {i : Nat} (source : SourcePath src f
     obtain ⟨xs,next,h,e,edges,_⟩ := closed b hb
     exact ⟨xs,next,h,e,edges⟩
   obtain ⟨xs,walk,rfl⟩ := lift_walk rows path start
-  exact ⟨uses xs i,checks.2 xs walk i hi,(erase xs i).trans (project i hi)⟩
+  exact ⟨uses xs i,checks.2 xs walk i hi,(visible_uses xs i).trans (project i hi)⟩
 
 private theorem next_after_loss {p : Path → Permissions} {s : State} {xs : List Use}
     {u post} (dead : (s []).initialized = false) (ok : Places.Accepts p s xs)
@@ -208,5 +213,16 @@ theorem function_initialization
   cases h : fromEntry _ _ with
   | none => rw [h] at ok; exact False.elim ok
   | some => rfl
+
+/-- Erasing loan ends preserves the source permissions on each original
+    walk. In particular, no placement of ends can authorize a forbidden copy. -/
+theorem function_permissions {traces : Traces} (source : SourcePath src f traces)
+    (safe : Rust.BorrowSafe src f) {i : Nat} (hi : i < (local_types f).length)
+    : Permitted (src.permissions i) (decide (i < f.parameters.length)) (traces i) := by
+  obtain ⟨xs,ok,project⟩ := projected source safe hi
+  obtain ⟨ys,first,typed,_⟩ := (trace_characterization _ _ _).mp ok
+  unfold Permitted
+  rw [← project,erase_entry,first]
+  exact fun u mem => typed u (List.mem_filter.mp mem).1
 
 end Rust.Borrow.Flow
