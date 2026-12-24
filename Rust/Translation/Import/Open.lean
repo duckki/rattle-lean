@@ -2,6 +2,7 @@
 module
 
 public import Rust.Translation.Import.Body
+public import Rust.Translation.Projection.KnownCalls
 public import Std.Data.HashSet.Basic
 
 @[expose] public section
@@ -12,6 +13,8 @@ open Miri.MIR
 structure FunctionRef where
   definition : DefId
   path : String
+  effect? : Option KnownCallEffect := none
+  hasLocalBody? : Option Bool := none
 deriving FromJson, ToJson
 
 structure TypeRef where
@@ -24,6 +27,7 @@ structure TypeRef where
   hidden? : Option Nat := none
   -- An unresolved associated type. Its table index distinguishes arguments.
   associated? : Option DefId := none
+  copyable? : Option Bool := none
 deriving FromJson, ToJson
 
 /-- Open constant slots preserve the difference between compiler allocations,
@@ -41,6 +45,14 @@ inductive RepeatLength where
   | param : Nat → RepeatLength
 deriving FromJson, ToJson
 
+-- Each step gives the active variant and its field in the initializer.
+structure StaticVariant where
+  slot : Nat
+  ty : TyId
+  path : List (Nat × Nat)
+  tag : Nat
+deriving FromJson, ToJson
+
 structure OpenItem where
   name : String
   definition : DefId
@@ -49,6 +61,13 @@ structure OpenItem where
   constants : Array String
   repeatLengths? : Option (Array (Option RepeatLength)) := none
   storage : Array Storage
+  -- Compiler-provided byte lengths for immutable global memory slots.
+  immutableBytes? : Option (Array (Option Nat)) := none
+  -- Storage slot and reference type attested by rustc constant evaluation.
+  staticRefs? : Option (Array (Nat × TyId)) := none
+  staticValues? : Option (Array (Nat × TyId)) := none
+  staticVariants? : Option (Array StaticVariant) := none
+  emptyMutRefs? : Option (Array (Nat × TyId)) := none
   spans : Array Span
   scopes : Nat
   body : Body
@@ -63,6 +82,33 @@ deriving FromJson, ToJson
 
 def OpenDocument.mir (d : OpenDocument) := d.bodies.map (·.body)
 
+-- An out-of-range tag must never make all reference fields look
+-- inactive. Check each step against this item's compiler type table.
+def OpenItem.variantFields (f : OpenItem) (ty tag : Nat) : Option (List TyId) := do
+  match ← f.types[ty]?.bind (·.shape?) with
+  | .aggregate .option [t] => [[],[t]][tag]?
+  | .aggregate .result [t,e] => [[t],[e]][tag]?
+  | .aggregate kind ts =>
+      if let some (_,arities) := kind.nominal then
+        let n ← arities[tag]?
+        let fields := (ts.drop (arities.take tag).sum).take n
+        guard (fields.length == n)
+        return fields
+      guard (tag == 0)
+      return ts
+  | .borrowUnion fields => guard (tag == 0); return fields
+  | .unit => guard (tag == 0); return []
+  | _ => none
+
+def OpenItem.validVariant (f : OpenItem) (fact : StaticVariant) : Bool :=
+  Id.run do
+    let some (.ref .Not t) := f.types[fact.ty]?.bind (·.shape?) | return false
+    let mut ty := t
+    for (tag,k) in fact.path do
+      let some field := (f.variantFields ty tag).bind (·[k]?) | return false
+      ty := field
+    return (f.variantFields ty fact.tag).isSome
+
 def OpenItem.check (f : OpenItem) : Result Unit := do
   if f.name.isEmpty then throw "missing body name"
   if let some lengths := f.repeatLengths? then
@@ -72,6 +118,35 @@ def OpenItem.check (f : OpenItem) : Result Unit := do
     if let .typeConstant i := slot then
       unless i < f.constants.size do
         throw "invalid constant index"
+  if let some bytes := f.immutableBytes? then
+    unless bytes.size == f.storage.size do
+      throw "invalid immutable allocation table"
+    for entry in bytes, slot in f.storage do
+      if entry.isSome then
+        unless slot matches .allocation _ do
+          throw "immutable allocation is not compiler memory"
+  for (slot,t) in f.staticRefs?.getD #[] do
+    unless slot < f.storage.size
+            && (f.types[t]?.bind (·.shape?) matches some (.ref .Not _)) do
+      throw "invalid shared constant reference"
+  for (slot,t) in f.staticValues?.getD #[] do
+    unless (f.storage[slot]? matches some (.unevaluated ..))
+            && (f.types[t]?.bind (·.shape?) matches some (.aggregate ..)) do
+      throw "invalid static aggregate"
+  let mut seen : Std.HashSet (Nat × TyId × List (Nat × Nat)) := {}
+  for fact in f.staticVariants?.getD #[] do
+    unless f.staticRefs?.any (·.contains (fact.slot,fact.ty)) do
+      throw "variant without a static reference"
+    let key := (fact.slot,fact.ty,fact.path)
+    if seen.contains key || !f.validVariant fact then
+      throw "invalid or repeated constant variant"
+    seen := seen.insert key
+  for (slot,t) in f.emptyMutRefs?.getD #[] do
+    let some (.ref .Mut e) := f.types[t]?.bind (·.shape?)
+    | throw "invalid empty mutable reference"
+    unless (f.types[e]?.bind (·.shape?) matches some (.array _ 0))
+            && (f.storage[slot]? matches some (.unevaluated _ (some _) _)) do
+      throw "expected a promoted empty array"
   let refs : BodyRefs :=
     ⟨f.body, f.spans, f.scopes, f.storage.size, .compiler f.types.size f.constants.size⟩
   refs.check

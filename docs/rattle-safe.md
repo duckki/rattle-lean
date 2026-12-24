@@ -547,7 +547,7 @@ single successful placement.
   mismatched placement and duplicate static IDs, and show that a
   spawned child inherits the limit while an existing sibling does not.
 
-The [equation audit](plan.md) covers execution semantics. The
+The [equation audit](rattle-verification.md#normalized-equation-comparison) covers execution semantics. The
 [Logic audit](logic-audit.md) records which typing interfaces were checked,
 the loan comparisons with AnTT and the remaining gaps. The correspondence
 of these Lean proofs with AnTT has not been mechanically verified. The

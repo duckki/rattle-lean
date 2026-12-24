@@ -324,11 +324,14 @@ fn compile(file: &str, config: &Config) -> Result<Vec<Value>> {
             "--crate-type=lib"
         },
         "--emit=metadata",
-        "--crate-name=mir_input",
         file,
     ]
     .map(String::from)
     .to_vec();
+    // Open captures use the same crate name as the ordinary rustc invocation.
+    if !config.structural {
+        args.push("--crate-name=mir_input".into());
+    }
     args.extend(config.flags.iter().cloned());
     let mut driver = Driver {
         config,

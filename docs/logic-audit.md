@@ -11,14 +11,14 @@ yet provide all the rules for deriving that judgment from a typed body.
 
 All 54 non-proof modules of [`logic/semantics`][semantics] have Lean
 counterparts, across integers, IEEE arithmetic, language, trees, memory,
-denotation and machine. The [equation audit](plan.md) accounts for 684
+denotation and machine. The [equation audit](rattle-verification.md#normalized-equation-comparison) accounts for 684
 public declarations, 345 constructors, 177 fields and 1,289 equations.
 Of those equations, 1,273 match after normalization, five use Lean notation
 checked by reduction, and eleven require individually reviewed translations.
 The 41 source files named `Proofs.antt` or under `Proofs/` are outside this
 comparison, including proof index modules.
 
-The [test inventory](plan.md) covers 450 named semantics statements.
+The [test inventory](rattle-verification.md#upstream-test-coverage) covers 450 named semantics statements.
 Of these, 430 have executable cases, eight have kernel checks, two are
 sampled and ten are proof-only. Live comparisons include 950 generated
 inputs. These checks found no execution discrepancy. They cannot establish
@@ -168,7 +168,7 @@ These interfaces do not establish equivalence of the two type systems.
 
 ## Reproduce the audit
 
-Follow the [verification setup](plan.md#running-the-checks). `make audit`
+Follow the [verification setup](rattle-verification.md#running-the-checks). `make audit`
 writes `logic.tsv` and `logic-files.tsv` in `build/verify/` for the entire
 inventory. It also checks that importing `Rattle` loads every Lean Logic
 module and rejects dependencies on axioms beyond `propext`, `Classical.choice`

@@ -18,6 +18,27 @@ def scalarPlace (src : Rust.MIR.Function) (p : Place) : Bool :=
       | some .unit | some .bool | some (.int _) | some (.float _) => true
       | _ => false
 
+def callOperandType (src : Rust.MIR.Function) : Operand → Option TyId
+  | .Copy p | .Move p =>
+      (((Translation.placeTy p).run ⟨src,#[]⟩).run ()).toOption.map Prod.fst
+  | .Constant ⟨_,_,.Val _ t⟩ => some t
+  | .RuntimeChecks _ => src.types.findIdx? (· == .bool)
+
+/-- Validate the erased signature against the operands that the runtime MIR actually passes.
+    The contract separately accounts for the lifetimes and effects of the selected target. -/
+def indirectCall (src : Rust.MIR.Function) (fn : Operand) (args : Array SpannedOperand)
+    (dst : Place) (target : Option BasicBlockId)
+    : Option Unit := do
+  let .fnPtr params result ← src.types[← callOperandType src fn]? | none
+  guard (params.length == args.size)
+  for arg in args, ty in params do
+    if arg.operand matches .RuntimeChecks _ then
+      guard (src.types[ty]? == some .bool)
+    else
+      guard (callOperandType src arg.operand == some ty)
+  if target.isSome then
+    guard (callOperandType src (.Copy dst) == some result)
+
 def splitReportedUnwind (reported : Bool) (u : UnwindAction) : Bool :=
   reported && (u matches .Cleanup _ | .Continue)
 
@@ -74,6 +95,11 @@ def readAt {α : Type} (src : Rust.MIR.Function) (visit : Visitor α)
   if let .StorageDead i := st then return ← visit ⟨i,#[]⟩ .deinit
   if let .SetDiscriminant p _ := st then
     return ← visit ((statePlace src p).getD p) .write
+  if let .Assign dst (.RawPtr kind p) := st then
+    -- Address formation reads indices and intermediate pointers. Preserve
+    -- the dedicated metadata and pointer-transport cases of readValue.
+    unless p.projection == #[.Deref] && kind != .Mut do
+      return (← mention visit p) ++ (← visit dst .write)
   if let .Assign dst (.Discriminant p) := st then
     if let some tag := statePlace src p then
       return (← visit tag .copy) ++ (← visit dst .write)
@@ -100,15 +126,52 @@ def liveVisit {α : Type} (visit : Visitor α) (managed live : List LocalId) : V
     guard (inStorage managed live p)
     visit p access
 
+-- Unwind paths can share a cleanup block although unrelated locals
+-- have different storage. Keep only definitely live slots. A marker
+-- whose effect differs between entries still requires a split.
+def entryStorage (body : Body) (parent : Nat) (managed : List LocalId)
+    : Option (List LocalId) := do
+  if let .ok (_,scopes) := Storage.plan body then
+    return (scopes[parent]?.join).getD []
+  let (states,_) ←
+    (Storage.specialize body body.basicBlocks.size managed.eraseDups).toOption
+  let entries := (states.toList.filter (·.source == parent)).map Storage.Entry.live
+  let some first := entries.head? | none
+  let live := first.filter fun i => entries.all (·.contains i)
+  for st in (← body.basicBlocks[parent]?).statements do
+    match st.kind with
+    | .StorageLive i | .StorageDead i =>
+        guard (entries.all fun xs => xs.contains i == live.contains i)
+    | _ => pure ()
+  return live
+
+-- A single normal output can use the same reference-flow interface
+-- as a call. Preserve input order, including the input of an inout.
+def assemblyOperands (a : InlineAsmTerminator)
+    : Option (List Operand × Place × BasicBlockId) := do
+  let #[target] := a.targets | none
+  guard (!a.options.mayUnwind && !a.options.noReturn && (a.unwind matches .Unreachable))
+  let mut inputs := #[]
+  let mut result := none
+  for op in a.operands do
+    match op with
+    | .In _ v | .InOut _ _ v _ => inputs := inputs.push v
+    | .Label _ => none
+    | _ => pure ()
+    match op with
+    | .Out _ _ (some p) | .InOut _ _ _ (some p) =>
+        guard result.isNone
+        result := some p
+    | _ => pure ()
+  return (inputs.toList,← result,target)
+
 -- Storage boundaries belong to the common prefix of a call or drop.
 -- Its edge blocks begin with the final stack of that prefix.
 def beforeTerm {α : Type} (original : Body) (src : Rust.MIR.Function)
     (visit : Visitor α) (parent offset : Nat) (onEdge : Bool) (b : BasicBlock)
     (managed : List LocalId)
     : Option (List (List α) × Visitor α) := do
-  let (_,scopes) ← (Translation.Storage.plan original).toOption
-  -- The extra return of a normalized tail call is outside the frame.
-  let mut live := (scopes[parent]?.join).getD []
+  let mut live ← entryStorage original parent managed
   let mut events := #[]
   for st in b.statements, n in [:b.statements.size] do
     let mut step := []
@@ -186,37 +249,59 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
               pure (← visit p action,if normal then [next] else targets.drop 1)
         else
           pure (← visit p action,targets)
+    | .InlineAsm asm => do
+        guard withContracts
+        let (inputs,dst,target) ← assemblyOperands asm
+        let _ ← (Translation.edge src.body target b.cleanup).toOption
+        let reads ← inputs.mapM (readOperand visit)
+        pure (reads.flatten ++ (← visit dst .write),[target])
     | .SwitchInt test arms => do
         let reads ← readOperand visit test
         let cases := arms.cases.toList.map fun (.Case _ next) => next
         for target in cases ++ [arms.otherwise] do
           let _ ← (Translation.edge src.body target b.cleanup).toOption
         pure (reads, cases ++ [arms.otherwise])
-    | .Call (.Constant ⟨_,_,.Val .ZeroSized ty⟩) args dest target unwind _ _ => do
-        match ← src.types[ty]? with
-        | .fnDef (.direct ..) => pure ()
-        | .fnDef (.pointerMethod op) =>
-            guard
-              (withContracts
-                && !["add","sub","offset","byte_add","byte_sub","byte_offset"].contains
-                      op)
-        | .fnDef (.memory op) =>
-            guard (withContracts && ["mem_swap","mem_replace","mem_forget"].contains op)
-        | .fnDef (.method ..)
-        | .fnDef (.storage "leak" _)
-        | .fnDef .pinNew
-        | .fnDef .pinGet
-        | .fnDef .tryBranch
-        | .fnDef .fromResidual
-        | .fnDef .intoFuture
-        | .fnDef (.closure ..)
-        | .fnDef .strLen
-        | .fnDef .strBytes
-        | .fnDef (.numeric ..)
-        | .fnDef (.boxNew _)
-        | .fnDef (.intFrom ..) => guard withContracts
-        | .fnDef (.panic _) => guard (args.isEmpty && target.isNone)
-        | _ => none
+    | .Call fn args dest target unwind _ _ => do
+        let calleeReads ←
+          match fn with
+          | .Constant ⟨_,_,.Val .ZeroSized ty⟩ => do
+              match ← src.types[ty]? with
+              | .fnDef (.direct ..) => pure ()
+              | .fnDef (.pointerMethod op) =>
+                  guard
+                    (withContracts
+                      && ![
+                            "add",
+                            "sub",
+                            "offset",
+                            "byte_add",
+                            "byte_sub",
+                            "byte_offset"
+                          ].contains
+                            op)
+              | .fnDef (.memory op) =>
+                  guard
+                    (withContracts && ["mem_swap","mem_replace","mem_forget"].contains op)
+              | .fnDef (.method ..)
+              | .fnDef (.storage "leak" _)
+              | .fnDef .pinNew
+              | .fnDef .pinGet
+              | .fnDef .tryBranch
+              | .fnDef .fromResidual
+              | .fnDef .intoFuture
+              | .fnDef (.closure ..)
+              | .fnDef .strLen
+              | .fnDef .strBytes
+              | .fnDef (.numeric ..)
+              | .fnDef (.boxNew _)
+              | .fnDef (.intFrom ..) => guard withContracts
+              | .fnDef (.panic _) => guard (args.isEmpty && target.isNone)
+              | _ => none
+              pure []
+          | _ => do
+              guard withContracts
+              indirectCall src fn args dest target
+              readOperand visit fn
         let _ ← (Translation.checkUnwind src.body b.cleanup unwind).toOption
         guard (target.isNone || withContracts || scalarPlace src dest)
         let reads ←
@@ -225,61 +310,31 @@ def projectBlock {α : Type} (withContracts : Bool) (src : Rust.MIR.Function)
               match arg.operand with
               | .Copy p | .Move p => guard (withContracts || scalarPlace src p)
               | .RuntimeChecks _ => pure ()
-              | .Constant ⟨_,_,.Val .ZeroSized t⟩ =>
-                  match ← src.types[t]? with
-                  | .unit => pure ()
-                  | .aggregate .option [never] =>
-                      guard
-                        (withContracts
-                          && (src.types[ty]? matches some (.fnDef .fromResidual))
-                          && (src.types[never]? matches some (.aggregate .never [])))
-                  | _ => none
-              | .Constant ⟨_,_,.Val _ t⟩ =>
+              | .Constant ⟨_,_,.Val v t⟩ =>
+                  let ty ← src.types[t]?
                   guard
-                    (src.types[t]?
-                      matches some .unit | some .bool | some (.int _) | some (.float _))
+                    (withContracts
+                      || ty == .unit
+                      || (!(v matches .ZeroSized)
+                          && (ty matches .bool | .int _ | .float _)))
               readOperand visit arg.operand
+        let reads := calleeReads ++ reads.flatten
         let some next := target | do
           let targets :=
             match unwind with
             | .Cleanup handler => [handler]
             | _ => []
-          pure (reads.flatten,targets)
+          pure (reads,targets)
         let targets ← outcomes src b next unwind
         if targets.length == 2 || splitReportedUnwind (reported parent) unwind then
           match branch with
           | none =>
               let start := src.body.basicBlocks.size + 2 * parent
               pure ([],[start,start + 1])
-          | some false => pure (reads.flatten,targets.drop 1)
-          | some true => pure (reads.flatten ++ (← visit dest .write),[next])
+          | some false => pure (reads,targets.drop 1)
+          | some true => pure (reads ++ (← visit dest .write),[next])
         else
-          pure (reads.flatten ++ (← visit dest .write),[next])
-    | .Call fn args dest (some next) unwind _ _ => do
-        -- For scalar signatures a function pointer cannot transport a loan.
-        -- Evaluate the callee before the arguments, just as in the typed body.
-        guard (withContracts && scalarPlace src dest)
-        let callee ←
-          match fn with
-          | .Copy p | .Move p => some p
-          | _ => none
-        guard callee.projection.isEmpty
-        let .fnPtr params result ← src.types[← src.body.locals[callee.localId]?]? | none
-        guard
-          (params.length == args.size && src.body.locals[dest.localId]? == some result)
-        let mut reads ← readOperand visit fn
-        for a in args, t in params do
-          guard
-            (src.types[t]?
-              matches some .unit | some .bool | some (.int _) | some (.float _))
-          match a.operand with
-          | .Copy p | .Move p =>
-              guard (p.projection.isEmpty && src.body.locals[p.localId]? == some t)
-          | .RuntimeChecks _ => guard (src.types[t]? matches some .bool)
-          | .Constant ⟨_,_,.Val _ u⟩ => guard (t == u)
-          reads := reads ++ (← readOperand visit a.operand)
-        let [target] ← outcomes src b next unwind | none
-        pure (reads ++ (← visit dest .write),[target])
+          pure (reads ++ (← visit dest .write),[next])
     | _ => none
   return (before.flatten ++ last, targets)
 

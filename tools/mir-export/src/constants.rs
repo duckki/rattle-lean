@@ -136,7 +136,7 @@ impl<'tcx> Export<'_, 'tcx> {
         use mir::ConstValue::*;
         let t = c.ty();
         if self.config.structural {
-            return Ok((self.ty(t)?, self.open.value(c)));
+            return Ok(self.open_constant(c));
         }
         if let ty::FnDef(id, a) = *t.kind() {
             let item = self.callee(id, a.no_bound_vars().ok_or("bound callee")?)?;

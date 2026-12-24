@@ -172,6 +172,15 @@ inductive Ty where
   -- Only for the open borrow projection. A family moves a hidden
   -- payload as a whole. Repeat operands index the compiler constant table.
   | borrowFamily
+  -- A compiler Copy bound rules out exclusive components in an opaque value.
+  | borrowShared
+  -- A zero-sized marker can stand for storage held by an enclosing owner.
+  | borrowMarker
+  -- A nontrivial allocator occupies Box.1. Keep the owned payload
+  -- separate from both physical header fields in the projection.
+  | borrowAllocated (pointee allocator : TyId)
+  -- Borrow projection only. Every union field aliases the same place.
+  | borrowUnion (fields : List TyId)
   | repeatLengths (counts : List (Option Nat))
   -- The instance supplies receiver parameters and bounds at this use.
   -- The same declaration is shared across callers and substitutions.

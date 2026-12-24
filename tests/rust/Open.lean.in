@@ -2,6 +2,7 @@
 import Rust
 import Rust.Tools.Import
 import Rust.Proofs.Embedding.Import
+import Rust.Translation.Projection.Extract
 import Rust.Translation.Projection.Import
 
 open Rust.Translation.Import
@@ -22,6 +23,250 @@ example : True := by
 -- Selecting only the outer function leaves the closure body outside the document.
 def isolated := rust_open% "open/pair.json"
 #guard isolated.schema == "rust-mir-1" && isolated.bodies.map (·.name) == #["pair"]
+
+-- The generic capture and its calls can be extracted before instantiation.
+private def genericExtraction : Option Bool := do
+  let body ← isolated.extractBorrow[0]?
+  let block ← body.blocks[0]?
+  let capture ← block.statements[0]?
+  let .call _ args ⟨0,#[]⟩ (some 1) .Continue ← block.terminator.transfer | none
+  return !(body.item.borrowFunction.isOk) && args.size == 2
+    && decide (capture.uses = [.move ⟨1,#[]⟩, .write ⟨3,#[]⟩])
+    && decide (block.terminator.uses = [.copy ⟨3,#[]⟩, .move ⟨4,#[]⟩])
+#guard genericExtraction == some true
+
+private def indexedExtraction : Option Bool := do
+  let doc := rust_open% "open/slices.json"
+  let bodies := doc.extractBorrow
+  let read ← bodies.find? (·.item.name == "read")
+  let write ← bodies.find? (·.item.name == "write")
+  let checked ← read.blocks[0]?
+  let loaded ← (← read.blocks[1]?).statements[0]?
+  let raw ← (← write.blocks[0]?).statements[0]?
+  let stored ← (← write.blocks[1]?).statements[0]?
+  let place : Miri.MIR.Place := ⟨1,#[.Deref,.Index 2]⟩
+  return decide (loaded.uses = [.copy place, .write ⟨0,#[]⟩])
+    && decide (raw.uses = [.rawAddress .FakeForPtrMetadata ⟨1,#[.Deref]⟩, .write ⟨3,#[]⟩])
+    && decide (stored.uses = [.write place])
+    && decide (checked.terminator.uses = [.move ⟨4,#[]⟩])
+    && decide (checked.terminator.diagnosticUses = [.move ⟨3,#[]⟩, .copy ⟨2,#[]⟩])
+#guard indexedExtraction == some true
+
+open Rust.Translation Rust.Borrow.Flow in
+private def pointerProjection : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let body ← doc.bodies.find? (·.name == "through_pointer")
+  let f ← body.borrowFunction.toOption
+  let summary : CallSummary := {returns := [((0,[]),[])], unwind := some {}}
+  let info : BorrowInfo := {indirect := fun b => if b == 0 then some summary else none}
+  let openPlan ← routePlanAt f {} 0
+  let some request := openPlan.pending | none
+  let invalid : BorrowInfo := {indirect := fun _ => some {returns := []}}
+  let edge := f.body.basicBlocks.size
+  let (beforeCall, successors) ← sourceEvents f info 0
+  let (returned, _) ← sourceEvents f info edge
+  let (unwound, _) ← sourceEvents f info (edge + 1)
+  let [(normalOffset, normal)] ← routesAt f info edge | none
+  let [(unwindOffset, unwind)] ← routesAt f info (edge + 1) | none
+  return (routesAt f {} 0).isNone && (routesAt f info 0).any List.isEmpty
+    && request.block == 0 && request.directType.isNone && request.shape.results == [[]]
+    && (routePlanAt f invalid 0).isNone
+    && beforeCall.isEmpty && successors == [edge, edge + 1]
+    && normalOffset == 1 && unwindOffset == 1
+    && decide (returned.drop normalOffset = normal.events)
+    && decide (unwound.drop unwindOffset = unwind.events)
+    && normal.writesResult && !unwind.writesResult
+    && normal.links.length == 1 && unwind.links.isEmpty
+#guard pointerProjection == some true
+
+open Rust.Translation in
+private def abstractMoveProjection : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let body ← doc.bodies.find? (·.name == "pass")
+  let f ← (body.borrowFunction BorrowArgs.abstractTypes).toOption
+  let [(0, r)] ← routesAt f {} 0 | none
+  let (events, _) ← sourceEvents f {} 0
+  return !body.borrowFunction.isOk && r.links.length == 1
+    && r.inputs.any (·.move) && decide (events.take r.events.length = r.events)
+#guard abstractMoveProjection == some true
+
+open Rust.Translation Rust.Borrow.Flow in
+private def constantSliceProjection : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let body ← doc.bodies.find? (·.name == "constant_bytes")
+  let f ← body.borrowFunction.toOption
+  let [(0, array), (_, cast)] ← routesAt f body.borrowInfo 0 | none
+  let [(slot,.program)] := array.constants | none
+  let text ← doc.bodies.find? (·.name == "constant_text")
+  let g ← text.borrowFunction.toOption
+  let [(0, slice)] ← routesAt g text.borrowInfo 0 | none
+  let short := {body.borrowInfo with immutableBytes := fun _ => some 1}
+  return (routesAt f {} 0).isNone && (routesAt f short 0).isNone
+    && decide (cast.links = [(slot,(0,[]))])
+    && decide (slice.constants = [((0,[]),.program)])
+#guard constantSliceProjection == some true
+
+open Rust.Translation in
+private def knownCallProjection : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let item := fun name => doc.bodies.find? (·.name == "call_projection::" ++ name)
+  let forward ← item "forward"
+  let f ← forward.borrowFunction.toOption
+  let [(0, forwarded)] ← routesAt f (doc.borrowInfo forward) 0 | none
+  let store ← item "call_store"
+  let g ← store.borrowFunction.toOption
+  let dispatch ← item "dispatch"
+  let method ← dispatch.borrowFunction.toOption
+  let swap ← item "library_swap"
+  let h ← swap.borrowFunction.toOption
+  let [(0, swapped)] ← routesAt h swap.borrowInfo 0 | none
+  let tuple ← item "drop_tuple"
+  let j ← tuple.borrowFunction.toOption
+  let withGuard ← item "drop_guard"
+  let k ← withGuard.borrowFunction.toOption
+  return (routesAt f forward.borrowInfo 0).isNone
+    && forwarded.links.length == 1
+    && (routesAt g (doc.borrowInfo store) 0).isNone
+    && (routesAt method (doc.borrowInfo dispatch) 0).isNone
+    && swapped.requires.length == 2
+    && (routesAt j tuple.borrowInfo 0).isSome
+    && (routesAt k withGuard.borrowInfo 0).isNone
+#guard knownCallProjection == some true
+
+open Rust.Translation in
+private def projectionAtBorrowSites : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let item := fun name => doc.bodies.find? (·.name == "call_projection::" ++ name)
+  let allocate ← item "allocate"
+  let f ← allocate.borrowFunction.toOption
+  let [(_, boxed)] ← routesAt f allocate.borrowInfo 0 | none
+  let view ← item "box_view"
+  let g ← view.borrowFunction.toOption
+  let [(_, borrowed)] ← routesAt g view.borrowInfo 0 | none
+  let reservation ← item "reserve"
+  let h ← reservation.borrowFunction.toOption
+  let info := doc.borrowInfo reservation
+  let (events, _) ← sourceEvents h info 0
+  return boxed.links.length == 1 && borrowed.requires.length == 1
+    && (sourceEvents h {} 0).isNone && (routesAt h info 0).isSome
+    && events.any (fun (_, use) => use.action matches .share _)
+    && events.any (fun (_, use) => use.action matches .lend _)
+#guard projectionAtBorrowSites == some true
+
+open Rust.Translation Rust.Borrow.Places in
+private def localRoutes : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let item := fun name => doc.bodies.find? (·.name == "call_projection::" ++ name)
+  let resolve := fun name => do
+    let body ← item name
+    let f ← (body.borrowFunction BorrowArgs.abstractTypes).toOption
+    let [(_,route)] ← routesAt f (doc.borrowInfo body) 0 | none
+    return route
+  let caller ← item "call_pack"
+  let f ← caller.borrowFunction.toOption
+  let plan ← routePlanAt f caller.borrowInfo 0
+  let some hole := plan.pending | none
+  let pack ← resolve "call_pack"
+  let promoted ← item "promoted"
+  let g ← promoted.borrowFunction.toOption
+  let staticRoute ← resolve "promoted"
+  let shared ← resolve "share"
+  let erased ← resolve "erase"
+  let captured ← resolve "captured"
+  let run ← doc.bodies.find? (·.name == "run")
+  let captures := run.types.any fun ty =>
+    ty.shape? matches some (.aggregate (.closure _ 1 []) [_])
+  let slice ← resolve "as_slice"
+  let groups := slice.links.map Prod.snd
+  let middle ← resolve "middle"
+  let word ← item "word"
+  let w ← word.borrowFunction.toOption
+  let .borrowUnion [a,b] ← w.types[← w.body.locals[0]?]? | none
+  let left ← slotOf w ⟨0,#[.Field 0 a]⟩
+  let right ← slotOf w ⟨0,#[.Field 1 b]⟩
+  let reservation ← item "reserve_after_call"
+  let h ← reservation.borrowFunction.toOption
+  let info := doc.borrowInfo reservation
+  let (first,_) ← sourceEvents h info 0
+  let (second,_) ← sourceEvents h info 1
+  return hole.block == 0 && hole.directType.isSome && hole.shape.results.length == 2
+    && pack.links.length == 1 && pack.inactive.length == 1
+    && (routesAt g {} 0).isNone && (staticRoute.constants matches [(_,.program)])
+    && shared.links.length == 4 && erased.links.length == 2
+    && captured.links.length == 1 && left == right
+    && captures && slice.links.length == 5 && (slice.links.map Prod.fst).eraseDups.length == 5
+    && groups.eraseDups.length == 3 && groups.count (1,[.behind,.left]) == 2
+    && middle.links == [((0,elementSlot 1),(1,elementSlot 0)),((0,elementSlot 2),(1,elementSlot 1))]
+    && first.any (fun (_, use) => use.action matches .share _)
+    && !first.any (fun (_, use) => use.action matches .lend _)
+    && second.any (fun (_, use) => use.action matches .lend _)
+#guard localRoutes == some true
+
+open Rust.Translation in
+private def originChecks : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let item := fun name => doc.bodies.find? (·.name == name)
+  let missing ← item "promoted_none"
+  let #[tag] ← missing.staticVariants? | none
+  let invalid := fun facts => ({missing with staticVariants? := some facts}).check.isOk
+  guard (!invalid #[{tag with tag := 2}] && !invalid #[tag,tag])
+  let f ← (missing.borrowFunction BorrowArgs.abstractTypes).toOption
+  let [(_, opt)] ← routesAt f missing.borrowInfo 0 | none
+  let empty ← item "promoted_empty"
+  let g ← empty.borrowFunction.toOption
+  let [(_, fresh)] ← routesAt g empty.borrowInfo 0 | none
+  let erased ← item "erase_box"
+  let h ← erased.borrowFunction.toOption
+  let [(_, cast)] ← routesAt h erased.borrowInfo 1 | none
+  let copy ← item "two_copies"
+  let c ← (copy.borrowFunction BorrowArgs.abstractTypes).toOption
+  let [(_, pair)] ← routesAt c copy.borrowInfo 0 | none
+  let noBound := {copy with types := copy.types.map fun (t : TypeRef) => {t with copyable? := none}}
+  let d ← (noBound.borrowFunction BorrowArgs.abstractTypes).toOption
+  let owner ← item "object"
+  let o ← owner.borrowFunction.toOption
+  let consume := owner.borrowInfo.consumeFinalUses o
+  let (uses,_) ← sourceEvents o consume 0
+  return opt.inactive.length == 1 && (opt.constants matches [(_,.program)])
+    && (routesAt f {missing.borrowInfo with staticTag := fun _ _ _ => none} 0).isNone
+    && (fresh.constants matches [(_,.fresh)]) && (routesAt g {} 0).isNone
+    && cast.links.length == 1 && pair.links.length == 2 && pair.inputs.all (!·.move)
+    && (routesAt d (noBound.borrowInfo.consumeFinalUses d) 0).isNone
+    && (routesAt o {} 0).isNone && (routesAt o consume 0).isSome
+    && uses.head?.any (fun (_,u) => u.action == .move)
+#guard originChecks == some true
+
+open Rust.Translation in
+private def rawChecks : Option Bool := do
+  let memory := rust_open% "open/raw_access.json"
+  let flip ← memory.bodies.find? (·.name == "flip")
+  let f ← flip.borrowFunction.toOption
+  let events ← (List.range f.body.basicBlocks.size).mapM (sourceEvents f flip.borrowInfo)
+  let raw := events.any fun (uses,_) => uses.any fun (i,u) =>
+    u.path == [.behind] && (referenceKind f i).isNone && u.action == .write
+  let asmDoc := rust_open% "open/assembly.json"
+  let some block := asmDoc.bodies.find? (·.name == "via_asm") | return raw
+  let a ← block.borrowFunction.toOption
+  let plan ← routePlanAt a {} 0
+  let contract : BorrowInfo := {assembly := fun _ => some {returns := []}}
+  return raw && plan.pending.any (·.assembly) && (routesAt a {} 0).isNone
+    && (routesAt a contract 0).isSome
+#guard rawChecks == some true
+
+open Rust.Translation in
+private def symbolicArrayProjection : Option Bool := do
+  let doc := rust_open% "open/open.json"
+  let units ← doc.bodies.find? (·.name == "repeat_units")
+  let references ← doc.bodies.find? (·.name == "repeat_borrows")
+  let owner ← doc.bodies.find? (·.name == "forward_owner")
+  let f ← (units.borrowFunction BorrowArgs.abstractTypes).toOption
+  let g ← owner.borrowFunction.toOption
+  return !units.borrowFunction.isOk
+    && !(references.borrowFunction BorrowArgs.abstractTypes).isOk
+    && (routesAt f units.borrowInfo 0).any List.isEmpty
+    && (routesAt g owner.borrowInfo 0).isSome
+#guard symbolicArrayProjection == some true
+
 open Rust.Structural in
 example (env : Nat → Interface) :
     ∃ (m : Rust.TypedBody.Module) (fs : List Rattle.Language.Function),
@@ -131,7 +376,9 @@ def checkCapture (d : OpenDocument) : IO Unit := do
   reject #[{f with dropBody := true}]
   reject #[{f with constants := #[]}]
   reject #[{f with types := #[]}]
+  reject #[{f with staticRefs? := some #[(0,0)]}]
   reject #[{f with storage := #[.allocation 77]}]
+  reject #[{f with immutableBytes? := some (Array.replicate f.storage.size (some 32))}]
   reject #[{f with body := {f.body with argumentCount := f.body.locals.size}}]
 
 -- Exercise the compiled construction and graph reader on every capture.
@@ -197,6 +444,13 @@ def main (paths : List String) : IO Unit := do
         unless d.bodies.size == 1 && d.bodies.any (fun f => f.types.any fun t =>
             t.function.any fun g => g.path == "upstream::indirect" && g.definition ≥ 2 ^ 32) do
           throw (IO.userError "lost external function identity")
+        let transfer : Option Rust.Translation.Projection.TransferSite :=
+          d.extractBorrow[0]?.bind (fun f => f.blocks[0]?.bind (·.terminator.transfer))
+        let some (.call (.Constant ⟨_,_,.Val .ZeroSized ty⟩) _ _ (some _) _) := transfer
+          | throw (IO.userError "lost the external call site")
+        let callee := d.bodies[0]?.bind (fun f => f.types[ty]?.bind (·.function))
+        unless callee.any (·.path == "upstream::indirect") do
+          throw (IO.userError "extracted call lost its compiler type index")
       if path.endsWith "/empty.json" != d.bodies.isEmpty then
         throw (IO.userError s!"unexpected body count for {path}")
       total := total + d.mir.size

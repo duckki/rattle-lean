@@ -2,6 +2,7 @@
 module
 
 public import Rust.Translation.Projection.Paths
+public import Rust.Translation.Projection.Extract
 
 @[expose] public section
 namespace Rust.Translation.Projection
@@ -36,15 +37,17 @@ def checkSuccessor : TerminatorKind → Option BasicBlockId
       if copiedValue op then some j else none
   | _ => none
 
-def predecessor (f : Rust.MIR.Function) (bb : BasicBlockId) : Option BasicBlockId := do
+def successors : TerminatorKind → List BasicBlockId :=
+  fun (t : TerminatorKind) =>
+    match t with
+    | .InlineAsm asm => asm.targets.toList ++ Storage.handler asm.unwind
+    | .Yield _ resume _ drop => resume :: drop.toList
+    | .Drop _ _ _ _ drop => Storage.successors t ++ drop.toList
+    | _ => Storage.successors t
+
+def solePredecessor (f : Rust.MIR.Function) (bb : BasicBlockId)
+    : Option BasicBlockId := do
   guard (bb != 0)
-  let successors :=
-    fun (t : TerminatorKind) =>
-      match t with
-      | .InlineAsm asm => asm.targets.toList ++ Storage.handler asm.unwind
-      | .Yield _ resume _ drop => resume :: drop.toList
-      | .Drop _ _ _ _ drop => Storage.successors t ++ drop.toList
-      | _ => Storage.successors t
   let [i] :=
     (List.range f.body.basicBlocks.size).filter
       fun i =>
@@ -52,8 +55,57 @@ def predecessor (f : Rust.MIR.Function) (bb : BasicBlockId) : Option BasicBlockI
           fun b => (successors b.terminator.kind).contains bb).getD
           false
   | none
+  return i
+
+def predecessor (f : Rust.MIR.Function) (bb : BasicBlockId) : Option BasicBlockId := do
+  let i ← solePredecessor f bb
   guard (f.body.basicBlocks[i]?.bind (checkSuccessor ·.terminator.kind) == some bb)
   return i
+
+-- Some boxes are initialized by a call in a non-entry block. Recover
+-- the owner only while every use of the temporary follows the header
+-- read through an uninterrupted chain of compiler pointer checks.
+def checkedOwner (f : Rust.MIR.Function) (ptr elem : Nat) : Option LocalId := do
+  guard (ptr > f.body.argumentCount)
+  let mut owner := none
+  let mut active := #[]
+  for block in f.body.basicBlocks, bb in [:f.body.basicBlocks.size] do
+    for stmt in block.statements, i in [:block.statements.size] do
+      if let .Assign ⟨j,#[]⟩ (.Cast kind (.Copy ⟨k,path⟩) t) := stmt.kind then
+        if j == ptr then
+          guard (owner.isNone && f.body.locals[ptr]? == some t)
+          match ← f.types[← f.body.locals[k]?]? with
+          | .boxed t | .borrowAllocated t _ => guard (t == elem)
+          | _ => none
+          -- Drop elaboration sometimes reads Box.0.0 (the NonNull in
+          -- Unique) and transmutes that field to the raw payload pointer.
+          match kind,path with
+          | .BoxDerefTransmute,#[.Field 0 _] => pure ()
+          | .Transmute,#[.Field 0 unique,.Field 0 ptrTy] =>
+              let .aggregate (.adt _ [_]) (fieldTy :: _) ← f.types[unique]? | none
+              guard (fieldTy == ptrTy)
+          | _,_ => none
+          owner := some (bb,i,k)
+          continue
+      if (statementSite stmt.kind).uses.any (PlaceUse.mentions ptr) then
+        active := active.push (bb,i)
+    if (terminatorSite block.terminator.kind).uses.any (PlaceUse.mentions ptr) then
+      active := active.push (bb,block.statements.size)
+  let some (start,atIndex,k) := owner | none
+  for (bb,i) in active do
+    let mut current := bb
+    let mut stop := i
+    for _ in [:f.body.basicBlocks.size] do
+      let block ← f.body.basicBlocks[current]?
+      let first := if current == start then atIndex + 1 else 0
+      guard (first ≤ stop)
+      for st in block.statements.extract first stop do
+        guard (checkStatement f ptr st.kind)
+      if current == start then break
+      current ← predecessor f current
+      stop := (← f.body.basicBlocks[current]?).statements.size
+    guard (current == start)
+  return k
 
 def boxCopy (f : Rust.MIR.Function) (ptr : LocalId) (elem : TyId) (st : Statement)
     (before : Statement)
@@ -64,7 +116,7 @@ def boxCopy (f : Rust.MIR.Function) (ptr : LocalId) (elem : TyId) (st : Statemen
   let ⟨owner,#[.Deref]⟩ := p | none
   guard
     (i == ptr && j == tmp && tmp > f.body.argumentCount && ty == (← f.body.locals[ptr]?))
-  let .ref .Mut box ← f.types[← f.body.locals[owner]?]? | none
+  let .ref _ box ← f.types[← f.body.locals[owner]?]? | none
   guard (f.body.locals[tmp]? == some box && f.types[box]? == some (.boxed elem))
   return (tmp,p,header)
 
@@ -98,11 +150,45 @@ def borrowsRoot (f : Rust.MIR.Function) (ty : TyId) : Bool :=
               f.body.locals[j]? == some ty
           | _ => false
 
+-- An unverified header read through a borrowed receiver must not
+-- degrade to an ordinary raw-pointer access at a control-flow join.
+def borrowedPointer (f : Rust.MIR.Function) (ptr elem : Nat) : Bool :=
+  f.body.basicBlocks.toList.any
+    fun b =>
+      b.statements.toList.zipIdx.any
+        fun (st,n) =>
+          match st.kind with
+          | .Assign ⟨i,#[]⟩ (.CopyForDeref _) => i == ptr
+          | .Assign ⟨i,#[]⟩ (.Cast .BoxDerefTransmute ..) =>
+              i == ptr
+              && n > 0
+              && (b.statements[n - 1]?.bind (boxCopy f ptr elem st)).isSome
+          | _ => false
+
+-- This traversal checks temporary liveness before activation planning.
+-- A reservation and an ordinary borrow mention the same places.
+def unusedBeforeActivation (f : Rust.MIR.Function) (temps : Array LocalId)
+    : Option Unit :=
+  let blocks :=
+    f.body.basicBlocks.map
+      fun b =>
+        {
+          b with
+            statements :=
+              b.statements.map
+                fun st =>
+                  match st.kind with
+                  | .Assign d (.Ref r (.Mut .TwoPhaseBorrow) p) =>
+                      {st with kind := .Assign d (.Ref r (.Mut .Default) p)}
+                  | _ => st
+        }
+  unusedTemps {f with body := {f.body with basicBlocks := blocks}} temps
+
 end BoxBorrow
 
 -- Keep the blocks, pointer checks and statement keys. Read just the
 -- Box header into the pointer register and describe the payload access
--- through the original mutable receiver. The erased Box temporary
+-- through the original receiver. The erased Box temporary
 -- must have no other uses.
 def restoreBoxBorrows (f : Rust.MIR.Function) : Rust.MIR.Function :=
   Id.run do
@@ -111,7 +197,16 @@ def restoreBoxBorrows (f : Rust.MIR.Function) : Rust.MIR.Function :=
     let mut erased := #[]
     for b in f.body.basicBlocks, bb in [:f.body.basicBlocks.size] do
       for st in b.statements, n in [:b.statements.size] do
-        let .Assign dst (.Ref r (.Mut k) ⟨ptr,path⟩) := st.kind | continue
+        let some (⟨ptr,path⟩,rewrite) :=
+          (match st.kind with
+            | .Assign dst (.Ref r k place) =>
+                some (place, fun p => StatementKind.Assign dst (.Ref r k p))
+            | .Assign dst (.Use (.Copy place) mode) =>
+                some (place, fun p => StatementKind.Assign dst (.Use (.Copy p) mode))
+            | .Assign place value =>
+                some (place, fun p => StatementKind.Assign p value)
+            | _ => none)
+        | continue
         let .Deref :: fields := path.toList | continue
         unless fields.all (· matches .Field .. | .Downcast ..) do
           continue
@@ -132,14 +227,17 @@ def restoreBoxBorrows (f : Rust.MIR.Function) : Rust.MIR.Function :=
                         {old with kind := .Assign ⟨ptr,#[]⟩ (.CopyForDeref header)}
               }
         let payload := {p with projection := p.projection ++ path}
-        let restored := {st with kind := .Assign dst (.Ref r (.Mut k) payload)}
+        let restored := {st with kind := rewrite payload}
         blocks :=
           blocks.modify bb
             fun b =>
               {b with statements := b.statements.set! n restored}
     if erased.isEmpty then return f
     let restored := {f with body := {f.body with basicBlocks := blocks}}
-    return if (unusedTemps restored erased).isSome then restored else f
+    return  if (BoxBorrow.unusedBeforeActivation restored erased).isSome then
+              restored
+            else
+              f
 
 -- Keep the body traversal out of elaborator conversion on symbolic MIR.
 @[irreducible]

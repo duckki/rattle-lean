@@ -17,7 +17,7 @@ Execution and safety are separate parts of the formalization.
 - [Rattle safety](docs/rattle-safe.md) explains the judgment and its assumptions.
 - [Rust layout](docs/rust-layout.md) explains where specifications, translation, correctness statements, and proofs belong.
 - [Rust guide](docs/rust.md) describes the translation and borrow-safety model.
-- [Verification plan](docs/plan.md) explains how the port is checked against upstream Rattle.
+- [Project plan](docs/plan.md) tracks open milestones.
 
 ## License
 

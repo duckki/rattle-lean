@@ -80,6 +80,10 @@ def rejected_inputs(out, core, patterns, control, wide):
         (core, identity + "types.0", {"aggregate": {"kind": "result", "args": [0]}}, "aggregate arity"),
         (core, identity + "types.0", {"aggregate": {"kind": "never", "args": [0]}}, "aggregate arity"),
         (core, identity + "types.0", "borrowFamily", "borrow metadata"),
+        (core, identity + "types.0", "borrowShared", "borrow metadata"),
+        (core, identity + "types.0", "borrowMarker", "borrow metadata"),
+        (core, identity + "types.0", {"borrowAllocated": {"pointee": 0, "allocator": 0}}, "borrow metadata"),
+        (core, identity + "types.0", {"borrowUnion": {"fields": [1]}}, "borrow metadata"),
         (core, identity + "types.0", {"repeatLengths": {"counts": [2]}}, "borrow metadata"),
         (core, identity + "types.0", {"associated": {"witness": 1, "slot": 0}}, "associated type"),
         (core, identity + "types.0.param.index", 8, "binder"),
@@ -150,6 +154,40 @@ pub fn decoy(_: u32) -> u32 { 42 }
     (out / "calls-open.json").write_text(run(EXPORTER, calls, "--open"))
 
 
+def check_opaque_call_boundary(out):
+    """The same open call can observe distinct loan writebacks after linking."""
+    library = out / "opaque_effect.rs"
+    rlib = out / "libopaque_effect.rlib"
+    client = out / "opaque_client.rs"
+    client.write_text("""pub fn forward<'a>(left: &mut &'a mut u32, right: &mut &'a mut u32) {
+    opaque_effect::update(left, right);
+}
+
+fn main() {
+    let mut a = 1;
+    let mut b = 2;
+    let (mut left, mut right) = (&mut a, &mut b);
+    forward(&mut left, &mut right);
+    println!("{} {}", *left, *right);
+}
+""")
+    program = out / "opaque_client"
+    captures = []
+    observed = []
+    for implementation in ["let _ = (left, right);", "std::mem::swap(left, right);"]:
+        library.write_text(
+            "#[inline(never)]\npub fn update<'a>(left: &mut &'a mut u32, "
+            f"right: &mut &'a mut u32) {{ {implementation} }}\n"
+        )
+        run(*RUSTC, "--edition=2021", "--crate-type=rlib", library, "-o", rlib)
+        extern = ["--extern", f"opaque_effect={rlib}"]
+        captures.append(json.loads(run(EXPORTER, client, "--open", "--crate-type=bin", *extern, "forward")))
+        run(*RUSTC, "--edition=2021", client, *extern, "-o", program)
+        observed.append(run(program).strip())
+    if captures[0] != captures[1] or observed != ["1 2", "2 1"]:
+        raise ValueError(f"expected identical open captures and distinct writebacks, got {observed}")
+
+
 def check_lifetimes(out, stem, extensions, roots=()):
     """Lengthen the result lifetime and any matching borrow ascription."""
     capture(stem, roots, out)
@@ -198,6 +236,9 @@ def open_captures(out):
     export("pair", source, "pair")
     export("optimized", source, "--edition=2024", "-Cinstrument-coverage", "-O", "-Cpanic=abort")
     export("empty", out / "empty.rs")
+    named = out / "named.rs"
+    named.write_text('#![crate_name = "declared_name"]\npub fn value() -> u32 { 1 }\n')
+    export("named", named, "value")
     # Keep a real upstream crate external, with a generic function reference.
     generic = FIXTURES / "generic.rs"
     executable = out / "native"
@@ -260,6 +301,7 @@ def open_captures(out):
         EXPORTER, FIXTURES / "permissions.rs", "hand_off", "rotate_ports", "test_lamps", "update_lamp",
     ))
     export("arguments", source, "pass", "nested", "endpoints", "array", "entries")
+    export("raw_access", FIXTURES / "memory.rs", "flip")
     export("buffers", source, "buffer", "storage", "object", "nested_buffer", "slice_buffer")
     export("repeats", FIXTURES / "patterns.rs", "again", "splat")
     export("growing", source, "grow")
@@ -308,6 +350,7 @@ def main():
         (out / "control.json").write_text(json.dumps(control))
         invalid = rejected_exports(out)
         check_identities(out)
+        check_opaque_call_boundary(out)
         open_captures(out)
         wide = json.loads(run(EXPORTER, FIXTURES / "generic.rs", "wide"))
         args = rejected_inputs(out, core, patterns, control, wide)

@@ -182,7 +182,12 @@ impl<'tcx> Export<'_, 'tcx> {
                 ts.iter().map(|t| self.ty(t)).collect::<Result<_>>()?,
             ),
             ty::FnPtr(..) => {
-                let sig = t.fn_sig(tcx).skip_binder();
+                let sig = t.fn_sig(tcx);
+                let sig = if self.config.structural {
+                    tcx.instantiate_bound_regions_with_erased(sig)
+                } else {
+                    sig.skip_binder()
+                };
                 json!({"fnPtr":{"parameters":sig.inputs().iter().map(|t|self.ty(*t)).collect::<Result<Vec<_>>>()?,"result":self.ty(sig.output())?}})
             }
             _ => return Ok(None),
@@ -287,7 +292,7 @@ impl<'tcx> Export<'_, 'tcx> {
         Ok(i)
     }
 
-    fn frame(&mut self, id: DefId, a: Args<'tcx>) -> Result<Value> {
+    pub(super) fn frame(&mut self, id: DefId, a: Args<'tcx>) -> Result<Value> {
         let tcx = self.tcx;
         let n = name(tcx, id);
         let layout = tcx
@@ -300,7 +305,14 @@ impl<'tcx> Export<'_, 'tcx> {
             fields.push(self.ty(t)?)
         }
         for field in layout.field_tys.iter() {
-            fields.push(self.ty(Ty::new_option(tcx, field.ty))?)
+            let ty = if self.config.structural {
+                ty::EarlyBinder::bind(tcx, field.ty)
+                    .instantiate(tcx, a)
+                    .skip_norm_wip()
+            } else {
+                field.ty
+            };
+            fields.push(self.ty(Ty::new_option(tcx, ty))?)
         }
         let orders = self.config.bindings.cancel_order.get(&n);
         if orders.is_some_and(|o| o.len() + 3 != layout.variant_fields.len()) {
@@ -321,8 +333,13 @@ impl<'tcx> Export<'_, 'tcx> {
             }
             states.push(json!({"fields":fields,"dropOrder":order}))
         }
+        let poll = if self.config.structural {
+            json!(open::definition(id))
+        } else {
+            json!(symbol(&n))
+        };
         Ok(aggregate(
-            json!({"frame":{"poll":symbol(&n),"captures":captures.len(),"states":states}}),
+            json!({"frame":{"poll":poll,"captures":captures.len(),"states":states}}),
             fields,
         ))
     }

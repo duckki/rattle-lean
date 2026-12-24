@@ -44,8 +44,8 @@ private def exchange (consume : Bool) (dest := 2) : Route where
   links := [((0,[.behind]),(dest,[]))]
   requires := [((1,[]),.install (0,[.behind]))]
 
--- The open callee is abstract. Give its actual compiler ID the same
--- contract as the linked primitive.
+-- Exercise both the compiler-selected contract and explicit overrides
+-- of the contract at the same compiler definition ID.
 private def target :=
   doc.bodies[0]?.bind
     fun item =>
@@ -69,6 +69,12 @@ private def openFacts (summary : CallSummary) : BorrowEvidence :=
 example
     : ((openFacts CallSummary.replace).project view.functions 0).metadata.routes 0
       = some [(0,exchange true)] := by decide +kernel
+
+#guard (do
+  let item ← doc.bodies[0]?
+  let mir ← item.borrowFunction.toOption
+  return decide (routesAt mir (item.borrowInfo (facts 1 true).info) 0 = some [(0,exchange true)]))
+  == some true
 
 private def blocks (r : Route) (tail : List Step) : Graph Step
   | 0 => some ([.route r],[1])

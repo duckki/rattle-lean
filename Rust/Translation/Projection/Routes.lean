@@ -1,11 +1,9 @@
 -- Local: Preserve typed reference flow while projecting lean-miri accesses.
 module
 
-public import Rust.Translation.Projection.Indices
-public import Rust.Translation.Projection.Box
+public import Rust.Translation.Projection.Layout
+public import Rust.Translation.Projection.KnownCalls
 public import Rust.Translation.Projection.Reborrow
-public import Rust.Translation.Emit.Context
-public import Rust.BorrowSafety.Analysis.Families
 
 @[expose] public section
 namespace Rust.Translation
@@ -66,12 +64,26 @@ structure BorrowInfo where
   indices : SliceIndices := .whole
   regions : Flow.Regions := {}
   call : BasicBlockId → DefId → Option CallSummary := fun _ _ => none
+  -- Compiler type slots distinguish different instances of the same definition.
+  knownCall : TyId → Option KnownCallEffect := fun _ => none
+  localSummary : TyId → Option CallSummary := fun _ => none
+  inferredConstructor : TyId → Option CallSummary := fun _ => none
+  -- The contract must hold for every function pointer reaching this call site.
+  indirect : BasicBlockId → Option CallSummary := fun _ => none
+  -- Independent of a function pointer contract, even for scalar operands.
+  assembly : BasicBlockId → Option CallSummary := fun _ => none
   method : BasicBlockId → Nat → Nat → Option CallSummary := fun _ _ _ => none
   dropEffects : BasicBlockId → Option DropSummary := fun _ => none
+  immutableBytes : Nat → Option Nat := fun _ => none
+  staticRef : Nat → TyId → Bool := fun _ _ => false
+  closedValue : Nat → TyId → Bool := fun _ _ => false
+  staticValue : Nat → TyId → Bool := fun _ _ => false
+  staticTag : Nat → TyId → Path → Option Nat := fun _ _ _ => none
+  emptyMutRef : Nat → TyId → Bool := fun _ _ => false
   -- Optimized MIR sometimes replaces a last-use move with Copy.
   -- This fact must come from source evidence, never from a loan witness.
   moved : BasicBlockId → Nat → Bool := fun _ _ => false
-  -- One-based statement keys where an unretagged Copy into a temporary
+  -- One-based statement keys where a Copy into a temporary
   -- represents an exclusive reborrow of the copied mutable reference.
   reborrows : List Nat := []
   -- Block and zero-based argument position of an implicit &mut *receiver.
@@ -80,6 +92,8 @@ structure BorrowInfo where
   -- Optimized MIR can erase the distinction between implicit and
   -- explicit mutable borrows. Only source evidence may restore it.
   activations : List (Nat × BasicBlockId) := []
+  -- Recover an activation only for an explicit compiler two-phase reservation.
+  inferActivations : Bool := false
 
 def BorrowInfo.callSummary (info : BorrowInfo) (b : BasicBlockId)
     : Rust.MIR.Callee → Option CallSummary
@@ -97,463 +111,8 @@ def BorrowInfo.splitUnwind (info : BorrowInfo) (src : Rust.MIR.Function)
     | .Call (.Constant ⟨_,_,.Val .ZeroSized t⟩) _ _ (some _) .Continue .. =>
         let .fnDef callee ← src.types[t]? | none
         (← info.callSummary b callee).unwind
+    | .Call _ _ _ (some _) .Continue .. => (← info.indirect b).unwind
     | _ => none).isSome
-
-structure Component where
-  path : Path
-  mutable : Bool
-  variants : List Path := []
-  -- Recursive owners and slice elements denote families indexed by suffixes.
-  -- Its type index must agree at both ends of a whole-family move.
-  family : Option Family.Key := none
-
-def Component.below (p : Path) (c : Component) : Component :=
-  {c with path := p ++ c.path, variants := c.variants.map (p ++ ·)}
-
-def Component.inVariant (tag : Nat) (c : Component) : Component :=
-  let child := c.below (List.replicate tag .right ++ field 0)
-  {child with variants := [] :: child.variants}
-
--- Keep distinct element identities for whole-array moves and returns.
--- By default a dynamic index uses one overlapping loan tree. A stable
--- index with a known value can select the corresponding array slot.
-def elementSlot (i : Nat) : Path := .left :: field i
-
--- A recursive owner can have infinitely many payload paths. It has no
--- borrowed slots if the entire reachable type graph contains no references.
--- Revisiting a node does not settle the other fields waiting to be visited.
-def ownedOnly (src : Rust.MIR.Function) (root : TyId)
-    (hidden : TyId → Option TyId := fun _ => none)
-    : Bool :=
-  Id.run do
-    let mut pending := [root]
-    let mut seen := []
-    for _ in [:src.types.size] do
-      let t :: rest := pending | break
-      seen := t :: seen
-      let some kind := src.types[t]? | return false
-      let children ←
-        match kind with
-        | .aggregate _ fields => pure fields
-        | .boxed e | .array e _ | .slice e | .maybeUninit e | .raw _ e => pure [e]
-        | .unit | .bool | .int _ | .float _ | .fnPtr .. => pure []
-        | _ => return false
-      pending :=
-        ((hidden t).toList ++ children ++ rest).eraseDups.filter
-          (fun i => !seen.contains i)
-    return pending.isEmpty
-
--- Only shared references can use CanRoute's uniform representative.
-def sharedTree (src : Rust.MIR.Function) (t : TyId) : Bool :=
-  match src.types[t]? with
-  | some (.aggregate (.adt _ [1,n]) (leaf :: children)) =>
-      n > 0
-      && children.length == n
-      && (match src.types[leaf]? with
-          | some (.ref .Not e) =>
-              (src.types[e]? matches some .bool | some (.int _) | some (.float _))
-          | _ => false)
-      && children.all
-          (fun e =>
-            match src.types[e]? with
-            | some (.boxed u) => u == t
-            | _ => false)
-  | _ => false
-
--- Read one nominal node completely before traversing any boxed edge.
--- Keeping the declaring type index distinguishes fields of mutually
--- recursive types even when both have the same path and erased type.
-def familyNode (src : Rust.MIR.Function) (t : TyId) : Option Family.Layout := do
-  let .aggregate kind ts ← src.types[t]? | none
-  let (_,arities) ← kind.nominal
-  guard (arities.sum == ts.length)
-  let mut start := 0
-  let mut fields := #[]
-  let mut edges := #[]
-  for n in arities, tag in [:arities.length] do
-    for i in [:n] do
-      let p := List.replicate tag Rattle.Typing.Side.right ++ field i
-      match ← src.types[← ts[start + i]?]? with
-      | .boxed u => edges := edges.push (t,p ++ field 1,u)
-      | .ref m e =>
-          guard (src.types[e]? matches some .bool | some (.int _) | some (.float _))
-          fields := fields.push (t,p,m matches .Mut)
-      | .unit | .bool | .int _ | .float _ => pure ()
-      | _ => none
-    start := start + n
-  return ⟨fields.toList,edges.toList⟩
-
--- Each iteration visits a new type, independently of the depth of a
--- runtime value. Only summarize at a recursive edge. Ordinary boxes
--- retain the existing concrete field projection.
-def exclusiveFamily (src : Rust.MIR.Function) (t : TyId) : Option Family.Layout := do
-  -- Scalar boxes and other non-nominal owners have no graph to traverse.
-  let some (.aggregate kind _) := src.types[t]? | none
-  guard kind.nominal.isSome
-  let mut pending := [t]
-  let mut seen := []
-  let mut layout : Family.Layout := ⟨[],[]⟩
-  for _ in [:src.types.size] do
-    let i :: rest := pending | break
-    let node ← familyNode src i
-    seen := i :: seen
-    pending :=
-      (rest ++ node.edges.map (·.2.2)).eraseDups.filter (fun k => !seen.contains k)
-    layout := ⟨layout.fields ++ node.fields, layout.edges ++ node.edges⟩
-  guard
-    (pending.isEmpty
-      && layout.edges.any (fun e => e.2.2 == t)
-      && layout.fields.any (·.2.2))
-  guard (layout.fields.map layout.slot).Nodup
-  return layout
-
-def familyComponents (t : TyId) (layout : Family.Layout) : List Component :=
-  layout.fields.map fun label => ⟨layout.slot label,label.2.2,[],some (t,label)⟩
-
--- One slot per declaration in a slice element, independent of the
--- runtime length. The suffix selects an element within the family.
--- A bare shared reference has a uniform, copyable origin group.
-def sliceComponents (ty : TyId) : List Component → List Component
-  | [⟨[],false,[],none⟩] => [⟨[.left],false,[],none⟩]
-  | elements =>
-      elements.map
-        fun c =>
-          ⟨.left :: c.path,c.mutable,[],some (ty,ty,c.path,c.mutable)⟩
-
--- Distinguished indices have independent slots. All other elements
--- stay under a disjoint residual prefix with the original family rules.
-def indexedComponents (plan : SliceIndices) (ty : TyId) (cs : List Component) :=
-  if plan matches .whole then
-    sliceComponents ty cs
-  else
-    (List.range plan.count).flatMap (fun i => cs.map (Component.below (elementSlot i)))
-    ++ (sliceComponents ty cs).map (Component.below [.right])
-
-def shapeWith (plan : SliceIndices) (src : Rust.MIR.Function)
-    : Nat → TyId → Option (List Component)
-  | 0, _ => none
-  | fuel + 1, ty => do
-      match ← src.types[ty]? with
-      | .borrowFamily =>
-          -- One exclusive root for every suffix of the hidden payload.
-          -- The type slot distinguishes compiler types even if their
-          -- layouts happen to coincide.
-          return [⟨field 1,true,[],some (ty,ty,[],true)⟩]
-      | .repeatLengths _ => none
-      | .ref m t =>
-          let inside ← shapeWith plan src fuel t
-          -- Retain nested family slots in borrowed views. Access to a
-          -- view still requires the outer reference and all parent loans.
-          return ⟨[],m matches .Mut,[],none⟩ :: inside.map (Component.below [.behind])
-      | .raw .Mut t =>
-          if src.types[t]? matches some .taskContext then return [⟨[],true,[],none⟩]
-          return []
-      | .boxed t =>
-          if sharedTree src t then return [⟨field 1,false,[],none⟩]
-          if let some layout := exclusiveFamily src t then
-            return familyComponents t layout
-          -- Field zero is the compiler's pointer. Preserve all reference
-          -- components in the owned payload at a distinct location.
-          if src.types[t]? matches some (.aggregate ..) | some (.array ..) then
-            if ownedOnly src t then return []
-          return (← shapeWith plan src fuel t).map (Component.below (field 1))
-      | .aggregate (.tuple _) ts | .aggregate (.closure ..) ts =>
-          let fields ←
-            ts.zipIdx.mapM
-              fun (t,i) => do
-                return (← shapeWith plan src fuel t).map (Component.below (field i))
-          return fields.flatten
-      | .aggregate (.adt _ arities) ts | .aggregate (.tagged _ arities ..) ts =>
-          guard (arities.sum == ts.length)
-          let mut start := 0
-          let mut refs := #[]
-          for n in arities, tag in [:arities.length] do
-            for i in [:n] do
-              let children ← shapeWith plan src fuel (← ts[start + i]?)
-              let pre := List.replicate tag Rattle.Typing.Side.right ++ field i
-              for child in children do
-                let child := child.below pre
-                refs :=
-                  refs.push
-                    (if arities.length > 1 then
-                        {child with variants := [] :: child.variants}
-                      else
-                        child)
-            start := start + n
-          return refs.toList
-      | .aggregate .option [t] =>
-          return (← shapeWith plan src fuel t).map (Component.inVariant 1)
-      | .aggregate .result [t,e] =>
-          return (← shapeWith plan src fuel t).map (Component.inVariant 0)
-          ++ (← shapeWith plan src fuel e).map (Component.inVariant 1)
-      | .array t n =>
-          let refs ← shapeWith plan src fuel t
-          if refs.isEmpty then return []
-          return (List.range n).flatMap
-            fun i => refs.map (Component.below (elementSlot i))
-      | .slice t => return indexedComponents plan ty (← shapeWith plan src fuel t)
-      | .aggregate _ ts =>
-          for t in ts do
-            guard (← shapeWith plan src fuel t).isEmpty
-          return []
-      | _ => return []
-
-abbrev shape := shapeWith .whole
-
-def components (src : Rust.MIR.Function) (fuel : Nat) (ty : TyId)
-    : Option (List (Path × Bool)) := do
-  return (← shape src fuel ty).map fun c => (c.path,c.mutable)
-
-def register (src : Rust.MIR.Function) (i : LocalId) :=
-  MIR.logicalLocal src.body.argumentCount i
-
--- The optimized Box path has one owning binding and a fresh
--- pointer temporary per access. Keep the pointer read and charge the
--- pointee access to the owner, so a move or drop invalidates both fields.
--- Accept an incoming Box, a single allocation or a move into the
--- binding at entry (for example a consuming closure's captured Box).
-def boxOwner (src : Rust.MIR.Function) (ptr elem : Nat) : Option Nat := do
-  guard (ptr > src.body.argumentCount)
-  guard (!sharedTree src elem && (exclusiveFamily src elem).isNone)
-  let _ ← shape src src.types.size elem
-  let mut owner := none
-  for b in src.body.basicBlocks do
-    for st in b.statements do
-      if let .Assign ⟨i,#[]⟩ value := st.kind then
-        if i == ptr then
-          guard owner.isNone
-          let .Cast .BoxDerefTransmute (.Copy ⟨ownerId,#[.Field 0 _]⟩) _ := value | none
-          owner := some ownerId
-  let some i := owner | none
-  let .boxed e ← src.types[← src.body.locals[i]?]? | none
-  guard (elem == e && i != 0)
-  let mut bound := decide (i ≤ src.body.argumentCount)
-  for b in src.body.basicBlocks, bb in [:src.body.basicBlocks.size] do
-    for st in b.statements do
-      if let .Assign p value := st.kind then
-        if p.localId == i then
-          guard (!bound && bb == 0 && p.projection.isEmpty)
-          let .Use (.Move q) _ := value | none
-          let (t,_) ← (((Translation.placeTy q).run ⟨src,#[]⟩).run ()).toOption
-          guard (src.body.locals[i]? == some t)
-          bound := true
-        match value with
-        | .Ref _ _ q | .RawPtr _ q =>
-            guard
-              (q.localId != i && (q.localId != ptr || (q.projection matches #[.Deref])))
-        | _ => pure ()
-    -- An allocation at entry must never rebind a live pointer on a back edge.
-    match b.terminator.kind with
-    | .Call fn _ dest target .. =>
-        guard (dest.localId != ptr && target != some 0)
-        if dest.localId == i then
-          guard (!bound && bb == 0 && dest.projection.isEmpty)
-          let .Constant ⟨_,_,.Val .ZeroSized t⟩ := fn | none
-          let .fnDef (.boxNew _) ← src.types[t]? | none
-          bound := true
-    | .Goto target _ | .Drop _ target .. | .Assert _ _ _ target .. => guard (target != 0)
-    | .SwitchInt _ arms =>
-        guard (arms.otherwise != 0 && arms.cases.all fun (.Case _ target) => target != 0)
-    | _ => pure ()
-  guard bound
-  return i
-
--- Without an index distinction, copy a shared reference or dereference
--- the selected element. Updating a single member needs a separate slot.
-inductive SliceElement where
-  | plain
-  | shared
-  | exclusive
-
-def sliceSelection : List Component → Option SliceElement
-  | [] => some .plain
-  | [⟨[],m,[],none⟩] => some (if m then .exclusive else .shared)
-  | _ => none
-
--- Record each dynamic index read before accessing the selected subtree.
--- Keep overlapping paths unless the plan distinguishes the elements.
-def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
-    (plan : SliceIndices := .whole)
-    : Option (List Input × Slot) := do
-  guard (p.localId < src.body.locals.size)
-  let localTy ← src.body.locals[p.localId]?
-  let mut ty := localTy
-  if let #[.Deref] := p.projection then
-    if let .raw _ elem ← src.types[ty]? then
-      let owner ← boxOwner src p.localId elem
-      return ([⟨(register src p.localId,[]),false⟩], (register src owner,field 1))
-  let mut indices := #[]
-  let mut path : Path := []
-  let mut variant := none
-  let mut selected := false
-  let mut element := SliceElement.plain
-  for step in p.projection do
-    guard (!selected)
-    unless element matches .plain do
-      guard (step matches .Deref)
-      element := .plain
-    -- A family supports whole transfers. Its logical root is never a
-    -- physical MIR field and cannot be selected by a place projection.
-    guard (src.types[ty]? != some .borrowFamily)
-    match step with
-    | .Downcast _ tag =>
-        guard variant.isNone
-        variant := some tag
-    | .Field i t =>
-        ty := t
-        path := path ++ List.replicate (variant.getD 0) .right ++ field i
-        variant := none
-    | .Deref =>
-        guard variant.isNone
-        match ← src.types[ty]? with
-        | .ref _ t =>
-            ty := t
-            path := path ++ [.behind]
-        | .boxed t =>
-            if path == [.behind] && (exclusiveFamily src t).isSome then
-              guard
-                ((src.types[localTy]? matches some (.ref .Mut _))
-                  && Projection.BoxBorrow.borrowsRoot src localTy)
-            else
-              let refs ← shapeWith plan src src.types.size ty
-              guard (!sharedTree src t && refs.all (·.family.isNone))
-            ty := t
-            path := path ++ field 1
-        | _ => none
-    | .Subslice lo hi fromEnd =>
-        -- A terminal range borrows the whole underlying sequence. Do
-        -- not assume disjointness, or forget any reference components.
-        guard variant.isNone
-        match ← src.types[ty]? with
-        | .array t n =>
-            guard
-              (!fromEnd && lo ≤ hi && hi ≤ n && (← shape src src.types.size t).isEmpty)
-        | .slice t => guard (fromEnd && (← shape src src.types.size t).isEmpty)
-        | _ => none
-        selected := true
-    | .ConstantIndex offset minimum fromEnd =>
-        guard variant.isNone
-        match ← src.types[ty]? with
-        | .array t n =>
-            guard (MIR.validIndex offset minimum fromEnd (some n))
-            let i := if fromEnd then n - offset else offset
-            let refs ← shape src src.types.size t
-            path := path ++ (if refs.isEmpty then [.left] else elementSlot i)
-            ty := t
-        | .slice t =>
-            guard (MIR.validIndex offset minimum fromEnd none)
-            if plan matches .whole then
-              element ← sliceSelection (← shape src src.types.size t)
-              path := path ++ [.left]
-            else
-              path := path ++ elementSlot (← plan.constant offset minimum fromEnd)
-            ty := t
-        | _ => none
-    | .Index i =>
-        match ← src.types[ty]? with
-        | .array t n =>
-            let refs ← shape src src.types.size t
-            if let .stable values := plan then
-              let k ← values.lookup i
-              guard (k < n)
-              path := path ++ (if refs.isEmpty then [.left] else elementSlot k)
-            else
-              match refs with
-              | [] => pure ()
-              | [⟨[],false,[],none⟩] =>
-                  guard (select && n > 0)
-                  selected := true
-              | _ => none
-              path := path ++ [.left]
-            ty := t
-        | .slice t =>
-            if plan matches .whole then
-              element ← sliceSelection (← shape src src.types.size t)
-              path := path ++ [.left]
-            else
-              path := path ++ elementSlot (← plan.dynamic i)
-            ty := t
-        | _ => none
-        guard variant.isNone
-        let .int .usize ← src.types[← src.body.locals[i]?]? | none
-        indices := indices.push (Input.mk (register src i,[]) false)
-    | .OpaqueCast i | .UnwrapUnsafeBinder i => guard (ty == i)
-    | _ => none
-  guard variant.isNone
-  unless element matches .plain do
-    guard (select && (element matches .shared))
-  return (indices.toList,(register src p.localId,path))
-
-def slotOf (src : Rust.MIR.Function) (p : Place) (plan : SliceIndices := .whole)
-    : Option Slot :=
-  Prod.snd <$> projectPlace src p false plan
-
-def visitPlace (src : Rust.MIR.Function) (plan : SliceIndices := .whole)
-    : Visitor Event :=
-  fun p action => do
-    let (indices,(i,path)) ← projectPlace src p (action == .copy) plan
-    guard (indices.isEmpty || action != .move)
-    return indices.map Input.event ++ [(i,⟨path,action⟩)]
-
--- A root reborrow exposes one node for every local of the receiver type.
--- Boxes underneath that node remain whole recursive families.
-def borrowedBoxRoot (src : Rust.MIR.Function) (t : TyId) : Option TyId := do
-  let .ref .Mut box ← src.types[t]? | none
-  let .boxed elem ← src.types[box]? | none
-  guard ((exclusiveFamily src elem).isSome)
-  guard (Projection.BoxBorrow.borrowsRestoredRoot src t)
-  return elem
-
--- A newly allocated box retains distinct immediate origins.
-def ordinaryLocalShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
-    (plan : SliceIndices)
-    : Option (List Component) := do
-  if let some (.boxed e) := src.types[t]? then
-    if (exclusiveFamily src e).isSome
-        && src.calls.body.basicBlocks.any
-            (fun b =>
-              match b.terminator.kind with
-              | .Call (.Constant ⟨_,_,.Val .ZeroSized fn⟩) _ ⟨j,#[]⟩ .. =>
-                  i == j && src.types[fn]? == some (.fnDef (.boxNew e))
-              | _ => false) then
-      return (← shapeWith plan src src.types.size e).map (Component.below (field 1))
-  shapeWith plan src src.types.size t
-
-def localShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
-    (plan : SliceIndices := .whole)
-    : Option (List Component) :=
-  match borrowedBoxRoot src t with
-  | none => ordinaryLocalShape src i t plan
-  | some elem => do
-      let members ← shapeWith plan src src.types.size elem
-      return ⟨[],true,[],none⟩ :: members.map (Component.below (.behind :: field 1))
-
-def registerShape (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices := .whole)
-    : Option (List Component) := do
-  let n := src.body.argumentCount
-  let slot := MIR.sourceLocal n i
-  localShape src slot (← src.body.locals[slot]?) plan
-
-def fieldsOf (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices := .whole)
-    : Option (List (Path × Bool)) := do
-  return (← registerShape src i plan).map fun c => (c.path,c.mutable)
-
-def variantsOf (src : Rust.MIR.Function) (s : Slot) (plan : SliceIndices := .whole)
-    : Option (List Path) := do
-  let refs ← registerShape src s.1 plan
-  return (← refs.find? (fun c => c.path == s.2)).variants
-
-def belowSlot (src : Rust.MIR.Function) (s : Slot) (plan : SliceIndices := .whole)
-    : Option (List Path) := do
-  return (← fieldsOf src s.1 plan).filterMap
-    fun (p,_) =>
-      if s.2.isPrefixOf p then some (p.drop s.2.length) else none
-
-def extendSlot (s : Slot) (p : Path) : Slot := (s.1,s.2 ++ p)
-
-def inputSlot (src : Rust.MIR.Function) (plan : SliceIndices) : Operand → Option Slot
-  | .Copy p | .Move p => slotOf src p plan
-  | _ => none
 
 def operands (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     (ops : List Operand)
@@ -563,17 +122,78 @@ def operands (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     match op with
     | .Constant _ | .RuntimeChecks _ => pure ()
     | .Copy p | .Move p =>
+        if let some (base,lo,hi,_) := arrayRangeSlots src info.indices p then
+          if op matches .Copy _ then
+            guard (!info.moved bb (offset + inputs.size))
+            inputs := inputs.push (Input.mk base false)
+          else
+            for j in [lo:hi] do
+              inputs := inputs.push (Input.mk (extendSlot base (elementSlot j)) true)
+          continue
         let (indices,slot) ← projectPlace src p (op matches .Copy _) info.indices
         inputs := inputs ++ indices.toArray
         let move := (op matches .Move _) || info.moved bb (offset + inputs.size)
-        guard (indices.isEmpty || !move)
+        guard (!move || !p.projection.any (· matches .Index _))
         inputs := inputs.push (Input.mk slot move)
   return inputs.toList
 
-def linksFrom (plan : SliceIndices) (src : Rust.MIR.Function) (op : Operand) (dest : Slot)
+/-- Bytes borrowed from immutable compiler memory carry a shared program-lifetime origin.
+    Other reference constants require their own origin evidence. -/
+def immutableByteReference (src : Rust.MIR.Function) (info : BorrowInfo)
+    (c : ConstOperand)
+    : Bool :=
+  (do
+    let .Val value ty := c.value
+    let .ref .Not pointee ← src.types[ty]? | none
+    let (allocation, limit, element) ←
+      match value, ← src.types[pointee]? with
+      | .Slice i n, .slice e => some (i,n,e)
+      | .Scalar (.Ptr (.Allocation i offset _ _)), .array e n => some (i,offset + n,e)
+      | _, _ => none
+    return src.types[element]? == some (MIR.Ty.int .u8)
+    && (info.immutableBytes allocation).any (limit ≤ ·)).getD
+    false
+
+-- The compiler must have resolved this precise slot and shared type. A
+-- possible inactive variant or opaque family needs more origin evidence.
+def staticPaths (src : Rust.MIR.Function) (info : BorrowInfo) (c : ConstOperand)
+    : Option (List Path) := do
+  if immutableByteReference src info c then return [[]]
+  let .Val value ty := c.value
+  let slot ←
+    match value with
+    | .Indirect i 0 | .Scalar (.Ptr (.Allocation i ..)) => some i
+    | _ => none
+  match ← src.types[ty]? with
+  | .ref .Not _ => guard (info.staticRef slot ty)
+  | .aggregate .. => guard (info.staticValue slot ty)
+  | _ => none
+  let cs ← shapeWith info.indices src src.types.size ty
+  guard (cs.all (fun c => !c.mutable && c.family.isNone && c.variants.isEmpty))
+  return cs.map (·.path)
+
+-- Constructing an empty marker has no stored reference. Its conditional
+-- slot still travels with an owner that uses it to represent hidden storage.
+def emptyMarkerPaths (src : Rust.MIR.Function) (plan : SliceIndices) (op : Operand)
+    : Option (List Path) := do
+  let .Constant ⟨_,_,.Val .ZeroSized t⟩ := op | none
+  let fields ← shapeWith plan src src.types.size t
+  guard
+    (!fields.isEmpty
+      && fields.all
+          fun c =>
+            c.family.any fun (i,_) => src.types[i]? == some .borrowMarker)
+  return fields.map (·.path)
+
+def linksFrom (info : BorrowInfo) (src : Rust.MIR.Function) (op : Operand) (dest : Slot)
     : Option (List (Slot × Slot) × List (Slot × Duration)) := do
+  let plan := info.indices
   let paths ← belowSlot (plan := plan) src dest
   if paths.isEmpty then return ([],[])
+  if let .Constant c := op then
+    if let some roots := staticPaths src info c then
+      guard (paths == roots)
+      return ([],paths.map fun p => (extendSlot dest p,.program))
   if let .Constant ⟨_,_,.Val (.Scalar (.Ptr (.Allocation i off true true))) t⟩ := op then
     let .ref .Not e ← src.types[t]? | none
     guard (Translation.promotedAt src i off e && paths == [[]])
@@ -585,18 +205,113 @@ def linksFrom (plan : SliceIndices) (src : Rust.MIR.Function) (op : Operand) (de
     let .array e len ← src.types[data.pointee]? | none
     guard (e == elem && n == len && paths == [[]])
     return ([],[(dest,.program)])
+  let range :=
+    match op with
+    | .Copy p | .Move p => arrayRangeSlots src plan p
+    | _ => none
+  if let some (base,lo,hi,e) := range then
+    let fields ← shapeWith plan src src.types.size e
+    let pairs :=
+      (List.range (hi - lo)).flatMap
+        fun i =>
+          fields.map
+            fun c =>
+              (extendSlot base (elementSlot (lo + i) ++ c.path),elementSlot i ++ c.path)
+    guard (pairs.map Prod.snd == paths)
+    return (pairs.map (fun (s,p) => (s,extendSlot dest p)),[])
   let (indices,s) ←
     match op with
     | .Copy p => projectPlace src p true plan
     | .Move p => projectPlace src p false plan
     | _ => none
-  if !indices.isEmpty then
+  if !indices.isEmpty
+      && (match op with
+          | .Copy p | .Move p => p.projection.any (· matches .Index _)
+          | _ => false) then
     -- An unspecialized index contributes all array candidates or
     -- the shared slice group. A specialized one identifies its slot.
     let alternatives ← belowSlot (plan := plan) src s
-    guard ((op matches .Copy _) && paths == [[]] && !alternatives.isEmpty)
-    return (alternatives.map (fun q => (extendSlot s q,dest)),[])
+    if alternatives == paths && op matches .Copy _ then
+      return (paths.map (fun p => (extendSlot s p,extendSlot dest p)),[])
+    guard ((op matches .Copy _) && !alternatives.isEmpty && paths.head? == some [])
+    -- A dynamic array selection of &T also selects the corresponding
+    -- nested dependencies of T. Keep every candidate for Uniform.
+    let roots := alternatives.filter fun q => !q.contains .behind
+    guard (roots.flatMap (fun q => paths.map (q ++ ·)) == alternatives)
+    let pairs :=
+      roots.flatMap
+        fun q =>
+          paths.map fun path => (extendSlot s (q ++ path),extendSlot dest path)
+    return (pairs,[])
   return (paths.map (fun p => (extendSlot s p,extendSlot dest p)),[])
+
+def sharedArrayLength (src : Rust.MIR.Function) (op : Operand) (elem : TyId)
+    : Option Nat := do
+  let .ref .Not array ← src.types[← Projection.callOperandType src op]? | none
+  let .array a n ← src.types[array]? | none
+  guard (a == elem)
+  return n
+
+-- &[&T; n] to &[&T]. The slice header keeps the array loan. For each
+-- nested dependency, retain all n candidates for CanRoute.Uniform.
+def sharedSliceLinks (src : Rust.MIR.Function) (plan : SliceIndices)
+    (op : Operand) (dest : Slot) (elem : TyId) (n : Nat)
+    : Option (List (Slot × Slot)) := do
+  guard (plan matches .whole)
+  let base ← inputSlot src plan op
+  let fields ← shape src src.types.size elem
+  let pairs :=
+    (List.range n).flatMap
+      fun i =>
+        fields.map
+          fun c =>
+            (.behind :: (elementSlot i ++ c.path), .behind :: .left :: c.path)
+  guard ((← belowSlot src base plan) == [] :: pairs.map Prod.fst)
+  guard
+    ((← belowSlot src dest plan)
+      == [] :: fields.map (fun c => .behind :: .left :: c.path))
+  -- There is no element to read at length zero. Bound each empty
+  -- shared group by the outer loan, without inventing an element.
+  if n == 0 then
+    return (base,dest)
+    :: fields.map fun c => (base,extendSlot dest (.behind :: .left :: c.path))
+  return (base,dest) :: pairs.map fun (p,q) => (extendSlot base p,extendSlot dest q)
+
+-- Separate present and inactive reference fields. A nested tag is needed
+-- only along the active branch of its enclosing variant.
+def promotedRoute (src : Rust.MIR.Function) (info : BorrowInfo) (dest : Slot)
+    (c : ConstOperand) (address : List Input)
+    : Option Route := do
+  let .Val value t := c.value
+  let i ←
+    match value with
+    | .Indirect i 0 | .Scalar (.Ptr (.Allocation i 0 ..)) => some i
+    | _ => none
+  let fields ← shapeWith info.indices src src.types.size t
+  guard (fields.map (·.path) == (← belowSlot src dest info.indices))
+  if info.emptyMutRef i t then
+    let .ref .Mut e ← src.types[t]? | none
+    guard ((src.types[e]? matches some (.array _ 0)) && fields.map (·.path) == [[]])
+    return ⟨address,dest,[],[],[],[(dest,.fresh)],none⟩
+  guard (info.staticRef i t)
+  let mut absent := #[]
+  let mut present := #[]
+  for c in fields do
+    let mut active := true
+    for p in c.variants do
+      let tag ← info.staticTag i t p
+      if !(p
+            ++ List.replicate tag Rattle.Typing.Side.right
+            ++ [Rattle.Typing.Side.left]).isPrefixOf
+            c.path then
+        active := false
+        break
+    if active then
+      guard (!c.mutable && c.family.isNone)
+      present := present.push (extendSlot dest c.path, Duration.program)
+    else
+      absent := absent.push (extendSlot dest c.path)
+  return ⟨address,dest,[],[],absent.toList,present.toList,none⟩
 
 def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     (dst : Place) (value : Rvalue)
@@ -613,6 +328,21 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
       if !(← belowSlot (plan := info.indices) src slot).isEmpty then
         return [(offset,⟨indices ++ [⟨slot,false⟩] ++ address,dest,[],[],[],[],none⟩)]
     return []
+  if let .Use op _ := value then
+    if let some paths := emptyMarkerPaths src info.indices op then
+      guard (paths == (← belowSlot src dest info.indices))
+      return [(offset,⟨address,dest,[],[],paths.map (extendSlot dest),[],none⟩)]
+  if let .Use (.Constant c) _ := value then
+    if let .Val (.Indirect k 0) t := c.value then
+      if dst.projection.isEmpty
+          && info.closedValue k t
+          && sharedConstant src dst.localId t == some k then
+        return [(
+                  offset,
+                  ⟨address,dest,[],[],[],[(extendSlot dest (field 1),.program)],none⟩
+                )]
+    if let some route := promotedRoute src info dest c address then
+      return [(offset,route)]
   if let .ThreadLocalRef _ := value then
     guard dest.2.isEmpty
     return [(offset,Route.threadLocal dest.1)]
@@ -620,7 +350,7 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
     match value with
     | .Ref .. => return []
     | .CopyForDeref p => do
-        pure ([.Copy p],[← linksFrom info.indices src (.Copy p) dest],[])
+        pure ([.Copy p],[← linksFrom info src (.Copy p) dest],[])
     | .Repeat op count => do
         let (destTy,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
         let .array _ n ← src.types[destTy]? | none
@@ -629,9 +359,20 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
         | _ => guard (count == n)
         let pairs ←
           (List.range n).mapM
-            fun i => linksFrom info.indices src op (extendSlot dest (elementSlot i))
+            fun i => linksFrom info src op (extendSlot dest (elementSlot i))
         pure ([op],pairs,[])
-    | .Cast .Transmute op _ =>
+    | .Cast .Transmute op t =>
+        if let some (.borrowUnion fs) := src.types[t]? then
+          let .raw _ e ← src.types[← Projection.callOperandType src op]? | none
+          guard (fs.any (fun i => src.types[i]? == some .unit))
+          guard
+            (fs.all
+              fun i => src.types[i]? == some .unit || src.types[i]? == some (.ref .Not e))
+          -- Writing pointer bits into a union never establishes the
+          -- validity of the reference view, even at equal layout.
+          let absent := (← belowSlot src dest info.indices).map (extendSlot dest)
+          let inputs ← operands src info bb offset [op]
+          return [(offset,⟨inputs ++ address,dest,[],[],absent,[],none⟩)]
         -- Only rustc's opaque task context preserves a reference through
         -- NonNull. An arbitrary raw address cannot acquire a loan here.
         let (t,_) ← (((Translation.placeTy dst).run ⟨src,#[]⟩).run ()).toOption
@@ -640,36 +381,105 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
           | .ref .Mut e | .raw .Mut e => some e
           | _ => none
         guard (src.types[e]? matches some .taskContext)
-        pure ([op],[← linksFrom info.indices src op dest],[])
+        pure ([op],[← linksFrom info src op dest],[])
+    | .Cast (.PointerCoercion .Unsize _) op t => do
+        -- A shared trait-object view retains the outer loan and a group
+        -- for the erased payload. A group with several sources still
+        -- needs CanRoute.Uniform. Never synthesize an owned family.
+        if let some (.boxed e) := src.types[t]? then
+          if src.types[e]? == some .borrowFamily then
+            let .boxed _ ← src.types[← Projection.callOperandType src op]? | none
+            let base ← inputSlot src info.indices op
+            if (← belowSlot src base info.indices).isEmpty then
+              let paths ← belowSlot src dest info.indices
+              guard (paths == [field 1 ++ field 1])
+              let inputs ← operands src info bb offset [op]
+              return [(
+                        offset,
+                        ⟨inputs ++ address,dest,[],[],paths.map (extendSlot dest),[],none⟩
+                      )]
+        if let some (.ref .Not e) := src.types[t]? then
+          if let some (.slice elem) := src.types[e]? then
+            let cs := (← shape src src.types.size elem).map (borrowedComponent src .Not)
+            if !cs.isEmpty && cs.all (fun c => !c.mutable && c.family.isNone) then
+              let n ← sharedArrayLength src op elem
+              let links ← sharedSliceLinks src info.indices op dest elem n
+              let inputs ← operands src info bb offset [op]
+              return [(offset,⟨inputs ++ address,dest,links,[],[],[],none⟩)]
+          if src.types[e]? == some .borrowFamily
+              && (unsizedSource src dst.localId t).isNone then
+            let base ← inputSlot src info.indices op
+            let .ref .Not _ ← src.types[← Projection.callOperandType src op]? | none
+            let hidden := .behind :: field 1
+            guard ((← belowSlot src dest info.indices) == [[],hidden])
+            let refs ← registerShape src base.1 info.indices
+            let members :=
+              refs.filter
+                fun c => (base.2 ++ [Rattle.Typing.Side.behind]).isPrefixOf c.path
+            guard
+              (members.all fun c => !c.mutable && c.family.isNone && c.variants.isEmpty)
+            let origins :=
+              if members.isEmpty then [base] else members.map fun c => (base.1,c.path)
+            let links := (base,dest) :: origins.map (·,extendSlot dest hidden)
+            let inputs ← operands src info bb offset [op]
+            return [(offset,⟨inputs ++ address,dest,links,[],[],[],none⟩)]
+        pure ([op],[← linksFrom info src op dest],[])
     | .WrapUnsafeBinder op _
     | .Use op _
-    | .Cast .Subtype op _
-    | .Cast (.PointerCoercion .Unsize _) op _ => do
-        pure ([op],[← linksFrom info.indices src op dest],[])
+    | .Cast .Subtype op _ => do
+        pure ([op],[← linksFrom info src op dest],[])
     | .Aggregate .Tuple xs
     | .Aggregate (.Closure ..) xs
     | .Aggregate (.CoroutineClosure ..) xs => do
         let pairs ←
           xs.toList.zipIdx.mapM
             fun (op,i) =>
-              linksFrom info.indices src op (extendSlot dest (field i))
+              linksFrom info src op (extendSlot dest (field i))
         pure (xs.toList,pairs,[])
     | .Aggregate (.Array _) xs => do
         let pairs ←
           xs.toList.zipIdx.mapM
             fun (op,i) =>
-              linksFrom info.indices src op (extendSlot dest (elementSlot i))
+              linksFrom info src op (extendSlot dest (elementSlot i))
         pure (xs.toList,pairs,[])
-    | .Aggregate (.Adt _ tag _ none none) xs => do
-        let pre := List.replicate tag Rattle.Typing.Side.right
+    | .Aggregate (.Coroutine id _) xs => do
+        let t ← Projection.callOperandType src (.Copy dst)
+        let .aggregate (.frame poll n _) _ ← src.types[t]? | none
+        guard (id == poll && n == xs.size)
         let pairs ←
           xs.toList.zipIdx.mapM
             fun (op,i) =>
-              linksFrom info.indices src op (extendSlot dest (pre ++ field i))
-        let unused :=
-          (← belowSlot (plan := info.indices) src dest).filter
-            fun p => !(pre ++ [Rattle.Typing.Side.left]).isPrefixOf p
-        pure (xs.toList,pairs,unused.map (extendSlot dest))
+              linksFrom info src op (extendSlot dest (field i))
+        let saved := (← belowSlot src dest info.indices).filter (·.head? == some .right)
+        pure (xs.toList,pairs,saved.map (extendSlot dest))
+    | .Aggregate (.Adt _ 0 _ _ (some selected)) #[op] => do
+        let t ← Projection.callOperandType src (.Copy dst)
+        let .borrowUnion fs ← src.types[t]? | none
+        let e ← fs[selected]?
+        let view ← shapeWith info.indices src src.types.size e
+        if view.isEmpty then
+          let inactive := (← belowSlot src dest info.indices).map (extendSlot dest)
+          pure ([op],[],inactive)
+        else
+          pure ([op],[← linksFrom info src op (extendSlot dest (field 0))],[])
+    | .Aggregate (.Adt _ tag _ _ none) xs => do
+        let pre := List.replicate tag Rattle.Typing.Side.right
+        let mut pairs := #[]
+        let mut absent :=
+          (← belowSlot src dest info.indices).filterMap
+            fun p =>
+              if (pre ++ [Rattle.Typing.Side.left]).isPrefixOf p then
+                none
+              else
+                some (extendSlot dest p)
+        for op in xs, i in [:xs.size] do
+          let child := extendSlot dest (pre ++ field i)
+          if let some paths := emptyMarkerPaths src info.indices op then
+            guard (paths == (← belowSlot src child info.indices))
+            absent := absent ++ paths.map (extendSlot child)
+          else
+            pairs := pairs.push (← linksFrom info src op child)
+        pure (xs.toList,pairs.toList,absent)
     | _ => none
   let inputs ← operands src info bb offset ops
   return [(
@@ -684,16 +494,40 @@ def assignment (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
             ⟩
           )]
 
-def callRoute (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
-    (evidence : Option CallSummary) (ops : List Operand) (dst : Place)
-    (writesResult := true)
-    : Option (List (Nat × Route)) := do
+/-- The caller's typed part of a call. Operand origins and the result paths are known
+    before a callee contract selects returns, writebacks or unwind effects. -/
+structure CallShape where
+  address : List Input
+  destination : Slot
+  inputs : List Input
+  arguments : List (List Path)
+  results : List Path
+
+def CallShape.scalar (c : CallShape) := c.arguments.all List.isEmpty && c.results.isEmpty
+
+def callShape (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
+    (ops : List Operand) (dst : Place) (writesResult := true)
+    : Option CallShape := do
+  for op in ops do
+    if let .Constant c@⟨_,_,.Val _ ty⟩ := op then
+      -- Constants have no local slot. Attested statics are independent of local loans.
+      unless (staticPaths src info c).isSome
+              || (emptyMarkerPaths src info.indices op).isSome do
+        guard (← shapeWith info.indices src src.types.size ty).isEmpty
   let (address,dest) ← projectPlace src dst false info.indices
   let inputs ← operands src info bb offset ops
   let refs ← inputs.mapM fun i => belowSlot (plan := info.indices) src i.slot
   let results ←
     if writesResult then belowSlot (plan := info.indices) src dest else pure []
-  let scalar := refs.flatten.isEmpty && results.isEmpty
+  return ⟨address,dest,inputs,refs,results⟩
+
+def callRoute (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
+    (evidence : Option CallSummary) (ops : List Operand) (dst : Place)
+    (writesResult := true)
+    : Option (List (Nat × Route)) := do
+  let c ← callShape src info bb offset ops dst writesResult
+  let ⟨address,dest,inputs,_,results⟩ := c
+  let scalar := c.scalar
   let some summary := evidence | if scalar then return [] else none
   -- Every reference result needs an origin, and every declared origin
   -- must name a real result. Shared reads can have several alternatives.
@@ -729,7 +563,15 @@ def callRoute (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
       let s ← inputSlot src info.indices (← ops[formal.1]?)
       guard (formal.2 ∈ (← belowSlot (plan := info.indices) src s))
       return extendSlot s formal.2
-  let links ← returned.mapM fun (s,p) => do pure (← actual s,extendSlot dest p)
+  let mut links := #[]
+  let mut forwarded := #[]
+  for (s,p) in returned do
+    if let some (.Constant c) := ops[s.1]? then
+      guard
+        ((← staticPaths src info c).contains s.2 && (summary.views.all (·.source != s)))
+      forwarded := forwarded.push (extendSlot dest p, Duration.program)
+    else
+      links := links.push (← actual s,extendSlot dest p)
   let requires ←
     summary.requires.mapM fun (s,n) => do pure (← actual s,Requirement.region n)
   let writes ←
@@ -768,13 +610,78 @@ def callRoute (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
             ⟨
               arguments,
               dest,
-              links,
+              links.toList,
               requires ++ writes ++ views,
               absent.map (extendSlot dest),
-              staticSlots ++ fresh,
+              staticSlots ++ fresh ++ forwarded.toList,
               effect
             ⟩
           )]
+
+def knownCallSummary (src : Rust.MIR.Function) (plan : SliceIndices)
+    (effect : KnownCallEffect) (ops : List Operand) (dest : Place)
+    : Option CallSummary := do
+  match effect with
+  | .noReferenceFlow =>
+      let base ← slotOf src dest plan
+      guard (← belowSlot src base plan).isEmpty
+      return {returns := []}
+  | .replace | .swap =>
+      let [first,_] := ops | none
+      let base ← inputSlot src plan first
+      match ← belowSlot src base plan, effect with
+      | [[]], _ => return {returns := []}
+      | [[],[.behind]], .replace => return CallSummary.replace
+      | [[],[.behind]], .swap => return CallSummary.swap
+      | _, _ => none
+  | .derefView =>
+      let [_] := ops | none
+      let base ← slotOf src dest plan
+      guard ((← belowSlot src base plan) == [[]])
+      return {returns := [], views := [{source := (0,[]), returns := [([],[])]}]}
+  | .pin | .boxNew | .forward _ =>
+      let (argument, resultPath) :=
+        match effect with
+        | .forward i => (i, [])
+        | .boxNew => (0, field 1)
+        | _ => (0, field 0)
+      if effect matches .boxNew then
+        let ty ← Projection.callOperandType src (.Copy dest)
+        let .boxed elem ← src.types[ty]? | none
+        guard ((exclusiveFamily src elem).isNone && !sharedTree src elem)
+      let base ← slotOf src dest plan
+      if (← belowSlot src base plan).isEmpty then return {returns := []}
+      let input ← inputSlot src plan (← ops[argument]?)
+      let paths ← belowSlot src input plan
+      return {returns := paths.map fun p => ((argument,p),resultPath ++ p)}
+
+def terminalCallSummary (summary : CallSummary) : CallSummary :=
+  match summary.unwind with
+  | none => summary
+  | some effects =>
+      {
+        summary with
+          toCallEffects :=
+            {effects with requires := summary.requires ++ effects.requires}
+      }
+
+def tailCallBounds (src : Rust.MIR.Function) (info : BorrowInfo) (bb offset : Nat)
+    (ops : List Operand) (dest : Place) (routes : List (Nat × Route))
+    : Option (List (Nat × Route)) := do
+  let inputs ← operands src info bb offset ops
+  let mut bounds := #[]
+  for a in inputs do
+    for p in ← belowSlot (plan := info.indices) src a.slot do
+      bounds := bounds.push (extendSlot a.slot p,Requirement.outsideFrame)
+  if bounds.isEmpty then return routes
+  let r ←
+    match routes with
+    | [] =>
+        pure (Route.mk inputs (← slotOf (plan := info.indices) src dest) [] [] [] [] none)
+    | [(_,r)] => pure r
+    | _ => none
+  guard (inputs == r.inputs)
+  return [(offset,{r with requires := r.requires ++ bounds.toList})]
 
 -- rustc can return a mutable reborrow through a cell or a slice
 -- as an unretagged pointer copy. Restore the two dereferences. The
@@ -810,15 +717,95 @@ def reborrowReturn (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
   let blocks := src.body.basicBlocks.set! bb {b with statements := code}
   return {src with body := {src.body with basicBlocks := blocks}}
 
+-- Follow the unique normal continuation of argument evaluation. An
+-- alternative predecessor could reach the call without this reservation.
+def activationBlock (src : Rust.MIR.Function) (bb row : Nat) (dst : Place)
+    : Option BasicBlockId := do
+  let mentions := Projection.PlaceUse.mentions dst.localId
+  let mut current := bb
+  let mut start := row + 1
+  for _ in [:src.body.basicBlocks.size] do
+    let block ← src.body.basicBlocks[current]?
+    let rest := block.statements.extract start block.statements.size
+    guard (rest.all fun st => !(Projection.statementSite st.kind).uses.any mentions)
+    let term := block.terminator.kind
+    let site := Projection.terminatorSite term
+    guard (!site.diagnosticUses.any mentions)
+    if site.uses.any mentions then
+      let .Call fn args dest .. := term | none
+      guard (!(Projection.operandUses fn).any mentions && !mentions (.write dest))
+      let [use] := site.uses.filter mentions | none
+      match use with
+      | .copy p | .move p => guard (p == dst)
+      | _ => none
+      guard (args.any fun a => (Projection.operandUses a.operand).any mentions)
+      return current
+    let next ←
+      match term with
+      | .Goto t _ | .Assert _ _ _ t _ | .Call _ _ _ (some t) .. => some t
+      | _ => none
+    guard ((Projection.BoxBorrow.solePredecessor src next) == some current)
+    guard (!(← src.body.basicBlocks[next]?).cleanup)
+    current := next
+    start := 0
+  none
+
+/-- Infer the first call use of a compiler-marked two-phase temporary.
+    Joins, branching evaluation and erased borrow kinds still require source evidence. -/
+def markedActivations (src : Rust.MIR.Function) (plan : SliceIndices)
+    : List (Nat × BasicBlockId) :=
+  Id.run do
+    let body := src.body
+    let mut activations := #[]
+    let mut offset := 1
+    for block in body.basicBlocks, bb in [:body.basicBlocks.size] do
+      for statement in block.statements, row in [:block.statements.size] do
+        let .Assign dst@⟨temp,#[]⟩ (.Ref _ (.Mut .TwoPhaseBorrow) p) := statement.kind |
+          continue
+        unless temp > body.argumentCount do
+          continue
+        unless (body.locals[temp]?.bind (src.types[·]?)) matches some (.ref .Mut _) do
+          continue
+        unless (slotOf src p plan).isSome do
+          continue
+        if let some call := activationBlock src bb row dst then
+          activations := activations.push (offset + row,call)
+      offset := offset + block.statements.size
+    return activations.toList
+
+-- A retagging copy can also stand for a shorter exclusive reborrow
+-- when it passes an incoming reference directly into the next call.
+def argumentCopy (src : Rust.MIR.Function) (b : BasicBlock) (i : Nat) (p : Place)
+    : Bool :=
+  p.projection.isEmpty
+  && p.localId != 0
+  && p.localId ≤ src.body.argumentCount
+  && (match b.terminator.kind with
+      | .Call _ args .. =>
+          args.any
+            fun arg =>
+              match arg.operand with
+              | .Move ⟨k,#[]⟩ | .Copy ⟨k,#[]⟩ => i == k
+              | _ => false
+      | _ => false)
+
 -- Prepare a projection only. The executable body always contains the
 -- original mutable borrow. At a call with cleanup, the activation belongs
 -- to the common block, before either edge evaluates the call arguments.
 def phasePlan (src : Rust.MIR.Function) (info : BorrowInfo) (parent : Nat)
     : Option (Rust.MIR.Function × List Event) := do
   let src ← reborrowReturn src info parent
-  if info.activations.isEmpty && info.reborrows.isEmpty then return (src,[])
+  let activations :=
+    info.activations
+    ++ if info.inferActivations then
+          (markedActivations src info.indices).filter
+            (fun (key,_) =>
+              (info.activations.lookup key).isNone && !info.reborrows.contains key)
+        else
+          []
+  if activations.isEmpty && info.reborrows.isEmpty then return (src,[])
   guard info.reborrows.Nodup
-  guard (info.activations.map Prod.fst).Nodup
+  guard (activations.map Prod.fst).Nodup
   let mut blocks := src.body.basicBlocks
   let mut offset := 1
   let mut events := #[]
@@ -828,7 +815,9 @@ def phasePlan (src : Rust.MIR.Function) (info : BorrowInfo) (parent : Nat)
     for st in b.statements, n in [:b.statements.size] do
       let key := offset + n
       if info.reborrows.contains key then
-        let .Assign ⟨i,#[]⟩ (.Use (.Copy p) .No) := st.kind | none
+        let .Assign ⟨i,#[]⟩ (.Use (.Copy p) mode) := st.kind | none
+        guard
+          ((mode matches .No) || (n + 1 == b.statements.size && argumentCopy src b i p))
         guard (i > src.body.argumentCount && i != p.localId)
         let (t,_) ← (((Translation.placeTy p).run ⟨src,#[]⟩).run ()).toOption
         let .ref .Mut _ ← src.types[t]? | none
@@ -837,7 +826,7 @@ def phasePlan (src : Rust.MIR.Function) (info : BorrowInfo) (parent : Nat)
         let kind := StatementKind.Assign ⟨i,#[]⟩ (.Ref .Erased (.Mut .Default) place)
         statements := statements.set! n {st with kind}
         seen := seen + 1
-      else if let some call := info.activations.lookup key then
+      else if let some call := activations.lookup key then
         let .Assign dst (.Ref r (.Mut kind) p) := st.kind | none
         guard (kind matches .TwoPhaseBorrow | .Default)
         guard dst.projection.isEmpty
@@ -855,7 +844,7 @@ def phasePlan (src : Rust.MIR.Function) (info : BorrowInfo) (parent : Nat)
         seen := seen + 1
     offset := offset + b.statements.size
     blocks := blocks.set! bb {b with statements := statements}
-  guard (seen == info.activations.length + info.reborrows.length)
+  guard (seen == activations.length + info.reborrows.length)
   return ({src with body := {src.body with basicBlocks := blocks}},events.toList)
 
 -- Continue contains the success value. Break contains the whole
@@ -992,8 +981,31 @@ def familyRoute (families : Families) (r : Route) : Bool :=
                 || (r.inputs.any (fun a => a.move && decide (Under a.slot s))
                     && r.links.all fun (u,v) => (s == u) == (d == v))))
 
-def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
-    : Option (List (Nat × Route)) := do
+/-- A pending call keeps the original block number used by BorrowInfo.call or .indirect.
+    The normal edge of a split call can have a different row number. -/
+structure PendingCall where
+  block : BasicBlockId
+  directType : Option TyId
+  shape : CallShape
+  assembly : Bool := false
+
+structure RoutePlan where
+  routes : List (Nat × Route)
+  pending : Option PendingCall := none
+
+-- Only a missing effect can be suspended. An invalid supplied summary,
+-- an unsupported operand or a bad local transfer must still fail.
+def pendingCall (src : Rust.MIR.Function) (info : BorrowInfo) (parent offset : Nat)
+    (ty : Option TyId) (ops : List Operand) (dst : Place) (writes : Bool)
+    (summary : Option CallSummary)
+    : Option (Option PendingCall) := do
+  if summary.isSome then return none
+  let c ← callShape src info parent offset ops dst writes
+  if c.scalar then return none
+  return some ⟨parent,ty,c,false⟩
+
+def blockRoutePlan (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
+    : Option RoutePlan := do
   let original := src.body
   let src := src.calls
   let split := info.splitUnwind src
@@ -1014,11 +1026,21 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
           routes := routes ++ (← assignment src info parent offset p ctor).toArray
     offset := offset + uses.length
   offset := offset + activations.length
+  if let .InlineAsm asm := b.terminator.kind then
+    let (ops,dst,_) ← Projection.assemblyOperands asm
+    let some effect := info.assembly parent
+    | return ⟨
+        routes.toList,
+        some ⟨parent,none,← callShape src info parent offset ops dst,true⟩
+      ⟩
+    guard effect.unwind.isNone
+    let rs ← callRoute src info parent offset (some effect) ops dst
+    return {routes := routes.toList ++ rs}
   if let .Drop p _ unwind _ none := b.terminator.kind then
     if let some summary := info.dropEffects parent then
       guard (!Projection.savedChild src p)
       if branch.isNone && Projection.splitReportedUnwind (split parent) unwind then
-        return routes.toList
+        return {routes := routes.toList}
       let effects :=
         if branch == some false then
           summary.unwind.getD summary.normal
@@ -1026,55 +1048,40 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
           summary.normal
       let drop ←
         callRoute src info parent offset (some (.fromEffects effects)) [.Move p] p false
-      return routes.toList
-      ++ (if branch.isSome then drop.map fun (_,r) => (0,r) else drop)
+      return {
+        routes :=
+          routes.toList ++ (if branch.isSome then drop.map fun (_,r) => (0,r) else drop)
+      }
+  let tail :=
+    original.basicBlocks[parent]?.any
+      fun block => block.terminator.kind matches .TailCall ..
   if let .Call (.Constant ⟨_,_,.Val .ZeroSized t⟩) args dest target u .. :=
       b.terminator.kind then
     let ops := args.toList.map (·.operand)
     let .fnDef callee ← src.types[t]? | none
     let summary := info.callSummary parent callee
     if target.isNone then
-      let terminalSummary :=
-        summary.map
-          fun s =>
-            match s.unwind with
-            | none => s
-            | some u =>
-                {s with toCallEffects := {u with requires := s.requires ++ u.requires}}
-      let terminal ← callRoute src info parent offset terminalSummary ops dest false
-      return routes.toList ++ terminal
+      if let some request ←
+          pendingCall src info parent offset (some t) ops dest false summary then
+        return ⟨routes.toList,some request⟩
+      let terminal ←
+        callRoute src info parent offset (summary.map terminalCallSummary) ops dest false
+      return {routes := routes.toList ++ terminal}
     if ((u matches .Cleanup _) || split parent) && branch != some true then
       if branch = some false then
         if let some effects := summary.bind (·.unwind) then
           let call ←
             callRoute src info parent offset (some (.fromEffects effects)) ops dest false
-          return call.map fun (_,r) => (0,r)
-      return routes.toList
-    -- Capture tail-call preconditions from the original terminator, before
-    -- the normalized call's synthetic return can discard the argument list.
+          return {routes := call.map fun (_,r) => (0,r)}
+      return {routes := routes.toList}
     let complete :=
       fun (call : List (Nat × Route)) => do
-        if branch.isSome then return call.map fun (_,r) => (0,r)
-        if let some ⟨_,⟨_,.TailCall ..⟩,_⟩ := original.basicBlocks[parent]? then
-          let inputs ← operands src info parent offset (args.toList.map (·.operand))
-          let mut bounds := #[]
-          for a in inputs do
-            for p in ← belowSlot (plan := info.indices) src a.slot do
-              bounds := bounds.push (extendSlot a.slot p,Requirement.outsideFrame)
-          if !bounds.isEmpty then
-            -- Even builtins returning only a scalar must check their inputs.
-            let r ←
-              match call with
-              | [] =>
-                  pure
-                    (Route.mk inputs (← slotOf (plan := info.indices) src dest) [] [] []
-                      [] none)
-              | [(_,r)] => pure r
-              | _ => none
-            guard (inputs == r.inputs)
-            return routes.toList
-            ++ [(offset,{r with requires := r.requires ++ bounds.toList})]
-        return routes.toList ++ call
+        let call ←
+          if tail then tailCallBounds src info parent offset ops dest call else pure call
+        return {
+          routes :=
+            routes.toList ++ (if branch.isSome then call.map fun (_,r) => (0,r) else call)
+        }
     if let some (.fnDef (.storage "leak" e)) := src.types[t]? then
       -- The box is consumed. Its storage survives the call, but any
       -- references in its payload retain their own lifetime constraints.
@@ -1103,7 +1110,7 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
             guard (!paths.isEmpty)
             pure (paths.map (fun p => (extendSlot base p,payload)),[])
           else
-            linksFrom info.indices src arg.operand payload
+            linksFrom info src arg.operand payload
         return ← complete [(offset,⟨inputs,slot,links,[],[],statics,none⟩)]
       return ← complete []
     if src.types[t]?
@@ -1119,16 +1126,24 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
       return ← complete call
     let evidence ←
       match target with
-      | .direct .. | .closure .. | .method .. => pure summary
-      | .memory "mem_forget" => pure (some {returns := []})
-      | .memory "mem_swap" | .memory "mem_replace" => do
-          let some first := args[0]? | none
-          let base ← inputSlot src info.indices first.operand
-          match ← belowSlot (plan := info.indices) src base, target with
-          | [[]], _ => pure (some {returns := []})
-          | [[],[.behind]], .memory "mem_replace" => pure (some CallSummary.replace)
-          | [[],[.behind]], .memory "mem_swap" => pure (some CallSummary.swap)
-          | _, _ => none
+      | .direct .. =>
+          pure
+            (summary
+              <|> info.localSummary t
+              -- A captured constructor describes the callee layout. Use
+              -- it only if the formal paths exist at this instantiation.
+              <|> ((info.inferredConstructor t).bind
+                    fun candidate => do
+                      let _ ← callRoute src info parent offset (some candidate) ops dest
+                      return candidate)
+              <|> (info.knownCall t).bind
+                    (fun e => knownCallSummary src info.indices e ops dest))
+      | .closure .. | .method .. => pure summary
+      | .memory "mem_forget" =>
+          pure (knownCallSummary src info.indices .noReferenceFlow ops dest)
+      | .memory "mem_swap" => pure (knownCallSummary src info.indices .swap ops dest)
+      | .memory "mem_replace" =>
+          pure (knownCallSummary src info.indices .replace ops dest)
       | .pinNew => pure (some {returns := [((0,[]),field 0)]})
       | .pinGet => pure (some {returns := [((0,field 0),[])]})
       | .strBytes => pure (some {returns := [((0,[]),[])]})
@@ -1138,9 +1153,58 @@ def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
               (← slotOf (plan := info.indices) src dest)
           pure (some {returns := paths.map (fun p => ((0,p),p))})
       | _ => none
+    if let some request ←
+        pendingCall src info parent offset (some t) ops dest true evidence then
+      return ⟨routes.toList,some request⟩
     let call ← callRoute src info parent offset evidence ops dest
     return ← complete call
-  return routes.toList
+  if let .Call fn args dest target unwind .. := b.terminator.kind then
+    Projection.indirectCall src fn args dest target
+    let reads ← Projection.readOperand (visitPlace src info.indices) fn
+    let start := offset + reads.length
+    let ops := args.toList.map (·.operand)
+    let summary := info.indirect parent
+    if target.isNone then
+      if let some request ←
+          pendingCall src info parent start none ops dest false summary then
+        return ⟨routes.toList,some request⟩
+      let terminal ←
+        callRoute src info parent start (summary.map terminalCallSummary) ops dest false
+      return {routes := routes.toList ++ terminal}
+    if (unwind matches .Cleanup _) || split parent then
+      if branch.isNone then return {routes := routes.toList}
+      if branch == some false then
+        let some effects := summary.bind (·.unwind) | return {routes := []}
+        let call ←
+          callRoute src info parent start (some (.fromEffects effects)) ops dest false
+        return {routes := call.map fun (_,r) => (reads.length,r)}
+    if let some request ←
+        pendingCall src info parent start none ops dest true summary then
+      return ⟨routes.toList,some request⟩
+    let call ← callRoute src info parent start summary ops dest
+    let call ←
+      if tail then tailCallBounds src info parent start ops dest call else pure call
+    return {
+      routes :=
+        routes.toList
+        ++ (if branch.isSome then call.map fun (_,r) => (reads.length,r) else call)
+    }
+  return {routes := routes.toList}
+
+/-- A diagnostic plan can expose a contract parameter only after checking the
+    local routes. Reproject with the summary to check the full row and any unwind split. -/
+def routePlanAt (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
+    : Option RoutePlan := do
+  let (src,families) ← routeInput src info.indices info.callReborrows
+  let plan ← blockRoutePlan src info bb
+  guard (plan.routes.all fun (_,r) => familyRoute families r)
+  return plan
+
+def blockRoutes (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
+    : Option (List (Nat × Route)) := do
+  let plan ← blockRoutePlan src info bb
+  guard plan.pending.isNone
+  return plan.routes
 
 def routesAt (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
     : Option (List (Nat × Route)) := do

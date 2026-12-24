@@ -30,7 +30,8 @@ def readValue {α : Type} (visit : Visitor α) (key : Key) : Rvalue → Option (
   | .RawPtr .Const ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .copy
   | .WrapUnsafeBinder x _ | .Use x _ | .Repeat x _ | .UnaryOp _ x => readOperand visit x
   | .BinaryOp _ x y => do return (← readOperand visit x) ++ (← readOperand visit y)
-  | .Cast (.PointerCoercion (.ReifyFnPointer .Safe) _)
+  | .Cast (.PointerCoercion (.ReifyFnPointer _) _) (.Constant ⟨_,_,.Val .ZeroSized _⟩) _
+  | .Cast (.PointerCoercion (.ClosureFnPointer _) _)
       (.Constant ⟨_,_,.Val .ZeroSized _⟩) _ => some []
   | .Cast .BoxDerefTransmute x _
   | .Cast (.PointerCoercion .MutToConstPointer _) x _
@@ -46,6 +47,7 @@ def readValue {α : Type} (visit : Visitor α) (key : Key) : Rvalue → Option (
   | .Cast .FloatToFloat x _
   | .Cast .IntToFloat x _
   | .Cast (.PointerCoercion .Unsize _) x _ => readOperand visit x
+  | .Aggregate (.RawPtr ..) xs
   | .Aggregate .Tuple xs
   | .Aggregate (.Array _) xs
   | .Aggregate (.Closure ..) xs

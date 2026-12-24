@@ -108,11 +108,14 @@ toolchain and feature gates for the Rust fixtures unchanged.
 ```sh
 rustup toolchain install "$(cat tests/rust/rust-toolchain)" --profile minimal --component rustc-dev --component llvm-tools
 make rust-exporter
-lake build Rust Rust.Tools.Import
+lake build Rust Rust.Tools.Import Rust.Translation.Projection.Extract
 build/mir-export/debug/mir-export tests/rust/open.rs --open > build/open.json
 build/mir-export/debug/mir-export tests/rust/core.rs identity twice > build/core.json
 build/mir-export/debug/mir-export tests/rust/patterns.rs splat > build/patterns.json
 ```
+
+With `--open`, rustc determines the crate name from the source declaration or
+the input filename, just as in a regular compilation.
 
 Save the following as `build/Example.lean` and run `lake env lean build/Example.lean`.
 The [elaborators](../Rust/Tools/Import.lean) resolve paths relative to the
@@ -125,9 +128,11 @@ references before reflecting the crate as Lean constructors.
 ```lean
 import Rust
 import Rust.Tools.Import
+import Rust.Translation.Projection.Extract
 
 def capture := rust_open% "open.json"
 def bodies : Array Miri.MIR.Body := capture.mir
+def borrowSites := capture.extractBorrow
 
 def pair : Rust.MIR.Crate := rust_crate% "core.json" 1001
 def arrays := rust_mir% "patterns.json"
@@ -193,7 +198,13 @@ then applies to the entire array under any structural interface. See
 [the scope of the theorem](rust-embedding.md) for what this proves.
 
 For [borrow safety](rust-coverage.md#from-open-mir-to-borrowsafe),
-`--open` also records an optional `shape` on each type. The
+`OpenDocument.extractBorrow` records place uses and transfer sites for
+every statement and terminator. It keeps the compiler's copy and move
+tags, index locals, and source sites. A call retains its operands,
+destination, and return and unwind targets. These facts are available even
+when type slots are opaque or generic. [Extraction](../Rust/Translation/Projection/Extract.lean)
+
+`--open` also records an optional `shape` on each type. The resolved
 [borrow projection](../Rust/Translation/Projection/Import.lean) reads
 field and pointee indices, mutability and array lengths directly.
 It checks indices and field counts and uses the compiler definition ID
@@ -209,19 +220,109 @@ for type parameters, `usize` array lengths and associated types. The
 `associated` field identifies the associated declaration. A `hidden`
 field identifies an allocator or marker payload that needs a separate
 check for references. These inputs affect only the static projection.
+Resolving borrow routes may also require call effects, origin evidence,
+or borrow facts erased from runtime MIR.
+
+`BorrowArgs.abstractTypes` keeps unresolved type parameters and associated
+types as opaque loan families. A compiler `copyable` fact gives a
+shared group for a `Copy` parameter. Otherwise the projection can move
+a family as a whole and requires more information to inspect it. It also
+retains unknown lengths for whole arrays whose elements carry no loan
+components. Other array projections need a `usize` argument. [Borrow arguments](../Rust/Translation/Projection/Import.lean)
+
+The [constant projection](../Rust/Translation/Projection/Routes.lean)
+uses compiler evidence from `OpenItem.borrowInfo`. The open capture
+retains the original operand and distinguishes the following cases.
+
+* Immutable byte arrays and slices carry an extent. `staticRefs` pairs
+  a storage slot with its shared reference type. `staticValues` covers
+  evaluated products with unconditional shared components.
+* `staticVariants` records the active tag at a path through a promoted
+  or static value. The importer checks paths and tag ranges. A route
+  assigns program lifetime to present shared origins and marks other
+  variants inactive. Missing required tags block the route.
+* `emptyMutRefs` identifies promoted mutable references to zero-length
+  arrays. Only these promotions use a fresh exclusive origin.
+* An unevaluated associated constant used only through whole shared
+  borrows before destruction contributes a shared dependency on the
+  closed constant. The projection assumes the constant is valid and
+  independent of the caller's local loans. Moving the opaque owner or
+  inspecting a field needs more evidence.
+
+For a function-pointer call, `BorrowInfo.indirect` supplies a contract that
+applies to every target that can reach that call site. The projection checks
+the erased signature and evaluates the pointer before the arguments. The
+unwind edge records only the applicable effects and does not write the
+return destination. [Call projection](../Rust/Translation/Projection/Paths.lean)
+
+Rustc's diagnostic and language items identify library calls whose effects
+the projection already understands, including `mem::replace`, `mem::swap`
+and `Pin::new_unchecked`. A `mem::drop` call can use the empty reference flow
+contract when rustc establishes that the argument needs no destructor.
+`OpenDocument.borrowInfo` also consults directly named local bodies present
+in the capture. It follows whole arguments, a projected borrow, and the
+field origins of straight-line constructors, including inactive variants.
+It can also recognize a loan-free result across branches with no calls,
+drops or writes through pointers. An explicit call contract takes precedence. [Call effects](../Rust/Translation/Projection/Import.lean)
+
+The open exporter asks rustc to normalize projections and trait objects
+before assigning type slots. A resolved associated type and its normalized
+form share one slot. Unresolved projections keep their arguments distinct.
+The projection
+also recognizes `Box::new` and standard `Deref` and `DerefMut` calls on
+`Box`, `Vec`, and `String`. The dereference summary borrows the whole
+receiver and requires a single result reference with no nested loan
+components. [Borrow routes](../Rust/Translation/Projection/Routes.lean)
+
+When rustc marks a reservation as two-phase and the first use of its
+temporary is a single whole argument, projection records the activation
+at that call. It can follow a chain of unique normal continuations through
+argument evaluation. Joins, branching evaluation and borrow distinctions
+erased by optimization still require source evidence. [Activations](../Rust/Translation/Projection/Routes.lean)
+
+At a [storage join](../Rust/Translation/Projection/Paths.lean), the projection
+can use the slots live on every incoming edge. An ambiguous lifetime marker
+or an access to a slot missing on one edge still blocks the projection.
+
+`routePlanAt` separates local routes from a pending effect. Each
+request gives the source block, direct function type slot if present,
+input components and result paths. Instantiate `BorrowInfo.call` with
+the block and compiler definition ID, or `BorrowInfo.indirect` with the
+block for a function pointer. If the inferred constructor summary names
+paths unavailable in the caller, the plan asks for an explicit contract.
+Single-output inline assembly with one normal successor and no unwind
+uses `BorrowInfo.assembly` keyed by block, even with scalar operands.
+Recompute the rows with each contract because unwind effects can change
+the graph. `routesAt` still fails on a pending effect. Invalid supplied
+summaries and local route failures also fail the plan. A plan alone
+establishes no borrow-safety judgment.
+[Executable checks](../tests/rust/Open.lean.in) ·
+[Corpus results and rustc comparison](rust-coverage.md#automated-projection-coverage)
+
+An external function accepting two mutable reference cells can leave both
+cells unchanged or swap their contents. The same caller produces identical
+open captures against both implementations. Resolving its transfer requires
+the effect of the linked callee. [Compiler comparison](../tools/check_rust_import.py)
+
+An async closure has its own capture fields. The exporter reads those
+fields separately from the coroutine frame of the future it constructs.
+For local coroutines the projection uses rustc's frame layout to
+distinguish captures, the state word and saved locals.
+A saved local has one loan path across suspension variants. Constructing
+a frame transfers its captures and leaves saved slots inactive. Pinning
+and cancellation still require their own justification.
 
 For [opaque or indirect payloads](rust-coverage.md#hidden-references-and-opaque-types),
 the projection can track a whole family of loans without exposing its
-fields. Compiler-marked opaque types use `borrowFamily`. Missing shapes
-and unresolved parameters still prevent building a borrow view.
+fields. Compiler-marked opaque types use `borrowFamily`. The default
+borrow view requires concrete arguments for unresolved parameters.
 
 The exporter asks rustc to normalize array lengths in instantiated
 fields. For [array repeats](rust-coverage.md#array-repeats), the optional
 `repeatLengths` table records a value or const binder at the original
 compiler constant index. Lean checks that the resolved length agrees
 with the destination. The original MIR body and its indices remain
-unchanged. The linked importer rejects both forms of projection-only
-type metadata.
+unchanged. The linked importer rejects projection-only type metadata.
 
 [`OpenDocument.borrowView`](../Rust/Translation/Projection/Import.lean)
 returns a `BorrowView`. Use its `functions` field for source analysis.
@@ -518,7 +619,8 @@ Rattle ownership contract.
 
 #### Reference fields, calls and region bounds
 
-The [typed projection](../Rust/Translation/Projection/Routes.lean) preserves how
+The [typed projection](../Rust/Translation/Projection/Routes.lean) uses
+[component layouts](../Rust/Translation/Projection/Layout.lean) to track how
 each assignment or call connects input slots to output slots. A slot
 is a local and a field path. Every transfer has a fixed offset in its
 block's source events. A proposed witness cannot exchange two tuple
@@ -1412,14 +1514,19 @@ lazy initialization or thread-local destructors.
 [BoxBorrow](../tests/rust/BoxBorrow.lean.in) proves `LinkedCrateCoverage` for
 the one-function crate extracted from `boxed` in [memory.rs](../tests/rust/memory.rs).
 Rustc loads the heap value through a raw pointer temporary. The
-[projection](../Rust/Translation/Projection/Routes.lean) accepts this pattern when
+[projection](../Rust/Translation/Projection/Layout.lean) accepts this pattern when
 the temporary has a unique definition by `BoxDerefTransmute` and the
 owner is an argument, a single allocation or a move into the binding at
 entry. The projection checks for rebinding, address-taking and edges back
-to entry. The trace reads the
-temporary and charges the access to the owner. Field zero represents the
-pointer and field one represents the payload in the loan tree. These
-paths describe ownership independently of the machine layout.
+to entry. A [second check](../Rust/Translation/Projection/Box.lean)
+can follow a box header load through compiler pointer checks when
+every use has a unique path back to that load. This also handles the
+`Box.0.0` pointer read in drop glue. The trace reads the temporary and
+charges the access to the owner. Field zero represents the pointer.
+The usual loan layout uses field one for the payload. If a box also
+owns a loan-bearing allocator, field one tracks that allocator and
+field two tracks the payload. These paths describe ownership
+independently of the machine layout.
 
 [`after_move`](../Rust/Proofs/BorrowSafety/Initialization.lean) applies to any function
 satisfying `BorrowSafe` and any corresponding source path. After a move of
@@ -1434,8 +1541,11 @@ type is `Box<&mut u8>`. The allocation routes the reference from the
 argument into the owned payload. The proof supplies the last-use move
 that rustc emits as a copy. It proves coverage with the input lifetime
 bound and rules out every witness when the bound is removed.
-Forming `&raw const *p` transports a pointer value. The projection still
-rejects independent raw pointer dereferences.
+Forming `&raw const *p` transports a pointer value. Independent raw
+dereferences retain the pointer crossing in the access path. An ordinary
+raw pointer has no reference slot that could justify the access as a Rust
+loan. A borrowed box whose header read can be bypassed still fails the
+owner check.
 
 [BoxChain](../tests/rust/BoxChain.lean.in) proves coverage for the
 recursive list constructor `push`. The projection visits the finite
@@ -1537,7 +1647,8 @@ The [assignment projection](../Rust/Translation/Projection/Access.lean) reads ty
 MIR operands, product fields and reference dereferences. A normal
 reference reborrow is a `Ref` on a place containing `Deref`. Statement
 positions supply loan keys. Outside the [supported loan chains](#nested-field-reborrows),
-the caller supplies loan ends and any [two-phase activation][two-phase].
+the caller supplies loan ends. [Two-phase activation][two-phase] comes
+from a unique first call use of a marked reservation or an explicit source fact.
 The function-wide projection accepts `BorrowInfo.activations` pairs
 of a one-based statement key and the activating call block. It checks
 the mutable receiver and the call operand. The shared reservation spans
@@ -1553,8 +1664,8 @@ that moves the loan's child. An early loan end makes the child invalid.
 Keeping the loan live prevents the argument read.
 
 `pending_loan` rules out using an alias carrying a reserved key.
-A bare two-phase `Ref` lacks its activation point and fails projection.
-The compiler or caller must supply trustworthy activation metadata.
+When the first use cannot be recovered from the runtime body, the
+compiler or caller supplies the activation point.
 The runtime body always uses the original mutable borrow.
 
 In the [`replace(x, *x)` fixture](../tests/rust/borrow.rs), Rust 1.100.1
@@ -1915,7 +2026,7 @@ fixtures. They test the adapter separately from rustc capture.
 `lake test` also runs [focused lowering tests](../tests/Checks/Lowering.lean)
 including the associated-type examples from upstream `Erased.antt`.
 
-For a second check, use the [pinned checkout and AnTT setup](plan.md).
+For a second check, use the [pinned checkout and AnTT setup](rattle-verification.md#running-the-checks).
 The optional printer command uses `build/full.json` from [Try it](#try-it).
 
 ```sh

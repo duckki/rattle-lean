@@ -98,10 +98,12 @@ deriving instance ToExpr for Bound
 deriving instance ToExpr for Span
 deriving instance ToExpr for Template
 deriving instance ToExpr for LinkedDocument
+deriving instance ToExpr for Rust.Translation.KnownCallEffect
 deriving instance ToExpr for FunctionRef
 deriving instance ToExpr for TypeRef
 deriving instance ToExpr for Rust.Translation.Import.Storage
 deriving instance ToExpr for RepeatLength
+deriving instance ToExpr for StaticVariant
 deriving instance ToExpr for OpenItem
 deriving instance ToExpr for OpenDocument
 

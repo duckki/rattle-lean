@@ -166,7 +166,7 @@ lists sampled and proof-only cases separately. With AnTT and a stage 0
 named core module, `make verify` also checks the upstream semantics tests
 and compares live results across all seven semantics libraries, loan trees,
 typing rule conditions, the packed MIR reader and the reference frontend.
-The semantic comparisons include [950 reproducible inputs](plan.md#replaying-generated-inputs)
+The semantic comparisons include [950 reproducible inputs](rattle-verification.md#replaying-generated-inputs)
 for integer boundaries, floating-point rounding, memory and pointer
 provenance, generic types and layouts, and concurrent execution.
 The reader comparison checks 646 acceptance decisions and all 381
@@ -175,8 +175,8 @@ accepted values, covering 225 tags and 10 records.
 On x86-64 Linux, `make compiler-check` uses the self-hosted Rattle compiler
 to produce crate and whole-program MIR and check both Lean round trips.
 This separate check still needs its first run with a real compiler.
-See the [verification plan](plan.md) for setup, evidence, remaining
-cases and limitations.
+See the [verification guide](rattle-verification.md) for setup, evidence and
+limitations.
 
 The port includes code from Rattle under [Apache 2.0](../LICENSE-Rattle).
 See [NOTICE-Rattle](../NOTICE-Rattle).

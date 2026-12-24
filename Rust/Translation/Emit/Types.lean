@@ -434,6 +434,10 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
   | .fnDef _
   | .methodParams ..
   | .borrowFamily
+  | .borrowShared
+  | .borrowMarker
+  | .borrowAllocated ..
+  | .borrowUnion ..
   | .repeatLengths ..
   | .dropArgs ..
   | .checks ..

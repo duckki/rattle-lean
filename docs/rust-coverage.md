@@ -18,6 +18,79 @@ Second, the projection needs the borrow evidence for every item.
 The open importer can now supply the type structure for this projection.
 The proof still needs the source facts.
 
+## Automated projection coverage
+
+The Rust 1.100.1 scan used the [published Borrow Calculus manifest][borrow-calculus-manifest]
+of 4,274 test variants. On aarch64 macOS, the open exporter and Lean parser
+produced 1,734 captures containing 7,027 MIR bodies. The scan checked access
+and transfer projection on 48,766 rows using compiler evidence and the
+built-in and inferred call summaries. It opted into final-use projection and
+retried with symbolic families when concrete layouts were unavailable.
+All bodies have local projections. Of those, 4,630 project fully and 2,397
+have one or more pending effects.
+
+### What Rust carries across a call
+
+The MIR borrow checker uses the callee's function signature. It instantiates
+bound lifetimes at the call, normalizes the signature, and checks the argument
+and destination types. When it borrow-checks a closure, it can propagate
+outlives requirements to the enclosing body. Those requirements are checked at
+the closure creation site. [MIR call checking][rustc-call-checking] ·
+[Closure constraints][rustc-closure-constraints]
+
+We can use the same type and lifetime facts to constrain an explicit effect.
+For example, `fn pick<'a>(x: &'a T, y: &'a T) -> &'a T` constrains the
+result's lifetime while leaving its origin open. An effect summary can identify
+that origin, describe updates through arguments and specify what happens
+on unwind. A trait method's signature constrains all implementations. Effects
+that depend on the implementation require an explicit contract for the
+selected callee. [Projection inputs](../Rust/Translation/Projection/Routes.lean)
+
+### Pending effects by callee
+
+The 8,519 pending sites form 991 groups. For external calls, the report groups
+by the exported compiler identity and merges aliases such as the `core`
+and `std` paths for `Iterator::next`. Local definitions are keyed within
+their capture so unrelated fixtures can use the same name. An unresolved
+function pointer or inline assembly remains a site-specific group.
+
+| Effect | Sites | Groups |
+| --- | ---: | ---: |
+| External declaration | 6,898 | 264 |
+| Captured local callee | 1,239 | 495 |
+| Other local declaration | 365 | 215 |
+| Indirect call | 11 | 11 |
+| Inline assembly | 6 | 6 |
+
+One declaration can need several contracts for different implementations or
+instantiations. A parameterized contract can cover multiple sites. The
+table estimates coverage if explicit contracts resolve every site for the
+callee and all callees above it. A body is counted as newly complete only
+when every pending site in that body is covered.
+
+| Callee | Sites | Cumulative share of pending sites | Additional complete bodies |
+| --- | ---: | ---: | ---: |
+| `core::panicking::assert_failed` | 1,708 | 20.05% | 203 |
+| `PartialEq::eq` | 887 | 30.46% | 297 |
+| `Deref::deref` | 394 | 35.09% | 325 |
+| `fmt::Arguments::new` | 307 | 38.69% | 325 |
+| `fmt::rt::Argument::new_display` | 237 | 41.47% | 416 |
+| `Fn::call` | 218 | 44.03% | 539 |
+| `Index::index` | 183 | 46.18% | 565 |
+| `Clone::clone` | 168 | 48.15% | 629 |
+| `Iterator::next` | 149 | 49.90% | 652 |
+| `FnMut::call_mut` | 148 | 51.64% | 740 |
+
+Resolving these ten groups would bring full projection to 5,370 of 7,027
+bodies. For example, all 1,708 `assert_failed` sites lack a normal successor
+in MIR, and 490 have a cleanup edge. The cleanup effects still need explicit
+contracts. This automated count measures projection coverage. Establishing
+`BorrowSafe` requires compatible effects and a loan witness.
+
+[borrow-calculus-manifest]: https://github.com/AeneasVerif/charon-borrow-checker/blob/163935518103d91a05fc38cb2ab36c2c56d86f29/docs/borrow-check-evaluation-results.tsv
+[rustc-call-checking]: https://doc.rust-lang.org/stable/nightly-rustc/src/rustc_borrowck/type_check/mod.rs.html
+[rustc-closure-constraints]: https://rustc-dev-guide.rust-lang.org/borrow_check/region_inference/closure_constraints.html
+
 ## From open MIR to BorrowSafe
 
 Use `import Rust.Proofs.Coverage.Import` for the
@@ -73,10 +146,19 @@ These checks leave the callee implementation and other indices open.
 In this example rustc copies a mutable slice out of a tuple before each
 call. `BorrowInfo.reborrows` supplies one-based statement keys in the
 borrow projection, using the same numbering as `activations`. A key must
-identify an unretagged copy of a mutable reference into a distinct
-temporary of the same type. Duplicate, overlapping or missing keys
-fail validation. `BorrowInfo.moved` separately identifies the last uses
-of the temporaries by event offset.
+identify a copy of a mutable reference into a distinct temporary of
+the same type. A retagging copy must pass a whole incoming reference
+through that temporary directly to the next call. Duplicate, overlapping
+or missing keys fail validation. `BorrowInfo.moved` separately identifies
+the last uses of the temporaries by event offset.
+
+The optional [`BorrowInfo.consumeFinalUses`](../Rust/Translation/Projection/Consumption.lean)
+policy projects eligible mutable pointer temporaries as reborrows. It
+can consume an opaque family on a final MIR copy. The traversal checks
+for repeated uses, address exposure and uses on successors, including
+cleanup and back edges, up to a whole redefinition or storage boundary.
+This chooses a stricter use of the copied value. It neither recovers
+erased Rust source syntax nor establishes permission to move it.
 
 An implicit reborrow at a call operand has no such assignment. For
 [`revisit`](../tests/rust/Effects.lean.in), `BorrowInfo.callReborrows`
@@ -214,12 +296,30 @@ apply to every suffix under the slot. The rule conservatively covers
 potential references, including those in a possibly uninitialized
 payload. It does not imply the presence of an initialized element.
 
-Trait objects, unions, coroutine frames and opaque aliases also use
-families. A recursive reference keeps its outer loan and uses a separate
-family for the recursive pointee. Ordinary fields of an opaque payload
-cannot be selected. An operation such as taking a reference out of a
-vector needs additional evidence about the library and the selected
-element. A valid Rust copy can also fail the exclusive transfer rule.
+The [layout projection](../Rust/Translation/Projection/Layout.lean)
+keeps a box allocator distinct from the pointer header and owned payload.
+Erasing a boxed value with no loans leaves its possible loan family
+inactive. Where the concrete layout is recoverable, the projection
+follows unsizing, whole forwarding and aggregate fields. Borrowing such
+a value mutably requires a compatible writeback contract.
+
+Union fields alias one storage location. Loan-free fields overlap at the
+root. Compatible reference views share slots, and constructing a scalar
+arm leaves those slots inactive. Writing raw pointer bits to a union of
+a shared reference and unit supplies no live reference. Incompatible
+views remain opaque. Opaque aliases and unavailable coroutine layouts
+also use families. Local coroutines can use the captured frame layout.
+
+A shared reference to a hidden payload carries a shared dependency
+at a separate path. Copying that view preserves the dependency and
+does not expose or duplicate the owner. A shared coercion to a trait
+object keeps the outer loan and groups the erased shared origins.
+Several sources for the same group still require `Uniform` in a single
+route. Owned families and mutable element families retain the exclusive
+transfer rule. Ordinary fields of an opaque payload cannot be selected.
+Taking a reference out of a vector needs additional evidence about the
+library and the selected element. A valid Rust copy can also fail the
+exclusive transfer rule.
 
 The [open proofs](../tests/rust/OpenArguments.lean.in) cover moving a
 vector, nested vectors, a boxed slice, `MaybeUninit` and a boxed trait
@@ -233,14 +333,28 @@ In `&'a mut [&'b mut u32]`, the header loan has path `[]` and the
 element family has path `[.behind, .left]`. The two lifetimes can differ.
 For a slice of products, each reference field adds its own path below
 that prefix. A whole transfer preserves each family's suffixes, including
-the element index, without assuming a length or a nonempty slice. A
-slice of bare shared references instead uses one copyable origin group
-with a common region bound.
+the element index, without assuming a length or a nonempty slice.
 
-The [projection](../Rust/Translation/Projection/Routes.lean) records a
-read of each dynamic index. Reading or writing through a selected
-reference checks both the header and the element. By default all indices
-use the same loan path. This permits reads and writes through references
+A shared slice of elements with shared dependencies uses one origin
+group per path, retaining the conditional prefixes of nested variants.
+A zero-length array contributes only the outer loan to these groups. For example, coercing
+`&[&T; 2]` to `&[&T]` keeps the header loan and links both array elements
+to the same group. If `T` is opaque, a second group retains both hidden
+dependencies. Each group still requires `CanRoute.Uniform`. The
+[executable check](../tests/rust/Open.lean.in) tests the five links.
+
+For a fixed-size array pattern with reference elements, the projection
+maps the selected interval back to the original element slots. A move
+or drop consumes the selected slots individually. A copy conservatively
+reads the enclosing array and transfers just the selected origins.
+
+The [projection](../Rust/Translation/Projection/Layout.lean) records a
+read of each dynamic index. A unique constant definition, including
+checked addition or subtraction that fits in `usize`, can select a
+fixed-array slot. Otherwise an indexed copy can list all possible
+origins. The safety rules still forbid duplicating exclusive references.
+Reading or writing through a selected reference checks both the header
+and the element. By default slice indices share a loan path. This permits reads and writes through references
 while excluding a transfer that would overwrite a whole family for one
 index.
 
@@ -373,7 +487,7 @@ Each value is finite. Its type puts no bound on the number or depth of
 independent mutable references. Enumerating reference fields by repeatedly
 expanding the type used to fail even for `identity`.
 
-The [adapter](../Rust/Translation/Projection/Routes.lean) follows boxed edges between
+The [adapter](../Rust/Translation/Projection/Layout.lean) follows boxed edges between
 nominal types. It visits each reachable type once, collecting every
 reference field and boxed edge from every variant. A declaration is
 identified by its type index, field path and mutability. Two fields
@@ -464,9 +578,11 @@ recursion depth, even when lifetime arguments change along a cycle.
 The importer and the correspondence of projected accesses to Rust operations
 remain trusted.
 
-The proof covers whole transfers and borrowed views. Access through a
-raw pointer to an opaque recursive box payload and moves between
-incompatible representations still fail. The shared-only tree case has
+The proof covers whole transfers and borrowed views. The projection
+can also expose a successor node when a box header is read, keeping
+the same layout in the parent the box moves out of. Repeated recursive
+edges close with a family. Recording a raw access supplies no permission
+to dereference it. Moves between incompatible representations still fail. The shared-only tree case has
 its own [uniformity check](rust.md#review-of-universal-coverage).
 Rattle execution and its safety judgment are unchanged.
 

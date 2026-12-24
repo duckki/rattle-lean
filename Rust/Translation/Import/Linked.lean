@@ -111,7 +111,13 @@ def toFunction (size : Nat) (addTrait : Option Nat) : Result MIR.Function := do
     let mut entry := t
     match t with
     | .param i => f.binder i .type
-    | .borrowFamily | .repeatLengths .. => throw "borrow metadata in linked capture"
+    | .borrowFamily
+    | .borrowShared
+    | .borrowMarker
+    | .borrowAllocated ..
+    | .borrowUnion ..
+    | .repeatLengths .. =>
+        throw "borrow metadata in linked capture"
     | .constParam i k =>
         match f.item.types[k]? with
         | some (.int .usize) => f.binder i .usize
