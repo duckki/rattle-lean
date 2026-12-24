@@ -19,4 +19,10 @@ Execution and safety are separate parts of the formalization.
 - [Rust guide](docs/rust.md) describes the translation and borrow-safety model.
 - [Verification plan](docs/plan.md) explains how the port is checked against upstream Rattle.
 
-See the [Rattle license](LICENSE-Rattle) and [notices](NOTICE-Rattle).
+## License
+
+This project is licensed under Apache License 2.0. [License](LICENSE)
+
+The upstream Rattle materials retain their license and notices. The vendored
+`lean-miri` code is under the MIT License. [Rattle license](LICENSE-Rattle) ·
+[Rattle notices](NOTICE-Rattle) · [lean-miri license](vendor/lean-miri/LICENSE-MIT)
