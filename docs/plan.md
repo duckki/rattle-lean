@@ -1,22 +1,20 @@
-<!-- Local: Open milestones for Rust projection, safety coverage and Rattle verification. -->
+<!-- Local: Milestones for Rust projection, safety coverage and Rattle verification. -->
 # Project plan
 
 ## 1. Complete Rust MIR projection coverage
 
-Use the pinned Rust 1.100.1 corpus as the regression baseline. All 7,027
-imported bodies have local projections. Of those, 4,630 project fully and
-2,397 have pending call or assembly effects. The baseline and ranked
-coverage estimates are in [Rust projection coverage](rust-coverage.md#automated-projection-coverage).
+**Complete for parameterized projection on Rust 1.100.1.** The
+[open projection](rust-coverage.md#parameterized-projection) covers
+all 7,027 imported bodies and 51,094 rows with zero local gaps under
+the scoped profile. Unresolved effects remain explicit parameters.
 
-- Start with the most frequent callees. Supply explicit effects for
-  supported instances and keep unresolved trait dispatch, function
-  pointers and assembly parameterized.
-- Use compiler types, bounds and control-flow edges to constrain each
-  contract. Record return origins, writebacks and unwind effects where
-  the projection needs them.
-- Rerun the full automated scan after each batch. Check for zero local
-  gaps and report complete bodies and remaining sites by callee. A body
-  reaches full projection when every row resolves with the supplied effects.
+A body reaches full projection with concrete summaries only when every
+row resolves with the supplied effects. The [measured profiles](rust-coverage.md#measured-coverage-with-explicit-contracts)
+raised this count from 4,630 to 5,810 (+1,180). The other 1,217 bodies
+require interpretations for 2,226 sites. The scan reports remaining
+sites by callee and checks that no unresolved local dispatch, function
+pointer or assembly site disappears. Validating the supplied effects
+and establishing borrow safety remain separate obligations.
 
 ## 2. Validate Rust typing and borrow safety against source evidence
 

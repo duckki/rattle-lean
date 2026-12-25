@@ -1213,14 +1213,17 @@ def routesAt (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
   guard (rs.all fun (_,r) => familyRoute families r)
   return rs
 
-def sourceEvents (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
+/-- An open parameter can require a separate outcome row even before a
+    concrete unwind summary is available. -/
+def sourceEventsWithSplit (reported : Rust.MIR.Function → BasicBlockId → Bool)
+    (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
     : Option (List Event × List Nat) := do
   guard (src.body.argumentCount < src.body.locals.size)
   info.indices.validate src
   let src ← accessBody src info.callReborrows
   let original := src.body
   let src := src.calls
-  let split := info.splitUnwind src
+  let split := reported src
   let (parent,branch) ← sourceBlock src bb split
   let (src,activations) ← phasePlan src info parent
   let (xs,next) ← projectBlock true src (visitPlace src info.indices) bb original split
@@ -1244,5 +1247,9 @@ def sourceEvents (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
           return (i,{u with action := .move})
         return (i,u)
   return (events,next)
+
+def sourceEvents (src : Rust.MIR.Function) (info : BorrowInfo) (bb : Nat)
+    : Option (List Event × List Nat) :=
+  sourceEventsWithSplit info.splitUnwind src info bb
 
 end Rust.Translation

@@ -26,8 +26,9 @@ produced 1,734 captures containing 7,027 MIR bodies. The scan checked access
 and transfer projection on 48,766 rows using compiler evidence and the
 built-in and inferred call summaries. It opted into final-use projection and
 retried with symbolic families when concrete layouts were unavailable.
-All bodies have local projections. Of those, 4,630 project fully and 2,397
-have one or more pending effects.
+All bodies have local projections. With baseline evidence, 4,630 project fully and 2,397
+have one or more pending effects. With the [scoped contracts](#measured-coverage-with-explicit-contracts),
+5,810 bodies project fully. All 7,027 have a [parameterized projection](#parameterized-projection).
 
 ### What Rust carries across a call
 
@@ -46,7 +47,7 @@ on unwind. A trait method's signature constrains all implementations. Effects
 that depend on the implementation require an explicit contract for the
 selected callee. [Projection inputs](../Rust/Translation/Projection/Routes.lean)
 
-### Pending effects by callee
+### Baseline pending effects by callee
 
 The 8,519 pending sites form 991 groups. For external calls, the report groups
 by the exported compiler identity and merges aliases such as the `core`
@@ -82,10 +83,117 @@ when every pending site in that body is covered.
 | `FnMut::call_mut` | 148 | 51.64% | 740 |
 
 Resolving these ten groups would bring full projection to 5,370 of 7,027
-bodies. For example, all 1,708 `assert_failed` sites lack a normal successor
-in MIR, and 490 have a cleanup edge. The cleanup effects still need explicit
-contracts. This automated count measures projection coverage. Establishing
-`BorrowSafe` requires compatible effects and a loan witness.
+bodies.
+
+### Measured coverage with explicit contracts
+
+The [scanner](../tools/ScanProjection.lean) reruns the production access
+and route checks after supplying effects. Each profile includes the previous
+one. All four runs covered 1,734 captures and 7,027 bodies with zero local
+gaps. A body counts as complete only when both refusal lists are empty.
+
+| Profile | Rows | Complete bodies | Pending bodies | Pending sites |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 48,766 | 4,630 | 2,397 | 8,519 |
+| assertions | 48,766 | 4,833 | 2,194 | 6,811 |
+| library | 48,774 | 5,285 | 1,742 | 3,666 |
+| scoped | 48,774 | 5,810 | 1,217 | 2,226 |
+
+The [assertion contract](../Rust/Translation/Projection/AssertFailed.lean)
+matches direct external four-argument calls to `core::panicking::assert_failed`
+with a never destination and no normal successor. It assumes unwinding
+preserves caller reference origins, including through formatting callbacks
+and panic hooks. All 1,708 sites resolved, retaining all 490 cleanup edges.
+
+The [library contracts](../Rust/Translation/Projection/Contracts.lean)
+assume the selected implementations obey the specified origin and
+writeback rules. All 887 `PartialEq::eq` sites have two shared arguments
+and a Boolean result. Preservation of projected cells on both exits is
+an additional assumption. Simple dereference and indexing results borrow
+the receiver. Identity conversions forward matching components. Successful
+unwraps select the payload variant. Iterator adapters store the iterator and
+callback in their compiler-declared fields. Uninitialized boxes carry no
+active payload. Formatting arguments, slice iterators and borrow guards
+carry empty marker fields. The external contract must preserve the lifetime
+and validity of the underlying raw pointers.
+`Cell::get` reads the payload and `Cell::set` installs its replacement
+before dropping the old value. Explicit unwind writes add eight rows.
+
+The scoped profile additionally assumes no escape, retained views or
+alias writes at the selected sites. The scalar-result rule checks for
+absence of projected result components, opaque argument families and
+reference cells under dereferences. Captured callees can also return a
+shared argument through a chain of unique aggregate assignments. This
+resolved 170 calls to the two captured `Allocator::alloc` definitions.
+All of these assumptions are opt-in. They leave the default import unchanged.
+Supply a different `SiteResolver` for implementations with other effects.
+Projection coverage alone does not establish `BorrowSafe`, which requires
+compatible effects and a loan witness.
+
+The scoped run leaves 1,478 external sites, 366 captured calls, 365 local
+dispatches, 11 function pointers and 6 assembly sites. The largest groups
+are `Fn::call` (157), `FnMut::call_mut` (128), `Iterator::next` (98),
+`Future::poll` (78) and `Deref::deref` (64).
+The report writes all 684 groups to `pending.tsv` and every pending
+block and row to `scan.jsonl`.
+
+### Parameterized projection
+
+[Parameters.project](../Rust/Translation/Projection/Parameters.lean)
+compiles local routes and typed external operations into one control-flow
+graph per body. A failed supplied effect or local route fails the graph.
+A missing effect produces a parameter keyed by the original block. Its
+signature retains the MIR terminator, operand and destination types, moves,
+component paths, region annotations, variant guards and family identities.
+Each action applies at its operand offset. A normal exit can supply results
+and writebacks. Unwind and terminal actions can update cells without
+installing a return value. An unwinding call with a normal successor gets
+separate outcome rows even when unwinding leaves the function.
+
+| Profile | Bodies with open graphs | Open rows | Normal actions | Unwind actions | Terminal actions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| baseline | 7,027 | 55,490 | 6,807 | 6,761 | 1,712 |
+| assertions | 7,027 | 55,490 | 6,807 | 6,761 | 4 |
+| library | 7,027 | 52,178 | 3,662 | 3,616 | 4 |
+| scoped | 7,027 | 51,094 | 2,223 | 2,208 | 3 |
+
+`Graph.bind` takes a state observation and an effect interpretation for
+each action. Any missing interpretation fails binding. `Graph.symbolic`
+keeps the interpretation in the state and requires it to stay fixed
+across a transition. The result and writeback functions read the same
+pre-call state. The client supplies admissibility, lifetime bounds, alias
+conditions and the external memory relation. A graph with symbolic
+parameters is conditional on that environment. The scan makes no claim
+that every such environment is realizable or that it proves `BorrowSafe`.
+
+The scoped graph has 666 result components with family origins and
+2,128 possible writeback cells across the 2,226 parameters.
+The scanner flags 22 sites with `needsFamilyOrigin`. They have no arguments
+and return a family with no variant guard. For example, capture `0120.json`
+calls `Foo::method` in `test<T: Foo>`. The opaque result has a `Send` bound
+but no specified origin. There is no input to forward, no inactive variant,
+and `familyRoute` rejects a fresh or static scalar origin for a family.
+The parameterized interface represents a family origin as a function of
+the suffix path. A concrete interpretation must supply that function or
+provide more precise type evidence.
+
+The scan checks the symbolic binding, the rejection of missing bindings,
+the exit set for every parameter and the target of every successor edge.
+For bodies with no parameters it also compares events, successors and
+routes against the original projection. The regression check compares
+the parameter blocks with the remaining sites for every body.
+
+Run the profiles and check the pinned corpus from the repository root.
+
+```sh
+lake build scanProjection
+for profile in baseline assertions library scoped
+do
+  python3 tools/projection_coverage.py "$profile" \
+    .external/rustc-ui/results-borrow-calculus/captures "build/open-projection/$profile"
+done
+python3 tools/check_projection_coverage.py build/open-projection/{baseline,assertions,library,scoped}
+```
 
 [borrow-calculus-manifest]: https://github.com/AeneasVerif/charon-borrow-checker/blob/163935518103d91a05fc38cb2ab36c2c56d86f29/docs/borrow-check-evaluation-results.tsv
 [rustc-call-checking]: https://doc.rust-lang.org/stable/nightly-rustc/src/rustc_borrowck/type_check/mod.rs.html

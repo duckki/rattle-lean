@@ -34,3 +34,8 @@ globs = ["Logic.Semantics.**", "Checks.**"]
 name = "Miri"
 srcDir = "vendor/lean-miri"
 globs = ["Miri.MIR.**"]
+
+[[lean_exe]]
+name = "scanProjection"
+srcDir = "tools"
+root = "ScanProjection"
