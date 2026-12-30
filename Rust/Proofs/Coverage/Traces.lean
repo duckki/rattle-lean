@@ -1,8 +1,8 @@
 -- Local: Relate projected source events to local traces and initialization.
 module
 
-public import Rust.BorrowSafety.Analysis.Paths
-public import Rust.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Analysis.Paths
+public import Rust.Logic.BorrowSafety.Analysis.LocalCoverage
 
 @[expose] public section
 namespace Rust.Coverage
@@ -23,14 +23,22 @@ def NeedsInitialization (action : Borrow.Access) : Prop :=
             → rest.filter (·.action != .deinit) = u :: post
             → u = ⟨[],.write⟩
 
-/-- Inspect, copy, move or replace a value or field, or end storage
-    for a whole binding, without crossing a reference. -/
+/-- Each crossed reference must come from an input. Stores require
+    exclusive access through every enclosing reference. -/
+def inputPath (src : Source) (f : Function) (i : Nat) (exclusive : Bool)
+    (pre path : Path) :=
+  (dereferences i pre path).all
+    fun s =>
+      decide (s.1 < f.parameters.length) && (src.kind s).any (fun m => !exclusive || m)
+
+/-- Access a value through any number of stable input references.
+    Moving or replacing a reference component still requires a route. -/
 def ValueEvent (src : Source) (f : Function) (e : Event) :=
   e.1 < (local_types f).length
   ∧ src.contains e.1 e.2.path = false
-  ∧ Rattle.Typing.Side.behind ∉ e.2.path
+  ∧ inputPath src f e.1 (e.2.action == .write) [] e.2.path = true
   ∧ (e.2.action = .copy
-      ∨ e.2.action = .move
+      ∨ (e.2.action = .move ∧ e.2.path.contains .behind = false)
       ∨ e.2.action = .write
       ∨ e.2.action = .inspect
       ∨ e.2 = ⟨[],.deinit⟩)

@@ -37,6 +37,13 @@ private theorem written_activate {a : Loan}
     simp [written,Point.after,uses,onLocal,Step.events,Loan.finish,Loan.issue,owner,m,pp,
       release,h,afterUse]
 
+private theorem written_retain {a : Loan}
+    : written (s.after [.retain a]) = written s := by
+  funext r
+  by_cases owner : a.owner = r <;> cases h : s.locals r <;> cases pp : a.path <;>
+    simp [written,Point.after,uses,onLocal,Step.events,Loan.finish,owner,pp,
+      release,h,afterUse]
+
 private theorem written_finish {k : Rattle.Typing.Key}
     : written (s.after [.finish i k]) = written s := by
   funext a
@@ -81,7 +88,7 @@ def Pending (F : Frame D) (src : Source) (f : Language.Function) (cap : Local �
 
 -- Both reservation and activation remain visible in the source row.
 def Visible : Step → Prop
-  | .finish .. => False
+  | .finish .. | .retain _ => False
   | _ => True
 
 private theorem Pending.expose (h : Pending F src f cap base stop starts l raw)
@@ -104,6 +111,13 @@ private theorem Pending.expose (h : Pending F src f cap base stop starts l raw)
           · rw [Point.after_append]; exact last
           · exact views.finish
           rw [written_finish]; exact ready
+      | retain a =>
+          apply ih (s := s.after [.retain a])
+          · exact ((valid_append _ _ _ [.retain a] xs).mp valid).2
+          · exact eq
+          · rw [Point.after_append]; exact last
+          · exact ⟨views.referencesOnly,views.live⟩
+          rw [written_retain]; exact ready
       | _ =>
           exact ⟨_,_,valid,eq,last,views,ready,by rintro _ _ h; cases h; trivial⟩
 
@@ -152,7 +166,7 @@ private theorem write_head {e : Step} (visible : Visible e)
       obtain ⟨⟨rfl,rfl⟩,rest⟩ := eq
       exact ⟨rfl,rest⟩
   | read _ _ m => cases m <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
-  | borrow a | borrowField a _ _ | activate a =>
+  | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
       cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m] at eq
   | _ => first | contradiction | simp [visibleActions,Step.source,Step.events] at eq
 
@@ -162,7 +176,7 @@ private theorem Pending.no_binding
     : False := by
   obtain ⟨_,_,_,visible,eq,valid,_⟩ := h.pop
   obtain ⟨rfl,_⟩ := write_head visible eq
-  have plain : src.contains j [] = false := valid.1.1.1
+  have plain : src.contains j [] = false := valid.1.valid.1
   simp [Source.contains,child] at plain
 
 -- A reference binding is the second event of an address assignment.
@@ -189,9 +203,10 @@ private theorem Operations.no_binding {args edge}
     : NoBinding src raw := by
   induction ops with
   | @borrow _ _ _ _ m => intro _ _ _ h; cases m <;> cases h
-  | @ret _ m => intro _ _ _ h; cases m <;> cases h
+  | returnOperand arg =>
+      simpa using arg.no_binding (src := src) (raw := []) (by intro _ _ _ h; cases h)
   | activate | load | jump | forward | routedCall | diverge => intro _ _ _ h; cases h
-  | assign input _ plain _ _ | call _ _ _ _ input _ plain _ _ =>
+  | compute _ input _ _ plain _ _ | call _ _ _ _ input _ plain _ _ =>
       apply input.no_binding
       intro _ _ _ h _; cases h; exact plain
   | store _ _ _ _ _ input _ _ _ _ =>
@@ -201,6 +216,7 @@ private theorem Operations.no_binding {args edge}
 
 theorem Pending.activate {k : Rattle.Typing.Key} {args edge}
     (h : Pending F src f cap base stop starts l (.inl (i,⟨path,.lend k⟩) :: raw))
+    (separate : separateActivation k raw = true)
     (ops : Operations F f src args edge starts raw body)
     : Pending F src f cap base stop starts l raw := by
   obtain ⟨s,e,xs,visible,eq,valid,views,ready,next⟩ := h.pop
@@ -212,14 +228,17 @@ theorem Pending.activate {k : Rattle.Typing.Key} {args edge}
       rw [written_activate]; exact ready
   | borrow a =>
       cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,Loan.bindChild,m] at eq
-      have child : src.kind (a.child,[]) = some a.mutable := valid.1.1.2.2.1
+      have child : src.kind (a.child,[]) = some a.mutable := valid.1.valid.2.2.1
       rw [ops.no_binding _ _ _ eq.2.symm List.not_mem_nil] at child
       contradiction
   | read _ _ m => cases m <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
+  | borrowParts a p ps =>
+      cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m] at eq
+      simp [← eq.2,← eq.1.2.2,separateActivation] at separate
   | borrowField a _ _ =>
       cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m] at eq
-      have ty := valid.1.1.2.2.2.1
-      rw [ops.no_binding _ _ _ eq.2.symm valid.1.1.2.1] at ty
+      have ty := valid.1.valid.2.2.2.1
+      rw [ops.no_binding _ _ _ eq.2.symm valid.1.valid.2.1] at ty
       contradiction
   | _ => first | contradiction | simp [visibleActions,Step.source,Step.events] at eq
 
@@ -247,22 +266,22 @@ theorem Pending.borrow {k : Rattle.Typing.Key} {off : Nat}
         simp [visibleActions,Step.source,Step.events,Loan.issue,Loan.bindChild] at eq
       all_goals
         obtain ⟨⟨rfl,rfl,rfl⟩,rfl,rest⟩ := eq
-        refine ⟨(views.via valid.1.1.2.2.2.1.1).1,?_⟩
+        refine ⟨(views.via valid.1.valid.2.2.2.1.1).1,?_⟩
         intro dest has
         rw [← rest]
-        apply next (views.borrow valid.1.1)
+        apply next (views.borrow valid.1.valid)
         rw [written_borrow]
         exact write_ready dest has ready
   | reserve a =>
       obtain ⟨o,b,key,p,m⟩ := a
-      have mutable : m = true := valid.1.1.1
+      have mutable : m = true := valid.1.valid.1
       subst m
       cases mode <;> simp [visibleActions,Step.source,Step.events,Loan.bindChild] at eq
       obtain ⟨⟨rfl,rfl,rfl⟩,rfl,rest⟩ := eq
-      refine ⟨(views.via valid.1.1.2.2.2.2.1.1).1,?_⟩
+      refine ⟨(views.via valid.1.valid.2.2.2.2.1.1).1,?_⟩
       intro dest has
       rw [← rest]
-      apply next (views.borrow valid.1.1.2)
+      apply next (views.borrow valid.1.valid.2)
       rw [written_reserve]
       exact write_ready dest has ready
   | activate a =>
@@ -271,7 +290,7 @@ theorem Pending.borrow {k : Rattle.Typing.Key} {off : Nat}
       all_goals rw [eq.2] at tail; exact False.elim (tail.no_binding child)
   | read _ _ m =>
       cases m <;> cases mode <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
-  | borrowField a _ _ =>
+  | borrowParts a _ _ | borrowField a _ _ =>
       cases mode <;> cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m] at eq
   | _ =>
       first | contradiction | cases mode <;> simp [visibleActions,Step.source,Step.events] at eq
@@ -283,9 +302,15 @@ theorem Pending.assign
   obtain ⟨s,e,xs,visible,eq,_,views,ready,next⟩ := h.pop
   obtain ⟨rfl,rest⟩ := write_head visible eq
   rw [← rest]
-  apply next (views.overwrite plain)
-  rw [written_write]
-  exact write_ready ty has ready
+  have kept := views.overwrite (v := v) plain
+  apply next ⟨kept.referencesOnly,?_⟩
+  · rw [written_write]
+    exact write_ready ty has ready
+  intro i o m hit valid ref
+  have other : i ≠ j := by rintro rfl; simp [plain] at ref
+  apply kept.live i o m _ valid ref
+  change renew s.env j [] (i,[]) = some o at hit
+  simpa [renew,other,Environment.origins] using hit
 
 theorem Pending.store
     (h
@@ -295,9 +320,9 @@ theorem Pending.store
       ∧ Pending F src f cap base stop starts l raw := by
   obtain ⟨s,e,xs,visible,eq,valid,views,ready,next⟩ := h.pop
   obtain ⟨rfl,rest⟩ := write_head visible eq
-  obtain ⟨ptr,mode⟩ := views.store (i := i) (path := path) valid.1.1
+  obtain ⟨ptr,mode⟩ := views.store (i := i) (path := path) valid.1.valid
   rw [← rest]
-  exact ⟨ptr,mode,next views (by rw [written_store]; exact ready)⟩
+  exact ⟨ptr,mode,next ⟨views.referencesOnly,views.live⟩ (by rw [written_store]; exact ready)⟩
 
 theorem Pending.load
     (h : Pending F src f cap base stop starts l (.inl (i,⟨.behind :: path,.copy⟩) :: raw))
@@ -308,13 +333,13 @@ theorem Pending.load
   | read owner _ m =>
       cases m <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
       obtain ⟨⟨rfl,rfl⟩,rfl⟩ := eq
-      refine ⟨views.read valid.1.1,next views ?_⟩
+      refine ⟨views.read valid.1.valid,next views ?_⟩
       have same : written (s.after [.read owner (.behind :: path) false]) = written s := by
         funext a
         by_cases own : owner = a <;> cases h : s.locals a <;>
           simp [written,Point.after,uses,onLocal,Step.events,own,h,afterUse]
       rw [same]; exact ready
-  | borrow a | borrowField a _ _ | activate a =>
+  | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
       cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m] at eq
   | _ => first | contradiction | simp [visibleActions,Step.source,Step.events] at eq
 
@@ -336,7 +361,7 @@ theorem Pending.register
         cases mode <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
         obtain ⟨rfl,rest⟩ := eq
         exact ⟨.inr ⟨rfl,rfl⟩,rest⟩
-    | borrow a | borrowField a _ _ | activate a =>
+    | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
         cases mode <;> cases m : a.mutable <;> simp [visibleActions,Step.source,Step.events,Loan.issue,m,readMode] at eq
     | _ =>
         first | contradiction | cases mode <;> simp [visibleActions,Step.source,Step.events,readMode] at eq
@@ -359,7 +384,7 @@ theorem Pending.register
   · rcases which with rfl | ⟨rfl,rfl⟩
     · cases mode
       · exact views
-      exact views.consume
+      exact ⟨views.referencesOnly,(views.removed (slot := (i,[]))).live⟩
     exact views
   have same : written (s.after [e]) = written s := by
     funext a

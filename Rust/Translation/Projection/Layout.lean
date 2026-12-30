@@ -3,8 +3,8 @@ module
 
 public import Rust.Translation.Projection.Indices
 public import Rust.Translation.Projection.Box
-public import Rust.Translation.Emit.Context
-public import Rust.BorrowSafety.Analysis.Families
+public import Rust.Translation.Emit.Places
+public import Rust.Logic.BorrowSafety.Analysis.Families
 
 @[expose] public section
 namespace Rust.Translation
@@ -18,10 +18,23 @@ structure Component where
   -- Recursive owners and slice elements denote families indexed by suffixes.
   -- Its type index must agree at both ends of a whole-family move.
   family : Option Family.Key := none
+  -- A concrete reference component can identify a candidate for a
+  -- conditional forwarding contract. Erased origins have no type key.
+  referenceType : Option TyId := none
 deriving DecidableEq
 
 def Component.below (p : Path) (c : Component) : Component :=
   {c with path := p ++ c.path, variants := c.variants.map (p ++ ·)}
+
+/-- Restrict a component to a selected subobject. A variant test
+    belonging to the subobject travels with it, including a test
+    located at the very root of the selected payload. -/
+def Component.relative (pre : Path) (c : Component) : Option Component := do
+  guard (pre.isPrefixOf c.path)
+  return {c with
+    path := c.path.drop pre.length
+    variants := c.variants.filterMap fun p =>
+      if pre.isPrefixOf p then some (p.drop pre.length) else none}
 
 def Component.inVariant (tag : Nat) (c : Component) : Component :=
   let child := c.below (List.replicate tag .right ++ field 0)
@@ -121,12 +134,12 @@ def exclusiveFamily (src : Rust.MIR.Function) (t : TyId) : Option Family.Layout 
   return layout
 
 def familyComponents (t : TyId) (layout : Family.Layout) : List Component :=
-  layout.fields.map fun label => ⟨layout.slot label,label.2.2,[],some (t,label)⟩
+  layout.fields.map fun label => ⟨layout.slot label,label.2.2,[],some (t,label),none⟩
 
 -- A shared reference and its unconditional shared dependencies have
 -- one origin group per path. A transfer into a group must be uniform.
 def sharedElement : List Component → Bool
-  | ⟨[],false,[],none⟩ :: rest =>
+  | ⟨[],false,[],none,_⟩ :: rest =>
       rest.all fun c => !c.mutable && c.variants.isEmpty && c.family.isNone
   | _ => false
 
@@ -141,7 +154,7 @@ def sliceComponents (ty : TyId) (elements : List Component) : List Component :=
   if sharedGroups elements then
     elements.map (Component.below [.left])
   else
-    elements.map fun c => ⟨.left :: c.path,c.mutable,[],some (ty,ty,c.path,c.mutable)⟩
+    elements.map fun c => ⟨.left :: c.path,c.mutable,[],some (ty,ty,c.path,c.mutable),none⟩
 
 -- Distinguished indices have independent slots. All other elements
 -- stay under a disjoint residual prefix with the original family rules.
@@ -152,9 +165,17 @@ def indexedComponents (plan : SliceIndices) (ty : TyId) (cs : List Component) :=
     (List.range plan.count).flatMap (fun i => cs.map (Component.below (elementSlot i)))
     ++ (sliceComponents ty cs).map (Component.below [.right])
 
--- A saved local has one identity across all suspension variants. Keep the
--- existing first suspension prefix disjoint from the captures and state word.
-def savedPath (slot : Nat) : Path := [.right,.right,.right] ++ field slot
+/-- Source projections number the captures before the logical state
+    field. The Rattle product stores the state word first. -/
+def frameField (captures i : Nat) := if i = captures then 0 else i + 1
+
+/-- Each saved local has one optional field after the state and captures.
+    All suspensions that use the same slot select its Some payload. -/
+def savedPath (captures slot : Nat) : Path :=
+  field (captures + 1 + slot) ++ [.right] ++ field 0
+
+def savedAt (captures count : Nat) (p : Path) : Option Nat :=
+  (List.range count).find? fun i => (savedPath captures i).isPrefixOf p
 
 -- Copying &T shares the view of a hidden payload. It cannot copy the
 -- owner, select a leaf or grant write access. Keep the dependency at
@@ -181,13 +202,13 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
   | 0, _ => none
   | fuel + 1, ty => do
       match ← src.types[ty]? with
-      | .borrowShared => return [⟨field 1,false,[],none⟩]
-      | .borrowMarker => return [⟨field 1,true,[[]],some (ty,ty,[],true)⟩]
+      | .borrowShared => return [⟨field 1,false,[],none,none⟩]
+      | .borrowMarker => return [⟨field 1,true,[[]],some (ty,ty,[],true),none⟩]
       | .borrowFamily =>
           -- One exclusive root for every suffix of the hidden payload.
           -- The type slot distinguishes compiler types even if their
           -- layouts happen to coincide.
-          return [⟨field 1,true,[],some (ty,ty,[],true)⟩]
+          return [⟨field 1,true,[],some (ty,ty,[],true),none⟩]
       | .borrowUnion fields =>
           if fields.all (ownedOnly src ·) then return []
           -- All loan-bearing views must agree. A scalar view overlaps
@@ -195,7 +216,9 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
           let mut view := []
           let mut optional := false
           for t in fields do
-            let cs ← shapeAux expose plan src seen fuel t
+            -- The views of a union can have different reference types.
+            let cs := (← shapeAux expose plan src seen fuel t).map fun c =>
+              {c with referenceType := none}
             if cs.isEmpty then
               optional := true
             else
@@ -219,22 +242,27 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
               ⟨
                 .behind :: field 1,
                 m matches .Mut,[],
-                if m matches .Mut then some (ty,ty,[],true) else none
+                (if m matches .Mut then some (ty,ty,[],true) else none),none
               ⟩
-            return [⟨[],m matches .Mut,[],none⟩,hidden]
+            return [⟨[],m matches .Mut,[],none,some ty⟩,hidden]
+          if (m matches .Mut) && src.types[t]? == some .borrowFamily then
+            -- Like an erased box, the hidden payload may be empty.
+            -- The exclusive reference itself is unconditional.
+            return [⟨[],true,[],none,some ty⟩,
+              ⟨.behind :: field 1,true,[[.behind]],some (t,t,[],true),none⟩]
           if let .slice elem := (← src.types[t]?) then
-            if (m matches .Not) && (plan matches .whole) then
+            if (m matches .Not) && (plan.components matches .whole) then
               -- A shared slice can group dependencies only after
               -- borrowing the elements. Keep every conditional prefix.
               let cs :=
                 (← shapeAux expose plan src (ty :: seen) fuel elem).map
                   (fun c => borrowedComponent src m (c.below [.left]))
               if cs.all (fun c => !c.mutable && c.family.isNone) then
-                return ⟨[],false,[],none⟩ :: cs
+                return ⟨[],false,[],none,some ty⟩ :: cs
           let inside ← shapeAux expose plan src (ty :: seen) fuel t
-          return ⟨[],m matches .Mut,[],none⟩ :: inside.map (borrowedComponent src m)
+          return ⟨[],m matches .Mut,[],none,some ty⟩ :: inside.map (borrowedComponent src m)
       | .raw .Mut t =>
-          if src.types[t]? matches some .taskContext then return [⟨[],true,[],none⟩]
+          if src.types[t]? matches some .taskContext then return [⟨[],true,[],none,none⟩]
           return []
       | .borrowAllocated t a =>
           let alloc ← shapeAux expose plan src seen fuel a
@@ -242,7 +270,7 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
           return alloc.map (Component.below (field 1))
           ++ payload.map (Component.below (field 2))
       | .boxed t =>
-          if sharedTree src t then return [⟨field 1,false,[],none⟩]
+          if sharedTree src t then return [⟨field 1,false,[],none,none⟩]
           if let some layout := exclusiveFamily src t then
             return familyComponents t layout
           -- Field zero is the compiler's pointer. Preserve all reference
@@ -252,9 +280,9 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
           if src.types[t]? == some .borrowFamily then
             -- An erased box may hold a concrete value without loans.
             -- Only an explicit origin-free unsizing may omit the family.
-            return [⟨field 1 ++ field 1,true,[field 1],some (t,t,[],true)⟩]
+            return [⟨field 1 ++ field 1,true,[field 1],some (t,t,[],true),none⟩]
           if seen.contains ty && (expose != some ty || seen.count ty > 1) then
-            return [⟨field 1,true,[],some (ty,ty,[],true)⟩]
+            return [⟨field 1,true,[],some (ty,ty,[],true),none⟩]
           return (← shapeAux expose plan src (ty :: seen) fuel t).map
             (Component.below (field 1))
       | .aggregate (.frame _ n states) (state :: fields) =>
@@ -264,12 +292,11 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
           for t in fields, i in [:fields.length] do
             if i < n then
               for c in ← shapeAux expose plan src seen fuel t do
-                refs := refs.push (c.below (field i))
+                refs := refs.push (c.below (field (frameField n i)))
             else
               let .aggregate .option [payload] ← src.types[t]? | none
               for c in ← shapeAux expose plan src seen fuel payload do
-                let child := c.below (savedPath (i - n))
-                refs := refs.push {child with variants := [] :: child.variants}
+                refs := refs.push ((c.inVariant 1).below (field (i + 1)))
           return refs.toList
       | .aggregate (.tuple _) ts | .aggregate (.closure ..) ts =>
           let fields ←
@@ -310,7 +337,7 @@ def shapeAux (expose : Option TyId) (plan : SliceIndices) (src : Rust.MIR.Functi
           guard (← shapeAux expose plan src seen fuel t).isEmpty
           return []
       | .slice t =>
-          return indexedComponents plan ty (← shapeAux expose plan src seen fuel t)
+          return indexedComponents plan.components ty (← shapeAux expose plan src seen fuel t)
       | .aggregate _ ts =>
           for t in ts do
             guard (← shapeAux expose plan src seen fuel t).isEmpty
@@ -394,7 +421,7 @@ inductive SliceElement where
 
 def sliceSelection : List Component → Option SliceElement
   | [] => some .plain
-  | [⟨[],true,[],none⟩] => some .exclusive
+  | [⟨[],true,[],none,_⟩] => some .exclusive
   | cs => if sharedElement cs then some .shared else none
 
 -- A temporary whose only subsequent uses are whole borrows and
@@ -427,31 +454,47 @@ def borrowedOnly (src : Rust.MIR.Function) (i : Nat) (shared : Bool) : Bool :=
         if mentions (.write dst) then return false
     return found
 
+-- Record the writes and address escapes relevant to a unique source
+-- assignment. All locals can share this traversal of the body.
+inductive LocalChange where
+  | assign (v : Rvalue)
+  | borrow
+  | invalid
+
+def assignmentSites : StatementKind → List (LocalId × LocalChange)
+  | .Assign p v =>
+    let change := if p.projection.isEmpty then LocalChange.assign v else .invalid
+    (p.localId,change) :: match v with
+    | .Ref _ (.Mut _) ⟨j,#[]⟩ => [(j,.borrow)]
+    | .Ref _ (.Mut _) q | .RawPtr _ q | .Reborrow _ .Mut q =>
+      if q.projection[0]? == some .Deref then [] else [(q.localId,.invalid)]
+    | _ => []
+  | .SetDiscriminant p _ => [(p.localId,.invalid)]
+  | _ => []
+
+def localChanges (src : Rust.MIR.Function) : List (LocalId × LocalChange) :=
+  src.body.basicBlocks.toList.flatMap fun b =>
+    (match b.terminator.kind with
+    | .Call _ _ p .. => [(p.localId,.invalid)]
+    | _ => []) ++ b.statements.toList.flatMap fun st => assignmentSites st.kind
+
+def uniqueAssignment (src : Rust.MIR.Function) (i : LocalId) (framed : Bool) :
+    List (LocalId × LocalChange) → Option Rvalue → Option Rvalue
+  | [],v => v
+  | (j,site)::rest,v =>
+    if i != j then uniqueAssignment src i framed rest v else
+    match site with
+    | .assign w => if v.isSome then none else uniqueAssignment src i framed rest (some w)
+    | .invalid => none
+    | .borrow =>
+      if framed && borrowedOnly src i false then uniqueAssignment src i framed rest v else none
+
 -- Only propagate a layout through a unique assignment. Other writes,
 -- address escapes and mutable borrows may replace the erased payload.
 def localValue (src : Rust.MIR.Function) (i : Nat) (framed := false) : Option Rvalue := do
   guard (i == 0 || i > src.body.argumentCount)
-  let mut source := none
-  for b in src.body.basicBlocks do
-    for st in b.statements do
-      match st.kind with
-      | .Assign dst value =>
-          if dst.localId == i then
-            guard (source.isNone && dst.projection.isEmpty)
-            source := some value
-          match value with
-          | .Ref _ (.Mut _) ⟨j,#[]⟩ =>
-              guard (j != i || (framed && borrowedOnly src i false))
-          | .Ref _ (.Mut _) p | .RawPtr _ p | .Reborrow _ .Mut p =>
-              guard (p.localId != i || p.projection[0]? == some .Deref)
-          | _ => pure ()
-      | .SetDiscriminant p _ => guard (p.localId != i)
-      | _ => pure ()
-    match b.terminator.kind with
-    | .Call _ _ dst .. => guard (dst.localId != i)
-    | .InlineAsm .. | .Yield .. => none
-    | _ => pure ()
-  source
+  guard (!src.body.basicBlocks.toList.any fun b => b.terminator.kind matches .InlineAsm .. | .Yield ..)
+  uniqueAssignment src i framed (localChanges src) none
 
 -- Resolve only unique usize definitions. Keep every index access in
 -- the trace. Arithmetic here is the value component of rustc's checked
@@ -481,11 +524,249 @@ def indexValue (src : Rust.MIR.Function) : Nat → Operand → Option Nat
           | _,_ => none
       | _ => none
 
+/-- Partition only if every indexed place has a stable position.
+    Inspect the whole body, including cleanup, diagnostics and result
+    destinations. Computing the other access events here would repeat
+    the complete projection for each occurrence of an array index. -/
+def fixedIndices (src : Rust.MIR.Function) : Bool :=
+  let fixed := fun (p : Place) => p.projection.all fun
+    | .Index i => (literalIndex src i).isSome
+    | _ => true
+  let check := fun (s : Projection.Site) =>
+    (s.uses ++ s.diagnosticUses).all fun u => fixed u.place
+  src.body.basicBlocks.toList.all fun b =>
+    b.statements.all (fun st => check (Projection.statementSite st.kind)) &&
+    check (Projection.terminatorSite b.terminator.kind) &&
+    match b.terminator.kind with
+    | .Call _ _ dst .. | .Yield _ _ dst _ => fixed dst
+    | .InlineAsm asm => asm.operands.all fun
+      | .Out _ _ (some dst) | .InOut _ _ _ (some dst) => fixed dst
+      | _ => true
+    | _ => true
+
+/-- Partition only a stationary input. Every access to its elements must
+    be a direct loan with the declared element or subslice type. In
+    particular a subslice returned in a local of the same type has its
+    own grouped contents, never the input's distinguished positions. -/
+def splitSliceInput (src : Rust.MIR.Function) (i slice : Nat) : Option Unit := do
+  guard (0 < i && i ≤ src.body.argumentCount)
+  guard (src.types[← src.body.locals[i]?]? == some (.ref .Mut slice))
+  let .slice elem ← src.types[slice]? | none
+  guard ((localChanges src).lookup i).isNone
+  Projection.checkPlaces src fun p action => do
+    if p.localId != i then return []
+    if p.projection.isEmpty then
+      guard (action matches .header | .inspect)
+      return []
+    let #[.Deref,step] := p.projection | none
+    guard (step matches .ConstantIndex .. | .Subslice _ _ true)
+    guard (action matches .share _ | .lend _)
+    return []
+  let mut seen := false
+  for b in src.body.basicBlocks do
+    for st in b.statements do
+      if let .Assign dst (.Ref _ kind ⟨j,#[.Deref,step]⟩) := st.kind then
+        if i != j then continue
+        guard dst.projection.isEmpty
+        let target := if step matches .Subslice .. then slice else elem
+        let mode ← match kind with
+          | .Mut _ => some Mutability.Mut
+          | .Shared => some Mutability.Not
+          | _ => none
+        guard (src.types[← src.body.locals[dst.localId]?]? == some (.ref mode target))
+        seen := true
+  guard seen
+
+/-- Prefer one orientation of constant positions. For mixed patterns
+    distinguish positions up to the last exclusive borrow on each side
+    and keep a single slot for the remaining elements. The source checks
+    every access against the chosen partition. -/
+def SliceIndices.inferPattern (src : Rust.MIR.Function) : Option SliceIndices := do
+  guard (src.types.any (· matches .slice _))
+  guard (src.body.basicBlocks.toList.any fun b => b.statements.toList.any fun st =>
+    match st.kind with
+    | .Assign _ (.Ref _ (.Mut _) p) => p.projection.any (· matches .ConstantIndex .. | .Subslice ..)
+    | _ => false)
+  let visit : Visitor ProjectionElem := fun p _ => do
+    unless p.projection.any (· matches .ConstantIndex .. | .Subslice .. | .Index _) do return []
+    let .Deref :: step :: tail := p.projection.toList | none
+    let .ref _ t ← src.types[← src.body.locals[p.localId]?]? | none
+    let .slice e ← src.types[t]? | none
+    unless (← shape src src.types.size e).isEmpty do
+      guard tail.isEmpty
+      splitSliceInput src p.localId t
+    match step with
+    | .Index i =>
+      let n ← literalIndex src i
+      guard tail.isEmpty
+      return [.ConstantIndex n (n+1) false]
+    | .ConstantIndex off minLen fromEnd =>
+      guard (tail.all (· matches .Field .. | .Downcast ..))
+      guard (MIR.validIndex off minLen fromEnd none)
+    | .Subslice _ _ true => guard tail.isEmpty
+    | _ => none
+    return [step]
+  let f := src.calls
+  let mut positions := []
+  for bb in [:3 * f.body.basicBlocks.size] do
+    if (Projection.sourceBlock f bb).isSome then
+      let (uses,_) ← Projection.projectBlock true f visit bb src.body
+      positions := uses ++ positions
+  let points := positions.filterMap fun
+    | .ConstantIndex i _ side => some (if side then i else i+1,side)
+    | _ => none
+  let (_,back) :: rest := points | none
+  unless rest.all (·.2 == back) do
+    let mut prefixSize := 0
+    let mut suffixSize := 0
+    for b in src.body.basicBlocks do
+      for st in b.statements do
+        if let .Assign _ (.Ref _ (.Mut _) p) := st.kind then
+          if let some (ProjectionElem.ConstantIndex i _ side) := p.projection[1]? then
+            if side then suffixSize := max suffixSize i
+            else prefixSize := max prefixSize (i+1)
+    let plan := SliceIndices.ends prefixSize suffixSize
+    plan.validate src
+    return plan
+  let count := points.foldl (fun n p => max n p.1) 0
+  let intervals := positions.filterMap fun
+    | .Subslice lo hi true => some (lo,hi)
+    | _ => none
+  guard (!intervals.isEmpty || (points.map Prod.fst).eraseDups.length > 1)
+  guard (intervals.all fun (lo,hi) => residual back count lo hi)
+  return .positions back count
+
+-- Separate bindings of a static can name the same storage. A shared
+-- loan must not hide a write through a different raw pointer. Check the
+-- suffix and all successors (including cleanup and a loop's full prefix).
+-- Calls remain subject to the explicit external storage contract.
+def otherRawMutation (src : Rust.MIR.Function) (i : LocalId)
+    (use : Projection.PlaceUse) : Bool :=
+  match use with
+  | .write p | .writeDiscriminant p _ | .drop p | .move p
+  | .borrow _ (.Mut _) p | .reborrow _ .Mut p | .rawAddress .Mut p =>
+    p.localId != i && p.projection[0]? == some .Deref &&
+      ((src.body.locals[p.localId]?.bind (src.types[·]?)) matches some (.raw ..))
+  | _ => false
+
+def stableCellSuffix (src : Rust.MIR.Function) (i : LocalId) (b : BasicBlock)
+    (start : Nat) : Option (List BasicBlockId) := do
+  let conflict := otherRawMutation src i
+  for st in b.statements.extract start b.statements.size do
+    guard (!(st.kind matches .Intrinsic (.CopyNonOverlapping _)))
+    guard (!(Projection.statementSite st.kind).uses.any conflict)
+  let t := b.terminator.kind
+  if let .Call _ _ p .. := t then guard (!conflict (.write p))
+  guard (!(Projection.terminatorSite t).uses.any conflict)
+  return Projection.BoxBorrow.successors t
+
+def stableCell (src : Rust.MIR.Function) (i : LocalId) (b : BasicBlock)
+    (start : Nat) : Option Unit := do
+  let blocks := src.body.basicBlocks
+  let mut pending ← stableCellSuffix src i b start
+  let mut seen := []
+  for _ in [:blocks.size] do
+    let j :: rest := pending | break
+    seen := j :: seen
+    let more ← stableCellSuffix src i (← blocks[j]?) 0
+    pending := (more ++ rest).eraseDups.filter (fun k => !seen.contains k)
+  guard pending.isEmpty
+
+/-- Resolve a local to a single mutable static, with no address
+    exposure of the local or borrowed components in the cell. The
+    contract supplying its typed storage remains a separate premise.
+    No ordinary pointer assignment can introduce this interpretation. -/
+def staticBinding (src : Rust.MIR.Function) (i : LocalId) (single : Bool) : Option (Nat × TyId) := do
+  guard (i > src.body.argumentCount)
+  let t ← src.body.locals[i]?
+  let .raw .Mut cell ← src.types[t]? | none
+  guard ((← shape src src.types.size cell).isEmpty)
+  let mut slot := none
+  for b in src.body.basicBlocks do
+    for st in b.statements, n in [:b.statements.size] do
+      match st.kind with
+      | .Assign p v =>
+        match v with
+        | .Ref _ kind q =>
+          if q.localId == i then
+            guard (q.projection[0]? == some .Deref)
+            if single then
+              guard (kind matches .Shared)
+              stableCell src i b n
+            else guard (kind matches .Shared | .Mut _)
+        | .Reborrow _ _ q | .RawPtr _ q =>
+          guard (q.localId != i)
+        | _ => pure ()
+        if p.localId == i && p.projection[0]? != some .Deref then
+          guard p.projection.isEmpty
+          let .Use (.Constant ⟨_,_,.Val (.Scalar (.Ptr (.Allocation id 0 false false))) u⟩) _ := v
+            | none
+          guard (t == u && slot.all (· == id))
+          slot := some id
+      | .SetDiscriminant p _ => guard (p.localId != i)
+      | _ => pure ()
+    match b.terminator.kind with
+    | .Call _ _ p .. | .Drop p .. => guard (p.localId != i)
+    | .InlineAsm .. | .Yield .. => none
+    | _ => pure ()
+  return (← slot,cell)
+
+/-- Shared loans through a single static binding need no extra
+    alias metadata when no competing raw mutation is reachable. -/
+def staticCell (src : Rust.MIR.Function) (i : LocalId) :=
+  staticBinding src i true
+
+def rawBase (src : Rust.MIR.Function) (u : Projection.PlaceUse) : Option LocalId := do
+  let p ← match u with
+    | .copy p | .move p | .copyForDeref p | .borrow _ _ p | .reborrow _ _ p
+    | .rawAddress _ p | .discriminant p | .write p | .writeDiscriminant p _
+    | .fakeRead p | .mention p | .ascribeUserType p | .dropHint p | .drop p => some p
+    | _ => none
+  guard (p.projection[0]? == some .Deref)
+  let .raw .. ← src.types[← src.body.locals[p.localId]?]? | none
+  return p.localId
+
+/-- Several pointers can denote the same external storage. Collect
+    every raw access, including outputs and cleanup. Only use the
+    grouped interpretation when every base has a checked binding.
+    No inference of disjointness from distinct allocation IDs is needed. -/
+def groupedCells (src : Rust.MIR.Function) : List (LocalId × Nat × TyId) := Id.run do
+  unless src.types.toList.any (· matches .raw .Mut _) do return []
+  unless src.body.basicBlocks.toList.any (fun b => b.statements.toList.any fun st => match st.kind with
+      | .Assign _ (.Ref r k p) => (rawBase src (.borrow r k p)).isSome
+      | _ => false) do return []
+  let mut bases := []
+  for b in src.body.basicBlocks do
+    for st in b.statements do
+      if st.kind matches .Intrinsic (.CopyNonOverlapping _) then return []
+      bases := (Projection.statementSite st.kind).uses.filterMap (rawBase src) ++ bases
+    let term := b.terminator.kind
+    let outputs ← match term with
+      | .Call _ _ dst .. => pure [Projection.PlaceUse.write dst]
+      | .InlineAsm .. | .Yield .. => return []
+      | _ => pure []
+    let site := Projection.terminatorSite term
+    bases := (site.uses ++ site.diagnosticUses ++ outputs).filterMap (rawBase src) ++ bases
+  let used := bases.eraseDups
+  unless used.length ≥ 2 do return []
+  let some cells := used.mapM (fun i => (staticBinding src i false).map (i,·)) | return []
+  return cells
+
+def cellGroups (src : Rust.MIR.Function) : List (List Slot) :=
+  match groupedCells src with
+  | [] => []
+  | cells => [cells.map fun c => (register src c.1,field 1)]
+
+def projectedStatic (src : Rust.MIR.Function) (i : LocalId) : Option (Nat × TyId) :=
+  staticCell src i <|> (groupedCells src).lookup i
+
 -- Record each dynamic index read before accessing the selected subtree.
 -- Keep overlapping paths unless the plan distinguishes the elements.
-def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
-    (plan : SliceIndices := .whole) (borrowing := false)
-    : Option (List Input × Slot) := do
+-- Retain the type reached by the same projection. A whole range
+-- inside an overlapping union view cannot certify distinct elements.
+def resolvePlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
+    (plan : SliceIndices := .whole) (borrowing := false) (writing := false)
+    (sharing := false) : Option (List Input × Slot × Option TyId) := do
   guard (p.localId < src.body.locals.size)
   let localTy ← src.body.locals[p.localId]?
   let mut ty := localTy
@@ -505,11 +786,25 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
         let box ← src.types[← src.body.locals[owner]?]?
         path := field (if box matches .borrowAllocated .. then 2 else 1)
         steps := steps.extract 1 steps.size
+      else if let some a := Projection.BoxBorrow.capture src (src.body.locals.size+1) p.localId then
+        if a.header then guard (!sharedTree src elem && (exclusiveFamily src elem).isNone)
+        base := a.place.localId
+        ty ← src.body.locals[base]?
+        steps := a.place.projection ++ steps.extract 1 steps.size
+        indices := indices.push (Input.mk (register src p.localId,[]) false)
+      else if (if borrowing && !sharing then ((groupedCells src).lookup p.localId).isSome
+          else (sharing || select || writing) && (projectedStatic src p.localId).isSome) then
+        -- A grouped exclusive loan is checked against every alias.
+        -- In either case the payload and its loans use the same path.
+        ty := elem
+        path := field 1
+        steps := steps.extract 1 steps.size
       else
         guard (!Projection.BoxBorrow.borrowedPointer src p.localId elem)
   let mut seen := []
   let mut variant := none
   let mut unionRoot : Option Path := none
+  let mut overlap := false
   let mut selected := false
   let mut element := SliceElement.plain
   for step in steps do
@@ -528,13 +823,17 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
         variant := some tag
     | .Field i t =>
         if let some (.borrowUnion fields) := src.types[ty]? then
-          -- A write to any field invalidates loans of the complete union.
+          -- A single declared member has an ordinary field path.
+          -- With several members every view overlaps the others.
           guard variant.isNone
           let declared ← fields[i]?
-          if declared != t then
-            guard
-              ((← shape src src.types.size declared) == (← shape src src.types.size t))
-          if fields.all (ownedOnly src ·) then
+          if fields.length != 1 then overlap := true
+          -- A normalized associated type may give the same reference
+          -- a second slot. Its mutability and pointee must still agree.
+          if !Rust.TypedBody.Emit.sameField src src.types.size declared t then
+            guard (fields.length != 1 &&
+              (← shape src src.types.size declared) == (← shape src src.types.size t))
+          if fields.length != 1 && fields.all (ownedOnly src ·) then
             unionRoot := unionRoot <|> some path
           else
             path := path ++ field 0
@@ -543,10 +842,10 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
             let slot ← Rust.MIR.savedSlot states tag i
             let .aggregate .option [payload] ← src.types[← fields[n + 1 + slot]?]? | none
             guard (t == payload)
-            path := path ++ savedPath slot
+            path := path ++ savedPath n slot
           else
-            guard (i ≤ n && fields[if i == n then 0 else i + 1]? == some t)
-            path := path ++ field i
+            guard (i ≤ n && fields[frameField n i]? == some t)
+            path := path ++ field (frameField n i)
         else
           path := path ++ List.replicate (variant.getD 0) .right ++ field i
         ty := t
@@ -584,8 +883,8 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
             path := path ++ field 1
         | _ => none
     | .Subslice lo hi fromEnd =>
-        -- A terminal range borrows the whole underlying sequence. Do
-        -- not assume disjointness, or forget any reference components.
+        -- Keep the whole sequence unless every named position is
+        -- excluded and no reference components are hidden by a split.
         guard variant.isNone
         match ← src.types[ty]? with
         | .array t n =>
@@ -596,6 +895,13 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
                 && (borrowing || (← shape src src.types.size t).isEmpty))
         | .slice t =>
             guard (fromEnd && (borrowing || (← shape src src.types.size t).isEmpty))
+            guard (!(plan matches .ends ..))
+            if let .positions back count := plan then
+              guard (SliceIndices.residual back count lo hi)
+              unless (← shape src src.types.size t).isEmpty do
+                guard (path == [.behind] && base == p.localId)
+                splitSliceInput src base ty
+              path := path ++ [.right]
         | _ => none
         selected := true
     | .ConstantIndex offset minimum fromEnd =>
@@ -605,7 +911,7 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
             guard (MIR.validIndex offset minimum fromEnd (some n))
             let i := if fromEnd then n - offset else offset
             let refs ← shape src src.types.size t
-            path := path ++ (if refs.isEmpty then [.left] else elementSlot i)
+            path := path ++ (if refs.isEmpty && !fixedIndices src then [.left] else elementSlot i)
             ty := t
         | .slice t =>
             guard (MIR.validIndex offset minimum fromEnd none)
@@ -613,15 +919,26 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
               unless borrowing do
                 element ← sliceSelection (← shape src src.types.size t)
               path := path ++ [.left]
+            else if let .ends front back := plan then
+              guard (← shape src src.types.size t).isEmpty
+              path := path ++ elementSlot (Slice.position front back offset fromEnd)
             else
-              path := path ++ elementSlot (← plan.constant offset minimum fromEnd)
+              if plan matches .positions .. then
+                unless (← shape src src.types.size t).isEmpty do
+                  guard (path == [.behind] && base == p.localId)
+                  splitSliceInput src base ty
+              path := path ++ elementSlot (← plan.elements.constant offset minimum fromEnd)
             ty := t
         | _ => none
     | .Index i =>
         match ← src.types[ty]? with
         | .array t n =>
             let refs ← shape src src.types.size t
-            if let .stable values := plan then
+            if refs.isEmpty && fixedIndices src then
+              let k ← literalIndex src i
+              guard (k < n)
+              path := path ++ elementSlot k
+            else if let .stable values := plan then
               let k ← values.lookup i
               guard (k < n)
               path := path ++ (if refs.isEmpty then [.left] else elementSlot k)
@@ -653,6 +970,11 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
               unless borrowing do
                 element ← sliceSelection (← shape src src.types.size t)
               path := path ++ [.left]
+            else if let .positions false count := plan then
+              guard (← shape src src.types.size t).isEmpty
+              let k ← literalIndex src i
+              guard (k < count)
+              path := path ++ elementSlot k
             else
               path := path ++ elementSlot (← plan.dynamic i)
             ty := t
@@ -665,7 +987,21 @@ def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
   guard variant.isNone
   unless element matches .plain do
     guard (select && (element matches .shared))
-  return (indices.toList,(register src base,unionRoot.getD path))
+  -- Reborrowing a reference-free slice through one-field wrappers
+  -- copies the outer header. Use the entire referent for the loan.
+  -- This overlaps all accesses to the field and its elements.
+  if borrowing && (tailHeader src p ty (!sharing)).isSome then
+    if let some (.slice e) := src.types[ty]? then
+      if (shapeWith plan src src.types.size e).any List.isEmpty then
+        return ([],(register src p.localId,[.behind]),none)
+  return (indices.toList,(register src base,unionRoot.getD path),
+    if overlap || selected then none else some ty)
+
+def projectPlace (src : Rust.MIR.Function) (p : Place) (select : Bool := false)
+    (plan : SliceIndices := .whole) (borrowing := false) (writing := false)
+    (sharing := false) : Option (List Input × Slot) := do
+  let (reads,slot,_) ← resolvePlace src p select plan borrowing writing sharing
+  return (reads,slot)
 
 def slotOf (src : Rust.MIR.Function) (p : Place) (plan : SliceIndices := .whole)
     : Option Slot :=
@@ -678,24 +1014,54 @@ def arrayRangeSlots (src : Rust.MIR.Function) (plan : SliceIndices) (p : Place)
     : Option (Slot × Nat × Nat × TyId) := do
   let .Subslice lo hi false ← p.projection.back? | none
   let base := {p with projection := p.projection.pop}
-  let ([],slot) ← projectPlace src base false plan | none
-  let t ← Projection.callOperandType src (.Copy base)
+  -- Restored owner dereferences denote the payload here, including
+  -- through enclosing products. The emitted header type has no such
+  -- projection. Use the checked source type and path together.
+  let ([],slot,some t) ← resolvePlace src base false plan | none
   let .array e n ← src.types[t]? | none
-  guard (lo ≤ hi && hi ≤ n && !(← shapeWith plan src src.types.size e).isEmpty)
+  guard (lo ≤ hi && hi ≤ n)
+  -- A dynamic index can overlap any field of a reference-free element.
+  -- Use the same granularity here as for a single constant index.
+  guard (!(← shapeWith plan src src.types.size e).isEmpty || fixedIndices src)
   return (slot,lo,hi,e)
 
-def visitPlace (src : Rust.MIR.Function) (plan : SliceIndices := .whole)
+def visitWithMetadata (src : Rust.MIR.Function) (plan : SliceIndices) (wide : TyId → Bool)
     : Visitor Event :=
   fun p action => do
-    if let some ((i,path),lo,hi,_) := arrayRangeSlots src plan p then
+    if let some ((i,path),lo,hi,e) := arrayRangeSlots src plan p then
       if action == .copy then return [(i,⟨path,.copy⟩)]
-      if action == .move then
+      let loan := (action matches .share _ | .lend _) && lo < hi &&
+        (shapeWith plan src src.types.size e).any List.isEmpty
+      -- Preserve the destructor action on each concrete element.
+      -- Ordinary moves retain their separate transfer obligations.
+      if action == .move || action == .destroy || loan then
         return (List.range (hi - lo)).map
-          fun j => (i,⟨path ++ elementSlot (lo + j),.move⟩)
+          fun j => (i,⟨path ++ elementSlot (lo + j),action⟩)
     let (indices,(i,path)) ←
-      projectPlace src p (action == .copy) plan (action matches .share _ | .lend _)
+      projectPlace src p (action == .copy) plan (action matches .share _ | .lend _) (action == .write)
+        (action matches .share _)
     guard (action != .move || !p.projection.any (· matches .Index _))
+    -- A move through a holder needs destructive-transfer permission
+    -- even if this particular field carries no reference. Preserve the
+    -- ordered operands of one transfer. An in-place Drop already emits
+    -- a distinct destruction event in projectBlock.
+    -- Keep the actual field for issuing nested loans. Protect the
+    -- entire referent as well when reusing its physical header.
+    if (action matches .share _) && path != [.behind] && path.head? == some .behind then
+      if let some t := Projection.callOperandType src (.Copy p) then
+        -- An erased trait tail can come from a parameter or a call.
+        -- Require the original type slot or a local unsizing in addition
+        -- to the independently checked chain of single-field wrappers.
+        let erased := src.types[t]? == some .borrowFamily &&
+          (wide t || (localValue src p.localId matches some (.Cast (.PointerCoercion .Unsize _) _ _)))
+        if (erased || (src.types[t]? matches some (.slice _) | some (.dynamic ..))) &&
+            (tailPlace src p t false).isSome then
+          guard (indices.isEmpty && i == register src p.localId)
+          return [(i,⟨path,action⟩),(i,⟨[.behind],action⟩)]
     return indices.map Input.event ++ [(i,⟨path,action⟩)]
+
+def visitPlace (src : Rust.MIR.Function) (plan : SliceIndices := .whole) : Visitor Event :=
+  visitWithMetadata src plan (fun _ => false)
 
 -- A root reborrow exposes one node for every local of the receiver type.
 -- Boxes underneath that node remain whole recursive families.
@@ -728,6 +1094,16 @@ def unsizedSource (src : Rust.MIR.Function) (i t : Nat) : Option TyId := do
   | _,_ => none
   return fromTy
 
+/-- Only a repeated shared reference type can shift the finite cutoff
+    of a shared cycle. A hidden exclusive family requires a separate
+    account of its transfers. -/
+def Component.sharedCycle (t : TyId) : List Component → Bool
+  | root :: rest =>
+    root.path.isEmpty && root.referenceType == some t && !root.mutable &&
+      rest.any (fun c => c.referenceType == some t && !c.path.isEmpty) &&
+      rest.all (fun c => !c.mutable && c.family.isNone)
+  | [] => false
+
 -- Reuse a concrete witness across whole-value forwardings and constructor
 -- fields. Leave every unrelated component and enclosing variant intact.
 def concreteLayout (src : Rust.MIR.Function) (plan : SliceIndices)
@@ -748,30 +1124,49 @@ def concreteLayout (src : Rust.MIR.Function) (plan : SliceIndices)
           for step in p.projection do
             let .Field j _ := step | none
             pre := pre ++ field j
-          return fields.filterMap
-            fun c =>
-              if pre.isPrefixOf c.path then
-                some
-                  {
-                    c with
-                      path := c.path.drop pre.length
-                      variants :=
-                        c.variants.filterMap
-                          fun v =>
-                            if pre.isPrefixOf v then some (v.drop pre.length) else none
-                  }
-              else
-                none
+          return fields.filterMap (Component.relative pre)
       match value with
       | .Cast (.PointerCoercion .Unsize _) op _ =>
           let fromTy ← unsizedSource src i t
           if let some fields := operand op then return fields
           shapeWith plan src src.types.size fromTy
+      | .Ref _ .Shared p =>
+          -- A shared view inherits the actual holder's paths. In a
+          -- recursive type the view can reach the cutoff one reference
+          -- earlier than the owner. Keep every visible dependency.
+          let .ref .Not e ← src.types[t]? | none
+          let erased := src.types[e]? == some .borrowFamily
+          -- A unique immutable holder can have a more precise layout
+          -- than its nominal type. Keep the shared loan even if the
+          -- concrete payload carries no reference.
+          if p.projection.isEmpty && p.localId != i &&
+              Projection.callOperandType src (.Copy p) == some e &&
+              (localValue src p.localId).isSome then
+            if let some actual := concreteLayout src plan fuel p.localId then
+              return ⟨[],false,[],none,some t⟩ :: actual.map (borrowedComponent src .Not)
+          guard (Projection.callOperandType src (.Copy p) == some e)
+          let (_, (r,path)) ← projectPlace src p false plan true false true
+          let owner := Rust.MIR.sourceLocal src.body.argumentCount r
+          guard (owner != i)
+          let ty ← src.body.locals[owner]?
+          -- The entire box payload is borrowed. A unique coercion can
+          -- retain a concrete reference-free payload under a wide tail.
+          -- Keep the loan of the box even when it has no nested loans.
+          if path == field 1 && src.types[ty]? == some (.boxed e) &&
+              (unsizedSource src owner ty).isSome then
+            if let some actual := concreteLayout src plan fuel owner then
+              if actual.isEmpty then return [⟨[],false,[],none,some t⟩]
+          unless erased do
+            guard (Component.sharedCycle t (← shapeWith plan src src.types.size t))
+          let fields ← concreteLayout src plan fuel owner <|> shapeWith plan src src.types.size ty
+          let parts := fields.filterMap (Component.relative path)
+          guard (!parts.isEmpty && (erased || parts.all (fun c => !c.mutable && c.family.isNone)))
+          return ⟨[],false,[],none,some t⟩ :: parts.map (borrowedComponent src .Not)
       | .Ref _ (.Mut _) ⟨j,#[]⟩ =>
           guard (borrowedOnly src j false)
           let fields ← concreteLayout src plan fuel j
           guard (!fields.isEmpty)
-          return ⟨[],true,[],none⟩ :: fields.map (borrowedComponent src .Mut)
+          return ⟨[],true,[],none,none⟩ :: fields.map (borrowedComponent src .Mut)
       | .Use op _ => operand op
       | .Aggregate kind xs =>
           let paths ←
@@ -803,6 +1198,19 @@ def concreteLayout (src : Rust.MIR.Function) (plan : SliceIndices)
           return cs
       | _ => none
 
+/-- A call can move a whole exclusive receiver into a result of its
+    pointee type. Keep the same visible owner layer on the receiver
+    as on the result. The effect and its origins are checked separately.
+    A reborrow exposes this layer without changing the original input. -/
+def consumedReceiver (src : Rust.MIR.Function) (i result : LocalId) : Bool := Id.run do
+  let some (.ref .Mut target) := src.body.locals[i]?.bind (src.types[·]?) | return false
+  unless src.body.locals[result]? == some target do return false
+  return src.body.basicBlocks.any fun block =>
+    match block.terminator.kind with
+    | .Call _ #[arg] ⟨out,#[]⟩ (some _) .. =>
+      out == result && (match arg.operand with | .Move ⟨r,#[]⟩ => r == i | _ => false)
+    | _ => false
+
 -- An owner opened through its pointer needs one visible successor
 -- node. Expose the same node in the parent it moves out of, so the
 -- edge below that successor still transfers as a whole family.
@@ -822,7 +1230,7 @@ def openedBox (src : Rust.MIR.Function) (i t : Nat) : Bool :=
                             match stmt.kind with
                             | .Assign ⟨dst,#[]⟩ (.Use (.Move p) _) =>
                                 dst == j
-                                && p.localId == i
+                                && (p.localId == i || consumedReceiver src i p.localId)
                                 && p.projection.all (· matches .Field .. | .Downcast ..)
                             | _ => false)
           | _ => false
@@ -836,10 +1244,18 @@ def sharedConstant (src : Rust.MIR.Function) (i t : Nat) : Option Nat := do
   guard (t == ty && borrowedOnly src i true)
   return k
 
--- A newly allocated box retains distinct immediate origins.
+-- A stationary input slice and a newly allocated box can retain
+-- distinct immediate origins even when their types normally group them.
 def ordinaryLocalShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
     (plan : SliceIndices)
     : Option (List Component) := do
+  if plan matches .positions .. then
+    if let some (.ref .Mut slice) := src.types[t]? then
+      if let some (.slice e) := src.types[slice]? then
+        let cs ← shapeAux none plan src [slice,t] (src.types.size * 3) e
+        if !cs.isEmpty && (splitSliceInput src i slice).isSome then
+          return ⟨[],true,[],none,some t⟩ ::
+            (indexedComponents plan.elements slice cs).map (borrowedComponent src .Mut)
   if let some (.boxed e) := src.types[t]? then
     if (exclusiveFamily src e).isSome
         && src.calls.body.basicBlocks.any
@@ -856,22 +1272,26 @@ def detailedLocalShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
     (plan : SliceIndices)
     : Option (List Component) := do
   let declared ← ordinaryLocalShape src i t plan
-  if (sharedConstant src i t).isSome then return [⟨field 1,false,[],none⟩]
+  if (sharedConstant src i t).isSome then return [⟨field 1,false,[],none,none⟩]
   for c in declared do
     if let some (box,_) := c.family then
       if (src.types[box]? matches some (.boxed _)) && openedBox src i box then
         return ← shapeAux (some box) plan src [] (src.types.size * 4) t
-  let erased :=
-    match src.types[t]? with
+  -- A shared borrow erases the family marker, but its reference
+  -- type still identifies the erased payload inside a larger product.
+  let erased := declared.any fun (c : Component) => c.referenceType.any fun (u : TyId) =>
+    match src.types[u]? with
     | some (.ref _ e) => src.types[e]? == some .borrowFamily
     | _ => false
-  if (erased || declared.any (·.family.isSome))
+  let recursive := i > src.body.argumentCount && Component.sharedCycle t declared
+  if (erased || recursive || declared.any (·.family.isSome) ||
+      (src.types[t]? matches some (.ref .Not _)) && declared.length > 1)
       && (i == 0 || i > src.body.argumentCount)
-      && src.body.basicBlocks.toList.any
+      && (erased || recursive || src.body.basicBlocks.toList.any
           (fun b =>
             b.statements.toList.any
               fun st =>
-                st.kind matches .Assign _ (.Cast (.PointerCoercion .Unsize _) ..)) then
+                st.kind matches .Assign _ (.Cast (.PointerCoercion .Unsize _) ..))) then
     if let some layout := concreteLayout src plan src.body.locals.size i then
       return layout
   return declared
@@ -895,7 +1315,7 @@ def localShape (src : Rust.MIR.Function) (i : LocalId) (t : TyId)
       | _ => detailedLocalShape src i t plan
   | some elem => do
       let members ← shapeWith plan src src.types.size elem
-      return ⟨[],true,[],none⟩ :: members.map (Component.below (.behind :: field 1))
+      return ⟨[],true,[],none,none⟩ :: members.map (Component.below (.behind :: field 1))
 
 def registerShape (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices := .whole)
     : Option (List Component) := do
@@ -903,13 +1323,119 @@ def registerShape (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices := .w
   let slot := MIR.sourceLocal n i
   localShape src slot (← src.body.locals[slot]?) plan
 
+/-- A shared recursive input supplies the same typed suffixes when
+    viewed through a component of the original reference type. Expose
+    one more copy for observations across the recursion boundary, while
+    preserving the finite summary and the original transfer paths.
+    Only shared references participate. An exclusive leaf or hidden
+    ownership family must use its own transfer evidence. -/
+def Component.sharedSuffixes (cs : List Component) : List Component := Id.run do
+  let root :: fields := cs | return cs
+  let some t := root.referenceType | return cs
+  if !root.path.isEmpty || root.mutable || fields.isEmpty then return cs
+  let children := fields.filter (fun c => c.referenceType == some t)
+  if children.isEmpty || fields.any (fun c => c.mutable || c.family.isSome) then return cs
+  let mut seen := cs
+  for child in children do
+    for c in fields do
+      let extra := c.below child.path
+      if !seen.any (fun a => a.path == extra.path) then
+        seen := {extra with variants := child.variants ++ extra.variants} :: seen
+  return seen
+
+def observedShape (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices) :
+    Option (List Component) := do
+  let cs ← registerShape src i plan
+  return if i < src.body.argumentCount then Component.sharedSuffixes cs else cs
+
+/-- Identify a shared recursion boundary from the concrete reference
+    immediately above the marker and an enclosing occurrence of the
+    same declaration. A field at the same offset, a different reference
+    type or a visible descendant is not a summary of this subtree. -/
+def Component.sharedBoundary (src : Rust.MIR.Function) (cs : List Component)
+    (c : Component) : Option (Path × TyId) := do
+  guard (!c.mutable && c.family.isNone && c.referenceType.isNone)
+  let parent := c.path.take (c.path.length - (1 + (field 1).length))
+  let base := parent ++ [.behind]
+  guard (c.path == base ++ field 1)
+  let ref ← cs.find? fun r => r.path == parent
+  let t ← ref.referenceType
+  let .ref .Not _ ← src.types[t]? | none
+  guard (!ref.mutable && cs.any fun r =>
+    !r.mutable && r.referenceType == some t && (r.path ++ [Rattle.Typing.Side.behind]).isPrefixOf parent)
+  guard (cs.all fun r => !base.isPrefixOf r.path || r.path == c.path)
+  return (base,t)
+
+/-- At a recursive reference or box, one marker represents the
+    unbounded family of further components. Re-open the same type at
+    that exact boundary to obtain the next finite layer. Never use a
+    similarly shaped declaration, an erased payload or a visible
+    component as a substitute for a missing field. -/
+def Component.unfolding (src : Rust.MIR.Function) (plan : SliceIndices)
+    (cs : List Component) (c : Component) : Option (Path × List Path) := do
+  let (base,start,expanded) ← match c.family with
+    | none => do
+      let (base,t) ← c.sharedBoundary src cs
+      let expanded ← shapeWith plan src src.types.size t
+      guard (expanded.all fun child => !child.mutable && child.family.isNone)
+      pure (base,[Rattle.Typing.Side.behind],expanded)
+    | some (t,u,[],true) => do
+      guard (t == u && c.mutable && c.referenceType.isNone)
+      let base := c.path.take (c.path.length - (field 1).length)
+      guard (base ++ field 1 == c.path)
+      let start ← match src.types[t]? with
+        | some (.ref .Mut _) => do
+          guard (base.getLast? == some .behind &&
+            cs.any fun a => a.path == base.dropLast && a.referenceType == some t && a.mutable)
+          pure [Rattle.Typing.Side.behind]
+        | some (.boxed _) => pure []
+        | _ => none
+      pure (base,start,← shapeWith plan src src.types.size t)
+    | _ => none
+  let members := expanded.filterMap fun child => do
+    let p := (← child.relative start).path
+    guard (!p.isEmpty && !cs.any (fun seen => seen.path == base ++ p))
+    return p
+  guard (!members.isEmpty)
+  return (base,members)
+
+/-- Only physical inline fields lead to interior storage. The path
+    must enter an UnsafeCell payload before crossing another pointer.
+    Remaining projections describe reference components of that payload. -/
+def interiorPath (src : Rust.MIR.Function) : Nat → TyId → Path → Bool
+  | 0, _, _ => false
+  | fuel + 1, ty, p =>
+    match src.types[ty]? with
+    | some (.aggregate (.adt "std::cell::UnsafeCell" [1]) [_]) =>
+      (field 0).isPrefixOf p
+    | some (.aggregate (.adt _ [_]) ts) | some (.aggregate (.tuple _) ts) =>
+      ts.zipIdx.any fun (child,i) =>
+        let part := field i
+        part.isPrefixOf p && interiorPath src fuel child (p.drop part.length)
+    | _ => false
+
+def interiorSlot (src : Rust.MIR.Function) (slot : Slot) : Bool := Id.run do
+  let some t := src.body.locals[Rust.MIR.sourceLocal src.body.argumentCount slot.1]? | return false
+  let some (.ref .Not ty) := src.types[t]? | return false
+  let .behind :: rest := slot.2 | return false
+  return interiorPath src rest.length ty rest
+
+def familyUnfoldings (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices) :
+    List (Path × List Path) :=
+  let cs := (observedShape src i plan).getD []
+  cs.filterMap (Component.unfolding src plan cs)
+
+def observedFields (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices)
+    : Option (List (Path × Bool)) := do
+  return (← observedShape src i plan).map fun c => (c.path,c.mutable)
+
 def fieldsOf (src : Rust.MIR.Function) (i : Nat) (plan : SliceIndices := .whole)
     : Option (List (Path × Bool)) := do
   return (← registerShape src i plan).map fun c => (c.path,c.mutable)
 
 def variantsOf (src : Rust.MIR.Function) (s : Slot) (plan : SliceIndices := .whole)
     : Option (List Path) := do
-  let refs ← registerShape src s.1 plan
+  let refs ← observedShape src s.1 plan
   return (← refs.find? (fun c => c.path == s.2)).variants
 
 def belowSlot (src : Rust.MIR.Function) (s : Slot) (plan : SliceIndices := .whole)

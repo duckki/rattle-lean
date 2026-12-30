@@ -1,7 +1,7 @@
 -- Local: Rust borrow safety and Rattle entry safety for the same lowered bodies.
 module
 
-public import Rust.Typing.Function
+public import Rust.Logic.Typing.Function
 
 @[expose] public section
 namespace Rust.Correctness

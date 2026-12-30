@@ -130,7 +130,7 @@ In `retry`, temporary 5 is uninitialized on entry and moved out on
 the back edge. Its recorded location changes from `(5,0)` to `(0,0)`.
 The loop invariant only needs register 3 to refer to argument 0 at
 offset 0. Both predecessors establish this fact. The negative control
-shows that [`edgeTo`](../Rust/Typing/References/Operations.lean) rejects
+shows that [`edgeTo`](../Rust/Logic/Typing/References/Operations.lean) rejects
 an edge that gives register 3 the wrong origin.
 
 ## What Safe can recover
@@ -160,7 +160,7 @@ the first access to a move violates `NoReuse`, and Lean proves that
 
 The theorem makes three assumptions about the comparison.
 
-* [`TypedTransfers`](../Rust/Typing/Transfers.lean)
+* [`TypedTransfers`](../Rust/Logic/Typing/Transfers.lean)
   matches the lowered instructions to constants, reads, product field
   reads, whole assignments and a return. `FrameMatches` relates locals,
   result and argument bindings to the function.
@@ -247,9 +247,9 @@ The [theorem](../Rust/Proofs/Compatibility/RuntimeEntry.lean) gives two ways
 to prove `Checker.Safe` at entry to that same body.
 
 * **Type the source locals and reachable arms.**
-  [`FrameTyping`](../Rust/Typing/Function.lean) requires the initial arm to be zero,
-  [layouts](../Rust/Typing/Storage/Frame.lean) for the MIR locals, storable argument
-  types, matching parameter descriptions and a [typing derivation](../Rust/Typing/Storage/Dispatch.lean)
+  [`FrameTyping`](../Rust/Logic/Typing/Function.lean) requires the initial arm to be zero,
+  [layouts](../Rust/Logic/Typing/Storage/Frame.lean) for the MIR locals, storable argument
+  types, matching parameter descriptions and a [typing derivation](../Rust/Logic/Typing/Storage/Dispatch.lean)
   for each reachable row. [`FrameTyping.wellTyped`](../Rust/Proofs/Compatibility/Storage/Frame.lean)
   derives the prologue and `WellTyped`. Applying [type soundness](#type-soundness)
   then requires `BorrowSafe`, `ValidInputs`, `SoundCalls` and
@@ -258,12 +258,12 @@ to prove `Checker.Safe` at entry to that same body.
   The caller supplies no per-allocation proofs. The dispatch proof derives
   the resource invariant from the admitted reference origins at each arm.
 * **Prove instruction conditions.** Given a checked loan schedule, a
-  solution to [`Instructions.Conditions`](../Rust/Typing/Instructions/Entry.lean)
+  solution to [`Instructions.Conditions`](../Rust/Logic/Typing/Instructions/Entry.lean)
   constructs `ResourcesFor`. This route also applies to operations outside
   the stack typing rules. The assertions must describe the actual resources
   and justify the possible outcomes of each instruction.
 
-The [structural rules](../Rust/Typing/Instructions/Body.lean) cover every
+The [structural rules](../Rust/Logic/Typing/Instructions/Body.lean) cover every
 Rattle statement. Sequencing carries assertions for possible outcomes.
 A conditional or switch follows the selected branch for the current
 locals. Scope rules cover allocation and release, including early exits.
@@ -271,7 +271,7 @@ Every loop needs an invariant and either a decreasing rank or the
 obligation ledger for a partial claim. A reachable `unreachable` instruction
 requires a contradictory precondition.
 
-[Primitive effects](../Rust/Typing/Instructions/Effects.lean) use Rattle's
+[Primitive effects](../Rust/Logic/Typing/Instructions/Effects.lean) use Rattle's
 [`operation_rule`](../Rattle/Logic/Triples/Triple.lean) and check all
 answers to a request or nondeterministic choice. Retry loops inside an
 atomic fetch also require progress evidence. The
@@ -340,7 +340,7 @@ source evidence and external contracts from compiler acceptance remains open.
 ## Type soundness
 
 [`Rust.Correctness.SafetyCompatibility`](../Rust/Correctness/Compatibility.lean)
-has four premises. [`partialScene`](../Rust/Typing/Function.lean) fixes Rattle's
+has four premises. [`partialScene`](../Rust/Logic/Typing/Function.lean) fixes Rattle's
 `partial_fold`, clears the thread's progress obligations and uses the
 empty ledger as the carried assertion. It keeps the original frame,
 holders, call table and return specification. Both `ValidInputs` and
@@ -349,23 +349,23 @@ arbitrary scene's precondition to one that owns the ledger.
 
 | Premise | What it establishes |
 |---|---|
-| [`WellTyped`](../Rust/Typing/Function.lean) | The instructions match the source accesses and the frame's types. Projections select declared cells, stores have encoders and incoming register locations satisfy the target row's invariant. |
-| [`BorrowSafe`](../Rust/BorrowSafety/Function.lean) | Some placement of loan ends validates the accesses, including initialization, live origins and mutable access through references. |
-| [`ValidInputs`](../Rust/Typing/Function.lean) | The frame matches the function and the available resources cover the postcondition for any typed result. A reference argument also supplies a holder and ownership of the cells described by the same `inputs` used for typing. |
-| [`SoundCalls`](../Rust/Typing/Function.lean) | Each declared call has a Rattle contract for typed argument tuples matching its reference positions. The contract restores the resources supplied to the callee. Functions with no declared calls have no call obligation. |
+| [`WellTyped`](../Rust/Logic/Typing/Function.lean) | The instructions match the source accesses and the frame's types. Projections select declared cells, stores have encoders and incoming register locations satisfy the target row's invariant. |
+| [`BorrowSafe`](../Rust/Logic/BorrowSafety/Function.lean) | Some placement of loan ends validates the accesses, including initialization, live origins and mutable access through references. |
+| [`ValidInputs`](../Rust/Logic/Typing/Function.lean) | The frame matches the function and the available resources cover the postcondition for any typed result. A reference argument also supplies a holder and ownership of the cells described by the same `inputs` used for typing. |
+| [`SoundCalls`](../Rust/Logic/Typing/Function.lean) | Each declared call has a Rattle contract for typed argument tuples matching its reference positions. The contract restores the resources supplied to the callee. Functions with no declared calls have no call obligation. |
 
 [`safety_compatibility`](../Rust/Proofs/Compatibility/Typing.lean) handles
-[straight-line value transfers](../Rust/Typing/Transfers.lean),
-[register operations](../Rust/Typing/References/Operations.lean),
-[a scoped stack spill](../Rust/Typing/Storage/Stack.lean) and
-[stack operations](../Rust/Typing/Storage/Operations.lean). Dispatch
+[straight-line value transfers](../Rust/Logic/Typing/Transfers.lean),
+[register operations](../Rust/Logic/Typing/References/Operations.lean),
+[a scoped stack spill](../Rust/Logic/Typing/Storage/Stack.lean) and
+[stack operations](../Rust/Logic/Typing/Storage/Operations.lean). Dispatch
 proofs extract the graph from `BorrowSafe`. Register dispatch and
 plain stack transfers construct `ResourcesFor` internally. With reference
 inputs on the stack, [`StackProgram.safe`](../Rust/Proofs/Compatibility/Storage/Dispatch.lean)
 first extracts the argument holders, then proves the setup and dispatch
 obligations with those resources in scope.
 
-[`WellTyped.stack`](../Rust/Typing/Function.lean) uses one stack rule for all
+[`WellTyped.stack`](../Rust/Logic/Typing/Function.lean) uses one stack rule for all
 input forms. `Inputs.args` selects the reference and call declarations,
 `Inputs.sources` gives the initial origins, and `Inputs.Matches` relates
 holders to the source signature. Value-only inputs start with
@@ -374,7 +374,7 @@ reference capabilities, so there is no separate requirement to rule out
 reference annotations on every source local.
 
 For register and structured inputs, `SoundCalls` requires both
-[`CallContracts` and `CellContracts`](../Rust/Typing/References/Contracts.lean).
+[`CallContracts` and `CellContracts`](../Rust/Logic/Typing/References/Contracts.lean).
 The latter quantifies over the declared cell calls and holds trivially
 when that list is empty. Recovering a lent cell remains an explicit
 obligation whenever a call uses it.
@@ -399,16 +399,16 @@ connect the translated types to Rattle's memory operations.
 specializes the main theorem further when a typed return and recovery
 of the empty ledger suffice. Two inputs replace the general contracts.
 
-* [`Rust.Boundary.InputsAt`](../Rust/Typing/Boundary.lean) gives a matching frame. Reference
+* [`Rust.Boundary.InputsAt`](../Rust/Logic/Typing/Boundary.lean) gives a matching frame. Reference
   parameters additionally require holders owning the declared cells.
   Structured parameters account for all their components. Lean derives
   `ValidInputs`, including the return entailment. A non-null machine
   pointer alone cannot supply ownership.
-  For a reference cell, [`CellOwnership`](../Rust/Typing/References/Nested.lean)
+  For a reference cell, [`CellOwnership`](../Rust/Logic/Typing/References/Nested.lean)
   supplies the holder and the representability of the returned offset.
   Offset zero follows from the pointer type. The typed-return boundary
   supplies the return entailment and the fragment has no call premise.
-* [`Rust.Boundary.Uses`](../Rust/Typing/Boundary.lean) looks up instantiated callees,
+* [`Rust.Boundary.Uses`](../Rust/Logic/Typing/Boundary.lean) looks up instantiated callees,
   argument and result types, the optional success/unwind payload and
   borrowed fields by argument position. Lean constructs the Rattle
   contract table and proves `SoundCalls`, including the call measure
@@ -437,7 +437,7 @@ pointer result alone gives no permission to dereference it.
 
 [`linked_bodies`](../Rust/Proofs/Compatibility/Link.lean) checks every
 row of the same table against the program's function lookup. For a local
-body, [`InternalEntries`](../Rust/Typing/Link.lean) supplies typing,
+body, [`InternalEntries`](../Rust/Logic/Typing/Link.lean) supplies typing,
 borrow safety, input interpretation, signature lookup and a Rattle
 `CallEntry`. The latter connects actual arguments, the world at entry
 and the promised postcondition. Lean derives `Safe` and applies
@@ -459,7 +459,7 @@ entry theorem identifies the supplied source facts with rustc output.
 
 [`Rust.Correctness.TypeSoundness`](../Rust/Correctness/Compatibility.lean)
 retains the four premises in an arbitrary scene and additionally takes
-[`DispatchProgress`](../Rust/Typing/Function.lean). A dispatch loop needs a
+[`DispatchProgress`](../Rust/Logic/Typing/Function.lean). A dispatch loop needs a
 decreasing arm rank or a non-total claim carrying the empty ledger.
 The ledger tracks Rattle progress obligations independently of Rust
 loans. [`partial_progress`](../Rust/Proofs/Compatibility/Typing.lean)
@@ -509,9 +509,9 @@ premise. It does not recover Rust's aliasing restrictions from execution.
   requires its layout and a representable result address. The lifetime
   fixtures type the same lowered instructions for both result lifetimes.
   The borrow judgment distinguishes which lifetime is permitted.
-  [Typing rules](../Rust/Typing/References/Nested.lean) and
+  [Typing rules](../Rust/Logic/Typing/References/Nested.lean) and
   [imported fixtures](../tests/rust/Lifetimes.lean.in).
-* **Calls** resolve to a fixed callee. [`CallAt`](../Rust/Typing/References/Contracts.lean)
+* **Calls** resolve to a fixed callee. [`CallAt`](../Rust/Logic/Typing/References/Contracts.lean)
   checks the measure, ledger, precondition and result rule at the actual
   arguments. Ordinary calls use the thread's carried resources. The
   [stack rule for reference arguments](#spilled-reference-parameters)
@@ -519,7 +519,7 @@ premise. It does not recover Rust's aliasing restrictions from execution.
   has separate source rows for the two continuations.
 * **Guarded array access** supports a switch on a `usize` register with
   separate source rows for the selected keys and the fallback. For each
-  selected index, [`ArrayCells`](../Rust/Typing/References/Dispatch.lean) requires
+  selected index, [`ArrayCells`](../Rust/Logic/Typing/References/Dispatch.lean) requires
   an in-range array field and its typed cell in the input footprint.
   [`Indexed.run`](../Rust/Proofs/Compatibility/References/Index.lean)
   justifies a load or store through `element_of`. The fallback executes
@@ -530,7 +530,7 @@ premise. It does not recover Rust's aliasing restrictions from execution.
   Reads and writes require an in-bounds index and a cell at the
   corresponding byte offset. Writes also require the exclusive capability.
 * **Stack storage** supports a straight-line chain of aliases of one
-  spilled cell under [`StackPath`](../Rust/Typing/Storage/Stack.lean). The
+  spilled cell under [`StackPath`](../Rust/Logic/Typing/Storage/Stack.lean). The
   [dispatch rule](#stack-transfers-across-dispatch-arms) supports nested
   allocations, parameter spills, whole-local copies and moves, Boolean
   conditionals, integer switches, pure computations and calls with
@@ -596,7 +596,7 @@ the same visit. `Checks.valid_at` and the arm triple must agree on that state.
 
 ## What the static side checks
 
-[`Rust.BorrowSafe src f`](../Rust/BorrowSafety/Function.lean) quantifies
+[`Rust.BorrowSafe src f`](../Rust/Logic/BorrowSafety/Function.lean) quantifies
 over one graph annotated with loan ends. On every reachable path it
 checks agreement with the projected events and successors, initialization,
 moves, permissions, loan conflicts and the origins of references. The
@@ -612,7 +612,10 @@ For [nested reborrows](rust-coverage.md#nested-reborrows),
 reference. It follows mutable dereferences back to the first shared
 reference, whose value can be copied independently. A move, store or
 new borrow carries those bounds forward. An unnamed temporary can
-defer the check. A result with enclosing lenders needs a named region.
+defer the check. A named result region constrains every enclosing lender.
+For an unnamed result, the caller must provide a result lifetime bound
+for each enclosing input. Static and fresh roots have independent
+lifetimes. A local or thread-local lender blocks the return.
 [`WithinRegion.lender`](../Rust/Proofs/BorrowSafety/Function.lean)
 proves that each such lender must satisfy the requested bound.
 
@@ -638,11 +641,11 @@ symbols can remain parameters. Two results clarify the quantifiers.
 
 * [`open_characterization`](../Rust/Proofs/Coverage/OpenCrate.lean)
   identifies open coverage on runtime MIR with
-  a [block certificate](../Rust/BorrowSafety/Analysis/Blocks.lean) for each
+  a [block certificate](../Rust/Logic/BorrowSafety/Analysis/Blocks.lean) for each
   function of the actual lowered module.
 * [`reachable_blocks`](../Rust/Proofs/BorrowSafety/Blocks.lean)
   characterizes a fixed graph by agreement with the
-  projection and validity at every [reachable block entry](../Rust/BorrowSafety/Analysis/Reachability.lean).
+  projection and validity at every [reachable block entry](../Rust/Logic/BorrowSafety/Analysis/Reachability.lean).
   Distinct visits to a loop header may carry different origins and live loans.
   There is no bound on the number of visits.
 
@@ -693,7 +696,7 @@ The static graph may still include it.
 
 The conclusion mentions `f.body` in the supplied Rattle scene. It does
 not construct a matching frame or establish that an admissible world
-exists. [`FrameMatches`](../Rust/Typing/Transfers.lean) relates the scene
+exists. [`FrameMatches`](../Rust/Logic/Typing/Transfers.lean) relates the scene
 to the locals, result and parameters of `f`.
 [`Realized`](../Rust/Proofs/Compatibility/Transfers/Spec.lean) exhibits a possible entry with
 initially empty non-parameter locals.
@@ -746,7 +749,7 @@ actual map and the corresponding register views at each visit.
   opens each distinct parameter holder once. Removing a binding from
   the separating conjunction preserves lookups for the other parameters.
   This gives a product of resource assertions, one per input reference.
-* [`Footprint`](../Rust/Typing/References/Types.lean) describes
+* [`Footprint`](../Rust/Logic/Typing/References/Types.lean) describes
   the cells by byte offset and type. The input type supplies a separating
   conjunction of these cells, the remaining resources and evidence that
   the addresses fit. `Footprint.part` extracts any listed cell with its
@@ -806,7 +809,7 @@ by the lowering. It proves the registers distinct, establishes the initial
 write history from the spills and obtains the entry block and argument
 bounds from the runtime check.
 
-[`StackProgram`](../Rust/Typing/Storage/Dispatch.lean) describes each logical
+[`StackProgram`](../Rust/Logic/Typing/Storage/Dispatch.lean) describes each logical
 slot by its source local, address register and concrete type. It checks
 that the allocation and temporary registers preserve the live addresses
 and that every parameter home is filled before dispatch. The
@@ -877,13 +880,13 @@ twice, first to write `x.1` and then to read `x.0`. A decodable non-null
 pointer alone would give no way to match those accesses to the input
 holder.
 
-1. [`StackOps`](../Rust/Typing/Storage/Operations.lean) starts with each reference
+1. [`StackOps`](../Rust/Logic/Typing/Storage/Operations.lean) starts with each reference
    parameter pointing to its own root. An assignment replaces the
    destination's origin with the fact proved for the new value.
    [`Compute.copyFrom`](../Rust/Proofs/Compatibility/Storage/Operations.lean)
    retains the source's origin on a copy or move. Other operations can
    discard it. A move leaves the bytes intact while `BorrowSafe` prevents
-   reuse. At a join, [`Rows`](../Rust/Typing/Storage/Dispatch.lean) can admit multiple
+   reuse. At a join, [`Rows`](../Rust/Logic/Typing/Storage/Dispatch.lean) can admit multiple
    maps of slots to origins. Every incoming edge establishes an admitted
    map, and the arm must type check for each one. These maps are proof
    data. Only the original holder supplies the permissions and bytes.
@@ -894,7 +897,7 @@ holder.
    the corresponding cell from the input footprint. Reads use its share.
    A store requires an exclusive cell. Writing a pointee leaves the
    pointer slot and its initialization bit unchanged.
-3. A [`CellCall`](../Rust/Typing/References/Contracts.lean) lists pairs of callee
+3. A [`CellCall`](../Rust/Logic/Typing/References/Contracts.lean) lists pairs of callee
    argument positions and caller roots. [`Gather.run`](../Rust/Proofs/Compatibility/Storage/Arguments.lean)
    proves that these arguments still contain the recovered pointers.
    [`lend_roots`](../Rust/Proofs/Compatibility/Storage/References.lean)
@@ -931,7 +934,7 @@ rule and restores the whole allocation with the same bytes. The
 lowering on x86-64, including the eight-byte offset to the second
 pointer and the source route that connects it to the second input.
 
-For an aggregate parameter, [`Parameters.Matches`](../Rust/Typing/Storage/Parameters.lean)
+For an aggregate parameter, [`Parameters.Matches`](../Rust/Logic/Typing/Storage/Parameters.lean)
 requires distinct parameter indices and distinct component paths.
 Each component must match the source mutability, and all reference
 components of the parameter must be accounted for.
@@ -943,7 +946,7 @@ of reference footprints and pure facts about the corresponding values.
 uses the spill proof to carry those facts into dispatch.
 
 When the footprint depends on the inputs, a
-[`ParameterFamily`](../Rust/Typing/Storage/Parameters.lean) specifies a common
+[`ParameterFamily`](../Rust/Logic/Typing/Storage/Parameters.lean) specifies a common
 list of holders. Opening them supplies an existential case and its
 bundle. [`structured_cases`](../Rust/Proofs/Compatibility/Storage/Dispatch.lean)
 requires typing and call contracts for every case of the same body and
@@ -965,7 +968,7 @@ language item. [`Structural.path`](../Rust/Translation/Structural.lean)
 keeps the two-word reference intact for `in_slice`. A thin pointer load
 would lose the length and read the header from the wrong place.
 
-[`SliceAccess.Typed`](../Rust/Typing/Storage/Slices.lean) requires that the
+[`SliceAccess.Typed`](../Rust/Logic/Typing/Storage/Slices.lean) requires that the
 actual index and length determine a valid cell of the data pointer's
 footprint. [`slice_check_iff`](../Rust/Proofs/Compatibility/References/Bounds.lean)
 proves that the two strict unsigned subtractions succeed exactly for
@@ -981,7 +984,7 @@ for every offset below the length. A separate integer holder supplies
 the index. Neither has to know the other argument. The proof of
 `inputs` combines them into a `ParameterFamily` indexed by the pair.
 The metadata primitive has
-a [result contract](../Rust/Typing/References/Contracts.lean) returning field 1 of
+a [result contract](../Rust/Logic/Typing/References/Contracts.lean) returning field 1 of
 argument 0. [`Returned.holds`](../Rust/Proofs/Compatibility/Storage/Arguments.lean)
 recovers the length from that actual argument. The
 [`usizeLt` and `assertLt` rules](../Rust/Proofs/Compatibility/Storage/Operations.lean)
@@ -1006,7 +1009,7 @@ an index equal to the length even with a cell at that offset.
 The [`read_echo` test](../tests/rust/OpenReturned.lean.in) uses the
 exported MIR for `*echo_ref(x)`. Two independent facts are needed.
 The source call summary routes the borrow from `x` to the temporary.
-The [callee contract](../Rust/Typing/References/Contracts.lean) proves that a
+The [callee contract](../Rust/Logic/Typing/References/Contracts.lean) proves that a
 successful payload equals the actual argument, including provenance.
 [`Reported.holds`](../Rust/Proofs/Compatibility/Storage/Arguments.lean)
 combines that equality with the gathered origin. The success edge
@@ -1018,9 +1021,9 @@ restored share. Unwind leaves the destination untouched. A plain
 contract satisfying `reportAlias` on success and failure. Direct calls
 can use `alias` for an unwrapped result.
 
-[`ResultRule.project`](../Rust/Typing/References/Contracts.lean) describes
+[`ResultRule.project`](../Rust/Logic/Typing/References/Contracts.lean) describes
 a pointer at a byte offset from an argument with the same provenance.
-The [register rule](../Rust/Typing/References/Operations.lean) advances
+The [register rule](../Rust/Logic/Typing/References/Operations.lean) advances
 the caller's known offset and permits a mutable reference to become
 shared. The footprint still has to justify each load or write.
 [`Returned.product` and `Returned.choice`](../Rust/Proofs/Compatibility/Storage/Arguments.lean)
@@ -1030,14 +1033,14 @@ can justify a stored origin only with a proof for every matching result.
 
 ## Calls that change ownership
 
-[`TransferAt`](../Rust/Typing/References/Contracts.lean) checks the callee's actual
+[`TransferAt`](../Rust/Logic/Typing/References/Contracts.lean) checks the callee's actual
 Rattle contract, its argument values, call measure and obligation ledger.
 The postcondition specifies what the caller owns for each possible result.
 `CallAt` specializes this rule to calls that restore the original resources.
 [`TransferAt.frame`](../Rust/Proofs/Compatibility/References/Operations.lean)
 keeps unrelated caller resources separate throughout the call.
 
-[`effectContracts`](../Rust/Typing/Boundary.lean) lets one contract
+[`effectContracts`](../Rust/Logic/Typing/Boundary.lean) lets one contract
 instance describe the old resources, returned value and new resources.
 [`Effect.transfer`](../Rust/Proofs/Compatibility/Boundary.lean) derives
 the instruction's call premise from a registered instance and typed
@@ -1046,7 +1049,7 @@ returning a reborrow of the installed value and returning one argument
 while storing the other. They assume the corresponding callee contracts.
 An ordinary type signature cannot establish these relations.
 
-[`WellTyped.exchange`](../Rust/Typing/Function.lean) checks replacement
+[`WellTyped.exchange`](../Rust/Logic/Typing/Function.lean) checks replacement
 and swap for reference-valued cells on the normal return path. The
 typing rule matches the complete source route, including all installations,
 against the lowered call or the intrinsic's loads and stores.
@@ -1099,7 +1102,7 @@ mutable counter reference. Its [Lean proof](../tests/rust/Replace.lean.in)
 supplies the source lifetimes and final moves for `BorrowSafe`.
 The linked implementation uses ordinary Rattle instructions.
 
-[`NestedReference`](../Rust/Typing/References/Types.lean) interprets
+[`NestedReference`](../Rust/Logic/Typing/References/Types.lean) interprets
 `&mut &'a mut u32` as an exclusive pointer cell together with ownership
 of the `u32` at the stored pointer. The incoming argument owns a separate
 `u32`. [`body_replace`](../Rust/Proofs/Compatibility/Instructions/Ownership.lean)
@@ -1116,17 +1119,21 @@ the restored receiver and returned reference. It uses the
 theorem. The static rule consumes the outer receiver.
 
 For a plain link from an exclusive payload inside a borrowed cell,
-[`DirectTransfer`](../Rust/BorrowSafety/Function.lean) requires either
+[`DirectTransfer`](../Rust/Logic/BorrowSafety/Routes.lean) requires either
 the receiver returned with that payload in place or a simultaneous
 replacement. The [open call test](../tests/rust/Replace.lean.in)
 removes just the installation from the `mem::replace` summary and
-refutes `BorrowSafe`. An explicit view can instead leave the payload
-in its cell. In that case the receiver lifetime limits later uses of
-the view, including a transfer to another named slot.
+refutes `BorrowSafe`. A single returned view of a moved receiver may
+point at a field of the original referent. In this case
+[`ProjectedCell`](../Rust/Logic/BorrowSafety/Routes.lean) checks the declared
+projection and the rest of the nested path. The projection cannot cross
+another pointer or detach the payload from the returned receiver.
+When a call reborrows a payload in place, the receiver lifetime limits
+later uses of the view, including a transfer to another named slot.
 
 In [`swap_slot`](../tests/rust/SliceUpdates.lean.in), rustc first borrows
 the selected element and passes this temporary to `mem::replace`. The
-[`ProjectedReceiver` rule](../Rust/BorrowSafety/Function.lean) requires
+[`ProjectedReceiver` rule](../Rust/Logic/BorrowSafety/Routes.lean) requires
 one live exclusive loan from an input, matching component types and
 regions, and a separate destination for the result. The call returns the
 previous origin and installs the incoming reference in the parent view.
@@ -1142,7 +1149,7 @@ guard and its panic edge to that arm.
 
 ### Exchanging references
 
-A [call](../Rust/BorrowSafety/Function.lean) reads every component
+A [call](../Rust/Logic/BorrowSafety/Routes.lean) reads every component
 before any update. Through a temporary receiver, each destination is
 relative to its loan's path in the parent. The parent must be separate
 from the result and input operands. An exclusive source must move by
@@ -1185,7 +1192,7 @@ return on each outcome. Lean derives the call, tag read, switch and
 success payload extraction. The two continuations may require different
 resources. This rule covers calls that need no late method table reservation.
 
-For register dispatch, [`Arm.report`](../Rust/Typing/References/Dispatch.lean)
+For register dispatch, [`Arm.report`](../Rust/Logic/Typing/References/Dispatch.lean)
 checks the two intermediate source rows. [`Arm.run`](../Rust/Proofs/Compatibility/References/Arm.lean)
 reads the arguments on both paths and writes the payload only on
 success. Each continuation receives its own checked state. On a jump,

@@ -1,7 +1,7 @@
 -- Local: Lean proofs for the Rust adaptation of Rattle.
 module
 
-public import Rust.BorrowSafety.WholeLocal
+public import Rust.Logic.BorrowSafety.WholeLocal
 public import Rust.Correctness.Compatibility.Loans
 
 @[expose] public section
@@ -38,6 +38,7 @@ theorem accepts_of_admits
   all_goals rw [List.forall_mem_cons] at typed
   case copy _ _ ok _ ih => exact ⟨typed.1, read_ok ok, ih typed.2⟩
   case inspect _ _ ok _ ih => exact ⟨read_ok ok,ih typed.2⟩
+  case header _ _ ok _ ih => exact ⟨read_ok ok,ih typed.2⟩
   case deinit _ _ ok _ ih => exact ⟨write_ok ok,ih typed.2⟩
   case move _ _ ok _ ih => exact ⟨(free_ok ok).1, (free_ok ok).2, ih typed.2⟩
   case destroy _ _ ok _ ih =>
@@ -45,6 +46,8 @@ theorem accepts_of_admits
   case share L k rest ok _ ih =>
     refine ⟨read_ok ok, ?_⟩
     cases L <;> exact ih typed.2
+  case retain _ _ _ ok _ ih =>
+    exact ⟨typed.1, (free_ok ok).1, (free_ok ok).2, ih typed.2⟩
   case lend _ _ _ ok _ ih =>
     exact ⟨typed.1, (free_ok ok).1, (free_ok ok).2, ih typed.2⟩
   case write _ _ ok _ ih => exact ⟨typed.1, write_ok ok, ih typed.2⟩
@@ -74,7 +77,7 @@ theorem no_conflicts
         · simp [Live, h.2] at live
       cases a with
       | copy => exact ⟨shared accepted.2.1, ih accepted.2.2 live tail⟩
-      | inspect => exact ⟨shared accepted.1,ih accepted.2 live tail⟩
+      | inspect | header => exact ⟨shared accepted.1,ih accepted.2 live tail⟩
       | deinit => exact (noWrite accepted.1).elim
       | share j =>
           have e := shared accepted.1
@@ -82,7 +85,7 @@ theorem no_conflicts
           subst exclusive
           exact List.mem_cons_of_mem _ live
       | move => exact (noWrite accepted.2.1).elim
-      | destroy | lend _ => exact (noWrite accepted.2.2.1).elim
+      | destroy | lend _ | retain _ => exact (noWrite accepted.2.2.1).elim
       | write => exact (noWrite accepted.2.1).elim
       | endLoan j =>
           have ne : k ≠ j := by
@@ -171,6 +174,7 @@ private theorem admits_of_accepts {L : Loans} {p : Permissions} {xs : List Acces
       cases a with
       | copy => exact .copy (readable accepted.2.1) (ih whole accepted.2.2)
       | inspect => exact .inspect (readable accepted.1) (ih whole accepted.2)
+      | header => exact .header (readable accepted.1) (ih whole accepted.2)
       | deinit => exact .deinit (writable accepted.1) (ih (.marked [] [] true) accepted.2)
       | move =>
           exact .move (free accepted.1 accepted.2.1) (ih (.marked [] [] true) accepted.2.2)
@@ -180,6 +184,9 @@ private theorem admits_of_accepts {L : Loans} {p : Permissions} {xs : List Acces
       | share k =>
           refine .share (readable accepted.1) (ih (whole.shared k) ?_)
           cases L <;> exact accepted.2
+      | retain k =>
+          exact .retain (free accepted.2.1 accepted.2.2.1)
+            (ih (.marked [k] [] false) accepted.2.2.2)
       | lend k =>
           exact .lend (free accepted.2.1 accepted.2.2.1)
             (ih (.marked [k] [] false) accepted.2.2.2)

@@ -146,6 +146,8 @@ inductive Ty where
   | dynMetadata (object : TyId)
   | ref (kind : Mutability) (pointee : TyId)
   | raw (kind : Mutability) (pointee : TyId)
+  -- Value emission only. Borrow paths stay those of the base raw pointer.
+  | nonNullRaw (kind : Mutability) (pointee : TyId)
   | boxed (pointee : TyId)
   | fnPtr (parameters : List TyId) (result : TyId)
   | aggregate (kind : Aggregate) (args : List TyId)
@@ -187,6 +189,10 @@ inductive Ty where
   | implementation (self : TyId) (evidence : Implementation) (actual : List TyId)
     (parts : List TyId := []) (bounds : List TyId := [])
 deriving Repr, BEq
+
+def Ty.withoutPointerValidity : Ty → Ty
+  | .nonNullRaw kind pointee => .raw kind pointee
+  | t => t
 
 def Ty.nominalFields : Ty → Option (List Nat × List TyId)
   | .aggregate kind ts => do return ((← kind.nominal).2,ts)

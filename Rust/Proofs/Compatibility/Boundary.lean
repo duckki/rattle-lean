@@ -1,7 +1,7 @@
 -- Local: Derive Rattle progress, input and call premises for Rust memory safety.
 module
 
-public import Rust.Typing.Boundary
+public import Rust.Logic.Typing.Boundary
 public import Rust.Proofs.Compatibility.Typing
 
 @[expose] public section
@@ -38,7 +38,9 @@ theorem InputsAt.valid {laws : HolderLaws (scene Z)}
         sep_comm _ (scene Z).typing.carried, sep_assoc]
       exact discard
   | registers own => exact .registers ⟨own,fun _ w _ => give _ w⟩
-  | structured own => exact .structured ⟨own,fun _ _ w _ => give _ w⟩
+  | structured own => exact .structured ⟨own,fun _ _ _ w _ => give _ w⟩
+  | family own => exact .family ⟨own,fun _ _ _ w _ => give _ w⟩
+  | indirect own => exact .indirect ⟨own,fun _ _ _ _ => by rw [← sep_assoc]; exact give _ _⟩
   | cell own => exact .cell ⟨own,fun _ _ => by rw [← sep_assoc]; exact give _ _⟩
   | exchange own =>
       refine .exchange ⟨own,?_⟩
@@ -186,12 +188,14 @@ theorem exchange_meets {interpret : C → Pred C} {claims : RunClaims}
 theorem sound_calls (h : Uses api inputs) : SoundCalls (partialScene base) inputs := by
   suffices registers :
     ∀ args, Declared api args → SoundCalls (partialScene base) (.registers args) by
-    cases inputs with
+    induction inputs with
+    | qualified _ _ ih => exact ih h
     | values => trivial
-    | cell => trivial
+    | indirect | cell => trivial
     | exchange effect => exact fun _ call => by rw [h] at call; contradiction
     | registers args => exact registers args h
     | structured p => exact registers p.args h
+    | family first rest => exact fun p mem => registers p.args (h p mem)
   intro args declared
   let T := Stored.setting interpret D claims (contracts C D api)
   let X := (partialScene base).typing
@@ -199,14 +203,23 @@ theorem sound_calls (h : Uses api inputs) : SoundCalls (partialScene base) input
   have plain : CallContracts D T.logic c args X.carried := by
     intro callee params result decl vs typed
     obtain ⟨payload,found,rule⟩ := declared.1 callee params result decl
-    rw [rule,← emp_sep X.carried]
-    exact call_row (base := base) ⟨params,payload,[],found,typed⟩
+    rw [rule]
+    cases payload <;> simp only [resultRule,ResultRule.resources,emp_sep] <;>
+      rw [← emp_sep X.carried] <;> exact call_row (base := base) ⟨params,_,[],found,typed⟩
   have cellsOk : CellContracts D T.logic c args X.carried := by
     intro site mem root vs typed pointers
-    obtain ⟨payload,found,rule⟩ := declared.2 site mem
+    obtain ⟨payload,found,rule⟩ := declared.2.2 site mem
     rw [rule,← borrowed_eq C D args site root vs pointers]
     exact call_row (base := base) ⟨site.params,payload,loans args site,found,typed⟩
-  exact ⟨plain,cellsOk⟩
+  refine ⟨plain,cellsOk,⟨?_,?_⟩⟩
+  · intro op _
+    change Rattle.Triples.Allows Rattle.Triples.partial_fold op
+    unfold Rattle.Triples.Allows
+    split <;> first | trivial | rfl
+  intro rest op permitted
+  change Rust.References.Primitive.Request args.primitives op at permitted
+  rw [declared.2.1] at permitted
+  cases permitted <;> contradiction
 
 end Rust.Boundary
 

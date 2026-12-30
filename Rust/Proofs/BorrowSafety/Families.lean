@@ -2,7 +2,7 @@
 module
 
 public import Rust.Translation.Projection.Borrow
-public import Rust.BorrowSafety.Analysis.Families
+public import Rust.Logic.BorrowSafety.Analysis.Families
 public import Rust.Proofs.BorrowSafety.Origins
 
 @[expose] public section
@@ -38,7 +38,7 @@ theorem family_unbounded
 theorem family_total
     : ∀ (layout : Family.Layout) t label p,
         Family.Leaf layout t label p
-        → (⟨layout.slot label,label.2.2,[],some (t,label)⟩ : Component)
+        → (⟨layout.slot label,label.2.2,[],some (t,label),none⟩ : Component)
           ∈ familyComponents t layout := by
   intro layout t label p leaf
   have mem : label ∈ layout.fields := by
@@ -55,7 +55,7 @@ theorem projected_families
             routeInput mir info.indices info.callReborrows = some (src,families)
             ∧ ∀ n r, (n,r) ∈ rs → familyRoute families r = true := by
   intro mir info bb rs found
-  unfold routesAt at found
+  unfold routesAt routesFrom at found
   cases h : routeInput mir info.indices info.callReborrows with
   | none => simp [h] at found
   | some pair =>
@@ -69,6 +69,17 @@ theorem projected_families
             exact ⟨src,fs,rfl,fun n r mem => List.all_eq_true.mp ok (n,r) mem⟩
           · simp [h,he,guard,ok] at found
             contradiction
+
+/-- An external family contract covers exactly the advertised declaration.
+    No ordinary transfer or second grant may supply the same destination. -/
+theorem family_grant {fs r dst key}
+    (ok : familyRoute fs r = true) (mem : (dst,.family key) ∈ r.constants) :
+    fs.lookup dst = some key ∧ key.2.2.2 = true ∧
+      (∀ pair ∈ r.links, pair.2 ≠ dst) ∧
+      (r.constants.filter fun pair => pair.1 == dst).length = 1 := by
+  have grant := List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).1 _ mem
+  simp [List.all_eq_true] at grant
+  exact ⟨grant.1.1.1,grant.1.1.2,fun _ mem => grant.1.2 _ _ _ _ mem,grant.2⟩
 
 /-- The trusted projection checks compatible family types and an
     injective correspondence before any origin selection. -/
@@ -128,12 +139,32 @@ theorem family_move
     simp [installedFrom,h,guard]
   constructor
   · intro p leaf
-    have get : next.lookup d = env.lookup s := by
-      simp only [next,update,writeThrough,noDst,writes,↓reduceIte,viewEq,route,hit]
-    have absent : next.absent d = env.absent s := by
-      simp only [next,update,writeThrough,noDst,writes,↓reduceIte,viewEq,route,hit]
+    have only : r.otherInputs s d = [] := by
+      apply List.eq_nil_iff_forall_not_mem.mpr
+      intro x found
+      obtain ⟨⟨u,v⟩,mem,test⟩ := List.mem_filterMap.mp found
+      by_cases eq : d = v
+      · simp [(unique u v mem).mpr eq] at test
+      · simp [Ne.symm eq] at test
+    let deps := r.viewParents env s d
+    have under := Route.under_of_underResult (can.2.2.2.2.1 s d link).2.1
+    have same (o : Origin) : Ready next o = Ready env o := by
+      simp only [Ready,next,update,writeThrough,transferActive.ready]
+    have get : next.lookup d = ((env.lookup s).map (·.protect deps)).map
+        (·.rebind (replacedKeys env r) r.dest d) := by
+      simp only [next,update,writeThrough,changedOwner.link env link,refresh.unchanged,noDst,writes,↓reduceIte,viewEq,route,hit]
+      cases old : env.lookup s <;> simp [Route.liveSources,routedOrigin.eq_map,joinedOrigin,only,old,deps]
+    have absent : next.absent d = env.inactive s := by
+      simp only [next,update,writeThrough,noDst,writes,↓reduceIte,viewEq,route,hit,Route.liveSources,
+        only,List.isEmpty_nil,↓reduceIte]
     simp only [Family.Owns,get,absent]
-    rfl
+    cases old : env.lookup s with
+    | none => simp
+    | some o =>
+      simp only [Environment.inactive_of_lookup old,Option.map_some,same]
+      cases root : o.root with
+      | some root => simp [Origin.protect,root,Origin.rebind_ready under]
+      | none => simp [(o.protect_facts deps).1,root]
   · intro apart
     have away : ¬ r.underResult s := apart ∘ Route.under_of_underResult
     have miss : r.links.find? (fun pair => pair.2 == s) = none := by
@@ -141,8 +172,8 @@ theorem family_move
       rintro ⟨u,v⟩ mem eq
       have same : v = s := eq_of_beq eq
       exact apart (same ▸ Route.under_of_underResult (can.2.2.2.2.1 u v mem).2.1)
-    simp only [next,update,writeThrough,noSrc,writes,↓reduceIte,viewEq,route,miss,
-      ite_eq_right away,move]
+    simp only [next,update,writeThrough,changedOwner.link env link,refresh.unchanged,noSrc,writes,↓reduceIte,viewEq,route,miss,
+      ite_eq_right away,move,Bool.true_or,Option.map_none]
 
 /-- A single live prefix cannot identify two independent leaves. -/
 theorem family_distinct
@@ -152,8 +183,35 @@ theorem family_distinct
   cases Root.input.inj (Option.some.inj (root.symm.trans root'))
   exact List.append_cancel_left (congrArg Prod.snd eq)
 
-/-- Issuing a reference to an owner reuses all of its live member
-    origins. Expiry of any parent loan blocks access through the view. -/
+/-- A view takes its member, bound and presence from one and the
+    same source slot. This applies both to concrete paths and to
+    projected members of a recursive family. A parent expiry blocks
+    access through the child even if the member itself stays live. -/
+theorem family_view
+    : ∀ src env a path p leaf,
+        CanIssue src env a
+        → Family.Owns env (a.owner,Family.sourcePath env a path) p leaf
+        → let next := issue env a false
+          Family.Owns next (a.child,.behind :: path) p leaf
+          ∧ (∀ kind, next.lenders (a.child,.behind :: path) kind =
+              env.lenders (a.owner,Family.sourcePath env a path) kind)
+          ∧ ∀ k ∈ (originOf env a).keys,
+              ∀ exclusive,
+                ¬ Through src (expire next k) a.child exclusive [] (.behind :: path) := by
+  rintro src env a path p leaf can ⟨present,o,base,get,ready,root,rfl⟩ next
+  have issued : next.lookup (a.child,[]) = some (originOf env a) := by simp [next,issue]
+  refine ⟨⟨by simp [next,issue,present],o,base,by simp [next,issue,get],
+    ⟨ready.1,?_⟩,root,rfl⟩,by simp [next,issue],?_⟩
+  · intro k h
+    obtain ⟨loan,active⟩ := ready.2 k h
+    have diff : k ≠ a.key := by
+      rintro rfl
+      cases can.1.symm.trans active
+    exact ⟨loan,by simp [next,issue,diff,active]⟩
+  · intro k mem exclusive used
+    exact field_expiry src next _ k _ issued mem exclusive used.1
+
+/-- A concrete observation always takes precedence over a family. -/
 theorem family_borrow
     : ∀ src env a path p leaf,
         CanIssue src env a
@@ -163,19 +221,12 @@ theorem family_borrow
           ∧ ∀ k ∈ (originOf env a).keys,
               ∀ exclusive,
                 ¬ Through src (expire next k) a.child exclusive [] (.behind :: path) := by
-  rintro src env a path p leaf can ⟨present,o,base,get,ready,root,rfl⟩ next
-  have issued : next.lookup (a.child,[]) = some (originOf env a) := by simp [next,issue]
-  constructor
-  · refine ⟨by simp [next,issue,present],o,base,by simp [next,issue,get],
-      ⟨ready.1,?_⟩,root,rfl⟩
-    intro k h
-    obtain ⟨loan,active⟩ := ready.2 k h
-    have diff : k ≠ a.key := by
-      rintro rfl
-      cases can.1.symm.trans active
-    exact ⟨loan,by simp [next,issue,diff,active]⟩
-  · intro k mem exclusive used
-    exact field_expiry src next _ k _ issued mem exclusive used.1
+  intro src env a path p leaf can owned
+  obtain ⟨o,_,hit,_⟩ := owned.2
+  have kept := family_view src env a path p leaf can (by
+    rw [Family.direct_path (a := a) hit]
+    exact owned)
+  exact ⟨kept.1,kept.2.2⟩
 
 /-- Each member of a returned family comes from a permitted input
     and meets the region bound of that family. -/
@@ -222,9 +273,15 @@ private theorem restrict_links {r t : Route} {fs}
     obtain ⟨d,_,rfl⟩ := List.mem_map.mp member
     exact (List.mem_filter.mp one).1
   simp only [familyRoute,Bool.or_eq_true,Bool.and_eq_true,List.all_eq_true] at ok ⊢
-  rcases ok with empty|⟨constants,links⟩
+  refine ⟨?_,?_⟩
+  · rintro ⟨dst,d⟩ mem
+    have valid := ok.1 (dst,d) mem
+    cases d <;> try exact valid
+    simp only [Bool.and_eq_true,List.all_eq_true] at valid ⊢
+    exact ⟨⟨valid.1.1,fun x hx => valid.1.2 x (sub x hx)⟩,valid.2⟩
+  rcases ok.2 with empty|links
   · exact .inl empty
-  refine .inr ⟨constants,?_⟩
+  refine .inr ?_
   rintro ⟨s,d⟩ mem
   obtain ⟨types,mode⟩ := links (s,d) (sub _ mem)
   exact ⟨types,mode.imp_right fun h => ⟨h.1,fun x hx => h.2 x (sub x hx)⟩⟩
@@ -320,7 +377,7 @@ theorem checked_family_move
   intro c i mir normalized fs e f g get table src ok before r s d ty path family link direct env next
   have safe : Guards fs src := guarded e get table
   have valid := path_guard (r := r) ok.1.1 safe path (by simp)
-  have can : CanRoute src env r := ((follows_append _ _ _ _ _).mp (ok.1.2 _ path)).2.1
+  have can : CanRoute src env r := ((follows_append _ _ _ _ _).mp (ok.1.2 _ path)).2.valid
   exact ⟨(family_link fs r s d ty valid family link).1,
     family_move fs r s d ty src env valid family link can direct⟩
 

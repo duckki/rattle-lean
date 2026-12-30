@@ -30,6 +30,16 @@ All bodies have local projections. With baseline evidence, 4,630 project fully a
 have one or more pending effects. With the [scoped contracts](#measured-coverage-with-explicit-contracts),
 5,810 bodies project fully. All 7,027 have a [parameterized projection](#parameterized-projection).
 
+### Local corpus files
+
+The ignored `.external/` directory holds the local corpus inputs and scan
+scripts. The ignored `.evidence/` directory holds saved run inputs and
+results. The corpus Make targets default to `.evidence/rustc-ui/borrow-calculus`.
+Set `RUST_UI_CORPUS` to use another capture of the pinned corpus. Fresh scans,
+generated proof batches, and compiler caches go into `build/`. Save the exact
+captures, source evidence, proof scripts, results, and source revisions for
+runs used in coverage claims.
+
 ### What Rust carries across a call
 
 The MIR borrow checker uses the callee's function signature. It instantiates
@@ -175,7 +185,9 @@ but no specified origin. There is no input to forward, no inactive variant,
 and `familyRoute` rejects a fresh or static scalar origin for a family.
 The parameterized interface represents a family origin as a function of
 the suffix path. A concrete interpretation must supply that function or
-provide more precise type evidence.
+provide more precise type evidence. The separate [caller scan](rust-judgments.md#caller-interfaces)
+can also require an independent exclusive family as a site contract.
+This obligation applies at every suffix for a specific family key.
 
 The scan checks the symbolic binding, the rejection of missing bindings,
 the exit set for every parameter and the target of every successor edge.
@@ -190,7 +202,7 @@ lake build scanProjection
 for profile in baseline assertions library scoped
 do
   python3 tools/projection_coverage.py "$profile" \
-    .external/rustc-ui/results-borrow-calculus/captures "build/open-projection/$profile"
+    .evidence/rustc-ui/borrow-calculus/captures "build/open-projection/$profile"
 done
 python3 tools/check_projection_coverage.py build/open-projection/{baseline,assertions,library,scoped}
 ```
@@ -198,6 +210,35 @@ python3 tools/check_projection_coverage.py build/open-projection/{baseline,asser
 [borrow-calculus-manifest]: https://github.com/AeneasVerif/charon-borrow-checker/blob/163935518103d91a05fc38cb2ab36c2c56d86f29/docs/borrow-check-evaluation-results.tsv
 [rustc-call-checking]: https://doc.rust-lang.org/stable/nightly-rustc/src/rustc_borrowck/type_check/mod.rs.html
 [rustc-closure-constraints]: https://rustc-dev-guide.rust-lang.org/borrow_check/region_inference/closure_constraints.html
+
+## Judgment sample
+
+Run `make rust-judgments` to export nine local functions and check three
+rustc diagnostics. With the pinned UI captures available, run
+`python3 tools/check_rust_judgments.py --corpus .evidence/rustc-ui/borrow-calculus`
+afterwards to include five accepted corpus bodies.
+
+The runner checks both judgments on every selected function and adds
+three uniform transfer proofs. The conditional in `pick` exercises both
+successors and their join via `rust_dispatch`. The comparison and cast
+examples use `rust_straight`. See the [full scan](rust-judgments.md)
+for coverage and proof boundaries.
+
+The runner links each body in isolation on x86-64. It supplies scalar Copy
+permissions, input reference layouts and result types, and instantiates
+generic identity functions at u32. The kernel checks the result types
+against the lowering for the typing examples. `rust_typed` and
+`rust_registers` construct evidence for the existing transfer and direct
+rules. The value-flow argument now permits dereferences through preserved
+input references and requires mutable access for writes through them.
+`rust_borrow` checks all successor walks within a bound. Running out of
+fuel leaves the goal open.
+
+rustc rejects reuse after move (E0382), uninitialized reads (E0381) and
+reassignment to an immutable local (E0384) before optimized MIR export.
+For each diagnostic, `rust_reject` proves the negation of `BorrowSafe`
+on a separately modeled access trace. The correspondence between the
+Rust snippets and those traces is supplied by the test author.
 
 ## From open MIR to BorrowSafe
 
@@ -255,8 +296,11 @@ In this example rustc copies a mutable slice out of a tuple before each
 call. `BorrowInfo.reborrows` supplies one-based statement keys in the
 borrow projection, using the same numbering as `activations`. A key must
 identify a copy of a mutable reference into a distinct temporary of
-the same type. A retagging copy must pass a whole incoming reference
-through that temporary directly to the next call. Duplicate, overlapping
+the same type. A retagging copy can pass a whole incoming reference
+through that temporary directly to the next call, or select a mutable
+reference using only fields of an incoming value. In the latter case
+the new loan covers the pointee of that field. Its lifetime, accessibility
+and lack of conflicting uses still require proof. Duplicate, overlapping
 or missing keys fail validation. `BorrowInfo.moved` separately identifies
 the last uses of the temporaries by event offset.
 
@@ -295,18 +339,18 @@ shapes the projection can read.
 finite prefix must satisfy the reference-flow rules in `AllowedAt` and
 the per-local rules in `AcceptsFrom`. The graph supplies the placement
 of loan ends. The projection fixes the source events and transfer
-routes before that graph is chosen. [Function rules](../Rust/BorrowSafety/Function.lean),
-[place rules](../Rust/BorrowSafety/Places.lean), [projection](../Rust/Translation/Projection/Borrow.lean).
+routes before that graph is chosen. [Function rules](../Rust/Logic/BorrowSafety/Function.lean),
+[place rules](../Rust/Logic/BorrowSafety/Places.lean), [projection](../Rust/Translation/Projection/Borrow.lean).
 
 | Rule | Evidence used and where it comes from |
 |---|---|
 | `Matches` | The projection supplies ordered events, successors, normal-return markers and routes at exact event offsets. It renumbers the MIR locals and distinguishes normal and unwind edges for calls and drops with separate effects. `Matches` checks reachable rows, bounds on local indices in the target frame, and final result moves. Optional flag splitting needs the relevant flag locals and computes their values. [Block projection](../Rust/Translation/Projection/Paths.lean), [flag splitting](../Rust/Translation/Projection/Flags.lean). |
-| `read`, `inspect`, `write`, `deinit`, `destroy` | Typed place traversal supplies the local, field, index and referent path. Reads preserve the copy or move mode, with `BorrowInfo.moved` supplying erased last-use moves. Inspection records access to a live place, such as an enum discriminant, without copying its reference components. Storage markers and normal and unwind paths supply the deinitializations and drops. `destroy` covers a compiler-owned saved field through the original exclusive frame reference. [Access extraction](../Rust/Translation/Projection/Access.lean), [block projection](../Rust/Translation/Projection/Paths.lean). |
-| Per-local `AcceptsFrom` | Arity identifies the initialized input locals. The ordered trace supplies the first binding write and every subsequent copy, move, loan or update. `BorrowEvidence.permissions` supplies `Copy` and place mutability. The judgment checks initialization and loan conflicts using path overlap. Slice distinctions depend on the supplied `SliceIndices` partition, with stable index bindings checked against the MIR. [Place rules](../Rust/BorrowSafety/Places.lean), [index checks](../Rust/Translation/Projection/Indices.lean). |
+| `read`, `inspect`, `write`, `deinit`, `destroy` | Typed place traversal supplies the local, field, index and referent path. Reads preserve the copy or move mode, with `BorrowInfo.moved` supplying erased last-use moves. Inspection records access to a live place, such as an enum discriminant, without copying its reference components. Storage markers and normal and unwind paths supply the deinitializations and drops. `destroy` identifies a declared capture or saved field through an exclusive frame reference. Destruction through an exclusive reborrow retires the lender views so the field cannot reappear when the loan ends. [Access extraction](../Rust/Translation/Projection/Access.lean), [block projection](../Rust/Translation/Projection/Paths.lean). |
+| Per-local `AcceptsFrom` | Arity identifies the initialized input locals. The ordered trace supplies the first binding write and every subsequent copy, move, loan or update. `BorrowEvidence.permissions` supplies `Copy` and place mutability. The judgment checks initialization and loan conflicts using path overlap. Slice distinctions depend on the supplied `SliceIndices` partition, with stable index bindings checked against the MIR. [Place rules](../Rust/Logic/BorrowSafety/Places.lean), [index checks](../Rust/Translation/Projection/Indices.lean). |
 | `borrow`, `borrowField` | A projected `Ref` supplies the owner path, mutability, destination and a statement key. `reference` and `fields` give the kinds of destination slots. `Through` and `LoanFits` use the current origins and lenders, computed from earlier steps, and the supplied region names and bounds. The normalizers can restore some lowered Box borrows by matching their pointer capture and use. Erased reborrows outside those recognized patterns need explicit evidence such as `reborrows` or `callReborrows`. [Box normalization](../Rust/Translation/Projection/Box.lean), [reborrow normalization](../Rust/Translation/Projection/Reborrow.lean), [routes and metadata](../Rust/Translation/Projection/Routes.lean). |
-| `reserve`, `activate`, `finish` | `BorrowInfo.activations` maps the borrow to its activating call, including when MIR retains a `TwoPhaseBorrow` marker. The phase plan checks that the call takes the borrower as an operand. The witness places `finish` steps where the rules permit them. `Regions.lasting` supplies keys whose loans escape into caller-owned storage and cannot end in the current frame. [Phase plan](../Rust/Translation/Projection/Routes.lean), [region inputs](../Rust/BorrowSafety/Regions.lean). |
+| `reserve`, `activate`, `finish` | `BorrowInfo.activations` maps the borrow to its activating call, including when MIR retains a `TwoPhaseBorrow` marker. The phase plan checks that the call takes the borrower as an operand. The witness places `finish` steps where the rules permit them. `Regions.lasting` supplies keys whose loans escape into caller-owned storage and cannot end in the current frame. [Phase plan](../Rust/Translation/Projection/Routes.lean), [region inputs](../Rust/Logic/BorrowSafety/Regions.lean). |
 | `route` | Assignments supply sources, destinations and reference-component links from types and operands. Constructors identify absent variant components. Call summaries supply argument-to-result links, installed references, retained receivers, disjoint views, and region or storage requirements. The rule checks those claims against the incoming origins, component types and lender bounds. Conditional calls need a summary for each effect. The link between an external implementation and its summaries is a separate contract obligation. [Route extraction](../Rust/Translation/Projection/Routes.lean), [type and call contracts](rust-compatibility.md#type-soundness). |
-| `giveBack` | The result local comes from arity, and normal return sites come from MIR. The component and variant paths identify what can escape, including a legitimately absent payload. The judgment follows each remaining origin and its lenders. `outlivesResult` and `Regions` supply the result lifetime policy and named bounds. [Return rules](../Rust/BorrowSafety/Function.lean), [region inputs](../Rust/BorrowSafety/Regions.lean). |
+| `giveBack` | The result local comes from arity, and normal return sites come from MIR. The component and variant paths identify what can escape, including a legitimately absent payload. The judgment follows each remaining origin and its lenders. `outlivesResult` and `Regions` supply the result lifetime policy and named bounds. [Return rules](../Rust/Logic/BorrowSafety/Steps.lean), [region inputs](../Rust/Logic/BorrowSafety/Regions.lean). |
 
 Three limits matter for coverage.
 
@@ -314,7 +358,7 @@ Three limits matter for coverage.
   borrow information, and named lifetimes. For example, leaving a temporary
   region unspecified defers the named bound in `LoanFits`. The proof still
   checks loan keys, and the audit must justify where a region can be omitted.
-  [Region rules](../Rust/BorrowSafety/Regions.lean), [loan rules](../Rust/BorrowSafety/Function.lean).
+  [Region rules](../Rust/Logic/BorrowSafety/Regions.lean), [loan rules](../Rust/Logic/BorrowSafety/Steps.lean).
 - **Call effects.** Each `CallSummary` accounts for every reference result,
   either with an origin or an inactive variant path. A call can use different
   summaries for different result variants. A terminal call or cleanup edge
@@ -534,7 +578,7 @@ return form through a mutable slice argument. The same rule handles
 `&mut **cell` through a mutable reference argument. Both require named
 regions for the outer borrow and the result, and no reference components
 within the selected referent. The projection keeps the same accesses for
-both shorter and longer result lifetimes. [Borrow safety](../Rust/BorrowSafety/Function.lean)
+both shorter and longer result lifetimes. [Borrow safety](../Rust/Logic/BorrowSafety/Function.lean)
 requires both the outer borrow and the element to outlive the result.
 The slice tests lengthen the result beyond the outer borrow in one case
 and remove the element's outlives bound in another. Both changes leave
@@ -572,7 +616,7 @@ The [repetition tests](../tests/rust/OpenArguments.lean.in) check one
 operand read and two links to the same shared origin for both `again`
 and `splat`. The coverage proof supplies the operand's last use. An
 exclusive origin cannot initialize two elements. The [transfer
-checker](../Rust/BorrowSafety/Analysis/Owned.lean) now uses the same
+checker](../Rust/Proofs/Coverage/TransferChecks.lean) uses the same
 uniqueness condition as `CanRoute`, and Lean proves its sufficiency.
 
 ## Moving recursive owners
@@ -615,7 +659,7 @@ exposes the immediate components at that allocation destination to keep
 the origins separate. Rustc prints the last use of the tree as `copy`.
 The source move fact is required to transfer exclusive ownership.
 
-The [specification](../Rust/BorrowSafety/Analysis/Families.lean) describes possible
+The [specification](../Rust/Logic/BorrowSafety/Analysis/Families.lean) describes possible
 paths through a type. A path can stop at the reference field or cross any
 recursive edge and continue. A path through an inactive variant need never
 exist in a particular value. The [family theorems](../Rust/Proofs/BorrowSafety/Families.lean)
@@ -660,7 +704,7 @@ to `&mut u8`.
 
 ### A finite proof for whole transfers
 
-[`Owned.test`](../Rust/BorrowSafety/Analysis/Owned.lean) reads the route, events
+[`Owned.test`](../Rust/Proofs/Coverage/TransferChecks.lean) reads the route, events
 and successors of an assignment followed by return, or a call followed
 by a return block. It checks whole moves, matching kinds and region names,
 inactive fields, unique destinations, exclusive source use, local bounds
@@ -670,7 +714,7 @@ incoming link. A caller still supplies the source fact that each argument
 can outlive the result. The test is sufficient and can reject valid code,
 for example when two different region names satisfy a declared bound.
 
-[`checkTransfers` and `checkFrames`](../Rust/Translation/Projection/Checks.lean) run
+[`checkTransfers` and `checkFrames`](../Rust/Proofs/Coverage/TransferChecks.lean) run
 on the original crate. `owned_coverage` applies the transfer test at every
 original index. `frame_check` proves that checking linkage, arity and frame
 capacity is equivalent to `LinkedFrames`. Both checks work independently
@@ -710,7 +754,7 @@ fixture](../tests/rust/recursive_reborrow.rs), [receiver moves](../tests/rust/Re
 
 ## What Lean proves for all source-checked programs
 
-The [source diagnostics](../Rust/BorrowSafety/Analysis/Diagnostics.lean) describe
+The [source diagnostics](../Rust/Logic/BorrowSafety/Analysis/Diagnostics.lean) describe
 what must be checked before selecting a Rattle body. A plan groups the
 events in each projected block and inserts loan ends. The projection fixes
 successors and reference transfers. A plan fails if any finite visit from

@@ -15,6 +15,8 @@ structure FunctionRef where
   path : String
   effect? : Option KnownCallEffect := none
   hasLocalBody? : Option Bool := none
+  -- An argument whose lifetime matches the output before erasure.
+  returnLender? : Option Nat := none
 deriving FromJson, ToJson
 
 structure TypeRef where
@@ -28,6 +30,17 @@ structure TypeRef where
   -- An unresolved associated type. Its table index distinguishes arguments.
   associated? : Option DefId := none
   copyable? : Option Bool := none
+  -- DefId of the principal trait and number of methods in declaration order.
+  -- This identifies the wide representation without revealing its loans.
+  objectInterface? : Option (DefId × Nat) := none
+  -- The compiler has a sized value representation for this opaque family.
+  sizedFamily? : Option Bool := none
+  -- Identity of the compiler's transparent wrapper, independently of its name.
+  manuallyDrop? : Option Bool := none
+  -- Rustc's non-null pattern on the data address of a raw pointer.
+  nonNullRaw? : Option Bool := none
+  -- Rustc's byte size and ABI alignment, for concrete union storage.
+  unionLayout? : Option (Nat × Nat) := none
 deriving FromJson, ToJson
 
 /-- Open constant slots preserve the difference between compiler allocations,
@@ -68,6 +81,15 @@ structure OpenItem where
   staticValues? : Option (Array (Nat × TyId)) := none
   staticVariants? : Option (Array StaticVariant) := none
   emptyMutRefs? : Option (Array (Nat × TyId)) := none
+  mutableLocals? : Option (Array LocalId) := none
+  -- The compiler's list of clauses and a jointly unsatisfiable subset.
+  -- Display strings are diagnostic. The subset uses declaration-local indices.
+  clauseConflict? : Option (Array String × Array Nat) := none
+  -- A unique whole-slot initializer visited again only after StorageLive.
+  renewedLocals? : Option (Array LocalId) := none
+  -- A private integer slot and its field path in a mutable binding
+  -- before scalar replacement. Paths are compiler evidence.
+  mutableFragments? : Option (Array (LocalId × Array Nat)) := none
   spans : Array Span
   scopes : Nat
   body : Body
@@ -111,6 +133,38 @@ def OpenItem.validVariant (f : OpenItem) (fact : StaticVariant) : Bool :=
 
 def OpenItem.check (f : OpenItem) : Result Unit := do
   if f.name.isEmpty then throw "missing body name"
+  if let some (clauses,keys) := f.clauseConflict? then
+    unless !clauses.isEmpty && clauses.all (!·.isEmpty) && !keys.isEmpty &&
+        keys.toList.Nodup && keys.all (· < clauses.size) do
+      throw "invalid clause conflict"
+  if let some locals := f.mutableLocals? then
+    unless locals.all (· < f.body.locals.size) && locals.toList.Nodup do
+      throw "invalid mutable local table"
+  if let some locals := f.renewedLocals? then
+    unless locals.toList.Nodup && locals.all (fun i =>
+        f.body.argumentCount < i && i < f.body.locals.size &&
+        !f.mutableLocals?.any (·.contains i)) do
+      throw "invalid initialization table"
+  if let some slots := f.mutableFragments? then
+    unless (slots.toList.map Prod.fst).Nodup && slots.all (fun (i,path) =>
+        f.body.argumentCount < i && !path.isEmpty &&
+        !f.mutableLocals?.any (·.contains i) && !f.renewedLocals?.any (·.contains i) &&
+        f.body.locals[i]?.any (fun t => f.types[t]?.any (fun ty => ty.shape? matches some (.int _)))) do
+      throw "invalid mutable fragment table"
+  for t in f.types do
+    if let some (n,a) := t.unionLayout? then
+      unless (t.shape? matches some (.borrowUnion _)) && a > 0 && a &&& (a-1) == 0 && n % a == 0 do
+        throw "invalid union size or alignment"
+    if t.manuallyDrop?.getD false then
+      unless t.shape? matches some (.aggregate (.adt _ [1]) [_]) do
+        throw "ManuallyDrop requires a single payload field"
+    if t.nonNullRaw?.getD false then
+      unless t.shape? matches some (.raw ..) do
+        throw "a non-null pointer pattern requires a raw pointer base"
+    if t.sizedFamily?.getD false && (t.shape? != some .borrowFamily || t.objectInterface?.isSome) then
+      throw "sized representation requires a non-object origin family"
+    if t.objectInterface?.isSome && t.shape? != some .borrowFamily then
+      throw "trait object metadata requires an opaque origin family"
   if let some lengths := f.repeatLengths? then
     unless lengths.size == f.constants.size do
       throw "invalid repeat length table"

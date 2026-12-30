@@ -1,6 +1,6 @@
 -- Local: End-to-end checks of open rustc capture and the separately linked translator.
 import Rust
-import Rust.Tools.Import
+import Rust.Tools.RattleImport
 import Rust.Proofs.Embedding.Import
 import Rust.Translation.Projection.Extract
 import Rust.Translation.Projection.Import
@@ -9,6 +9,27 @@ open Rust.Translation.Import
 
 -- A session-local DefId can designate an unrelated slot in the linked array.
 private def calls := rust_open% "calls-open.json"
+-- Direct Rattle import and kernel evaluation of the driver must select
+-- the same entry, with and without an external caller interface.
+private def linkedTarget := rattle_linked% "calls-open.json" 0
+private def externalCaller := rattle_caller% "calls-open.json" 1
+example : (calls.linkRoot 0 {symbolic := true}).toOption.any fun r =>
+    r.lower.toOption.any fun f => decide (Rust.Tools.Import.entry linkedTarget = some f) := by
+  decide +kernel
+example : (calls.caller 1).toOption.any fun expected =>
+    (externalCaller.attach calls 1).any fun c =>
+      decide (c.target = expected.target ∧ c.imports.map Declaration.entry =
+        expected.imports.map Declaration.entry ∧
+        Rust.Tools.Import.entry c.image = some c.target) := by
+  decide +kernel
+private def proposed := rattle_candidate% "calls-open.json" 1 0 0 0 []
+example : (externalCaller.attach calls 1).any fun expected =>
+    (proposed.caller 1).any fun c =>
+      decide (c.target = expected.target ∧ c.imports.map Declaration.entry =
+        expected.imports.map Declaration.entry ∧ proposed.providers.bodies.size < calls.bodies.size) := by
+  decide +kernel
+example : Rust.Tools.Import.entry {linkedTarget with functions := []} = none := by decide +kernel
+
 private def projection := calls.borrowView.toOption.get (by decide +kernel)
 #guard calls.bodies[0]?.any fun f => f.name == "target" && f.definition == 3
 #guard projection.functions[3]?.any fun f => f.name == "decoy"

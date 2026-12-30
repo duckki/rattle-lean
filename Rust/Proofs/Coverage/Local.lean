@@ -1,7 +1,7 @@
 -- Local: Lean proofs for the Rust adaptation of Rattle.
 module
 
-public import Rust.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Analysis.LocalCoverage
 
 @[expose] public section
 namespace Rust.Borrow.Places
@@ -89,6 +89,16 @@ theorem per_place (s : State) (u : Use)
         · simpa [same] using below []
         · exact above q sub same
       · exact below tail
+  have header : (∀ q, q <+: p ∨ (p <+: q ∧ Side.behind ∉ q.drop p.length) → CanRead (s q)) ↔
+      Accessible s p ∧ ∀ tail, Side.behind ∉ tail → CanRead (s (p ++ tail)) := by
+    constructor
+    · exact fun ok => ⟨fun q sub _ => ok q (.inl sub),fun tail clean =>
+        ok _ (.inr ⟨List.prefix_append _ _,by simpa using clean⟩)⟩
+    · rintro ⟨above,below⟩ q (sub | ⟨⟨tail,rfl⟩,clean⟩)
+      · by_cases same : q = p
+        · simpa [same] using below [] (by simp)
+        · exact above q sub same
+      · exact below tail (by simpa using clean)
   have take : (∀ q, p <+: q → CanWrite (s q)) ↔
       ∀ tail, CanWrite (s (p ++ tail)) := by
     constructor
@@ -101,7 +111,7 @@ theorem per_place (s : State) (u : Use)
     · exact fun ok tail h => ok _ ⟨tail,rfl,h⟩
     · rintro ok _ ⟨tail,rfl,h⟩
       exact ok tail h
-  cases a <;> simp only [Allowed,ReadsPlace,WritesPlace,forall_and,deep,take,write]
+  cases a <;> simp only [Allowed,ReadsPlace,WritesPlace,forall_and,deep,header,take,write]
   all_goals simp [Accessible]
   all_goals simp [CanRead,CanWrite,forall_and,and_assoc,and_left_comm,and_comm]
 
@@ -148,6 +158,29 @@ private theorem named (bad : ConflictAt xs u q)
   rcases List.prefix_or_prefix_of_prefix left right with h|h
   · exact ⟨u.path,by simp,shrink _ h (List.prefix_refl _) right⟩
   · exact ⟨v.path,by simp,shrink _ (List.prefix_refl _) h left⟩
+
+/-- It suffices to test the current path and the paths that have already
+    appeared in the local trace. In particular, no bound on descendant depth
+    enters the finite check. -/
+theorem allowed_named (prior : List Use) (u : Use) (s : State)
+    (eq : prior.foldl advance (fun _ => available) = s)
+    (ok : ∀ q ∈ (u :: prior).map Use.path,
+      (ReadsPlace u q → CanRead (s q)) ∧ (WritesPlace u q → CanWrite (s q))) :
+    Allowed s u := by
+  have tracked (pre tail : List Use) (st : State) (h : Records pre st) :
+      Records (pre ++ tail) (tail.foldl advance st) := by
+    induction tail generalizing pre st with
+    | nil => simpa
+    | cons a rest ih => simpa using ih _ _ (h.step a)
+  have recd : Records prior s := by
+    rw [← eq]
+    simpa using tracked [] prior _ initial
+  rw [per_place]
+  intro q
+  apply (at_place recd u q).mp
+  intro conflict
+  obtain ⟨p,mem,clash⟩ := named conflict
+  exact (at_place recd u p).mpr (ok p mem) clash
 
 private def Clear (prior xs : List Use) :=
   ∀ pre u rest, xs = pre ++ u :: rest → ∀ q, ¬ ConflictAt (prior ++ pre) u q

@@ -1,8 +1,8 @@
 -- Local: Reference contracts and typing premises for load and store proofs.
 module
 
-public import Rust.Typing.Storage.Stack
-public import Rust.Typing.Instructions.Entry
+public import Rust.Logic.Typing.Storage.Stack
+public import Rust.Logic.Typing.Instructions.Entry
 public import Rust.Proofs.Compatibility.Transfers.Spec
 
 @[expose] public section

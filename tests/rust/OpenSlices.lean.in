@@ -1,5 +1,6 @@
 -- Local: Check all paths through the indexed rustc slice read and write, including panic.
 import Rust.Tools.Import
+import Rust.Proofs.Coverage.LoanSteps
 import Rust.Proofs.Compatibility.Storage.Products
 import Rust.Proofs.Coverage.Owned
 import Rust.Proofs.Compatibility.RuntimeEntry
@@ -77,40 +78,14 @@ private theorem borrow : Rust.BorrowSafe src fn := by
       have absent : src.contains fn.parameters.length [] = false := by decide +kernel
       rw [absent] at h
       contradiction
-  · let o : Flow.Origin := ⟨some (.input (0,[])),[],true⟩
-    have orig : (initialAt src 2).lookup (0,[]) = some o := by
-      simp [initialAt,o,show src.kind (0,[]) = some false by decide +kernel]
-    have via : ViaSlot src (initialAt src 2) (0,[]) false :=
-      ⟨o,false,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun h => h⟩
-    unfold Flow.initial
-    rw [arity]
-    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,by simp [metadata],by simp [metadata],
-        by simp [metadata]⟩,?_,?_,?_,?_,?_,?_,?_,?_,trivial⟩
-    · intro op mem
-      cases List.mem_singleton.mp mem
-      rw [OperandOk,ite_eq_left (by decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item h
-      change _ ∈ src.components (0,[]) at h
-      rw [show src.components (0,[]) = [((0,[]),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨via,fun _ _ => rfl⟩
-    · rw [show src.components metadata.dest = [] by decide +kernel]
-      simp
-    all_goals
-      first
-      | exact ⟨by decide +kernel,trivial⟩
-      | rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-        first
-        | exact ⟨by decide +kernel,trivial⟩
-        | exact ⟨by decide +kernel,via,trivial⟩
+  · exact Origins.follows_initial (s := src) (f := fn) (xs := (start ++ finish)) (by decide +kernel)
   · intro i _
     rw [arity]
     match i with
     | 0 | 1 =>
       exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,
         ⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
-    | 2 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 2 | 4 => exact ⟨⟨trivial,by intro _; simp [Movable]⟩,initial_allowed _,trivial⟩
     | 3 => exact ⟨⟨trivial,by intro h; contradiction⟩,initial_allowed _,trivial⟩
     | _ + 5 => trivial
   · intro ys path
@@ -264,8 +239,8 @@ private theorem inputs {C : Type} {interpret : C → Pred C}
       Entails (P n (.ptr p) ∗ Z.typing.carried)
         ((Rattle.Typing.activation (Stored.setting interpret decls claims contracts) Z.typing).post w)) :
     ParameterFamily Z s around f [0,1] (fun kn : Nat × Nat => parameters exclusive kn.1 kn.2)
-      (fun i => if i = 0 then headerArg exclusive P else indexArg) (fun kn _ => P kn.2) := by
-  refine ⟨⟨frameOk,fun _ => rfl,?_,?_,?_⟩,?_⟩
+      (fun i => if i = 0 then headerArg exclusive P else indexArg) (fun kn _ _ => P kn.2) := by
+  refine ⟨⟨frameOk,fun _ => rfl,?_,?_⟩,?_⟩
   · intro i h
     simp at h
     rcases h with rfl | rfl
@@ -275,9 +250,10 @@ private theorem inputs {C : Type} {interpret : C → Pred C}
     change Entails (headerArg exclusive P (values 0) ∗ indexArg (values 1) ∗ emp) _
     rw [sep_emp (indexArg _)]
     rintro view bank ⟨a,b,join,⟨n,p,⟨value,hp,hn⟩,bytes⟩,⟨⟨k,hk⟩,_⟩⟩
-    refine ⟨(k,n),fun _ => p,?_,?_⟩
+    refine ⟨(k,n),fun _ => p,fun _ => P n,⟨?_,fun _ _ => own n,by simp [parameters],
+      ⟨fun _ _ => own n,?_,?_,?_⟩,?_⟩,?_⟩
     · intro i h
-      simp at h
+      simp [parameters] at h
       rcases h with rfl | rfl
       · refine ⟨[.ptr p,.int .u64 (.pos n)],value,.cons hp (.cons hn .nil),?_⟩
         intro j o get
@@ -286,9 +262,13 @@ private theorem inputs {C : Type} {interpret : C → Pred C}
         | 1 => cases get; exact ⟨_,rfl,rfl⟩
         | _+2 => contradiction
       · exact hk
-    · exact ⟨a,b,join,bytes,trivial⟩
-  · exact fun kn _ _ => own kn.2
-  · intro kn base w hw
+    · simp [parameters,NestedCells]
+    · simp [parameters]
+    · simp [parameters]
+    · simp [parameters,Rust.Storage.variantFields,variantSlots,emp_sep]
+    · have owned : (P n (.ptr p) ∗ emp).holds view bank := ⟨a,b,join,bytes,trivial⟩
+      simpa [parameters,Parameters.inputFields,variantSlots,bundle,emp_sep,sep_emp] using owned
+  · intro kn _ base w hw
     simpa [parameters,bundle] using post kn.2 (base 0) w hw
 
 private theorem signatureOk {F : Frame decls} {src : Source} {fn : Language.Function}
@@ -297,13 +277,14 @@ private theorem signatureOk {F : Frame decls} {src : Source} {fn : Language.Func
     (kind : src.kind (0,[]) = some exclusive) (fields0 : src.fields 0 = [])
     (noRef : src.reference 1 = none) (fields1 : src.fields 1 = []) :
     (parameters exclusive k n).Matches F src fn := by
-  refine ⟨by simp [parameters],?_,by simp [parameters],by simp [parameters],?_,?_,?_,?_⟩
+  refine ⟨by simp [parameters],?_,by simp [parameters],by simp [parameters],
+    by simp [parameters],by simp [parameters],?_,?_,?_,?_⟩
   · intro i h
     rw [arity]
     simp [parameters] at h
     rcases h with rfl | rfl <;> decide
   · intro r h
-    exact ⟨.head _,kind⟩
+    exact ⟨.head _,.inl ⟨Source.accessKind_of_kind kind,rfl⟩⟩
   · intro i h path cap get
     rw [arity] at h
     obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
@@ -496,9 +477,9 @@ theorem read_safe {C : Type} {interpret : C → Pred C}
   refine ⟨borrow,structured_cases (fun kn : Nat × Nat => program kn.1 kn.2) input
     ?_ checked ?_⟩
   · intro _
-    refine ⟨?_, fun _ h => nomatch h⟩
+    refine ⟨?_, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩
     rintro _ _ _ ⟨rfl,rfl,rfl⟩
-    exact lengthCall
+    simpa only [Rust.Inputs.args,params,parameters,ResultRule.resources,ResultRule.backed,emp_sep,CallAt] using lengthCall
   exact progress_of_order [0,1] (by decide +kernel)
 
 namespace Store
@@ -538,7 +519,7 @@ private def frame := Rust.Structural.frame {env 0 with first := doc.mir.size} mi
 
 private def metadata : Route := ⟨[⟨(3,[]),true⟩],(4,[]),[],[],[],[],none⟩
 private def start : List Step :=
-  [.inspect 0 [],.write 3 [],.route metadata,.read 1 [] false,.read 4 [] false,.write 5 [],.read 5 [] true]
+  [.header 0 [],.write 3 [],.route metadata,.read 1 [] false,.read 4 [] false,.write 5 [],.read 5 [] true]
 private def finish : List Step :=
   [.read 1 [] false,.write 0 [.behind,.left]]
 private def graph : Graph Step
@@ -567,33 +548,7 @@ private theorem borrow : Rust.BorrowSafe src fn := by
       have absent : src.contains fn.parameters.length [] = false := by decide +kernel
       rw [absent] at h
       contradiction
-  · let o : Flow.Origin := ⟨some (.input (0,[])),[],true⟩
-    have orig : (initialAt src 2).lookup (0,[]) = some o := by
-      simp [initialAt,o,show src.kind (0,[]) = some true by decide +kernel]
-    unfold Flow.initial
-    rw [arity]
-    refine ⟨?_,⟨by decide +kernel,trivial⟩,
-      ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [metadata],by simp [metadata],
-        by simp [metadata]⟩,?_,?_,?_,?_,?_,?_,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_left (by decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item h
-      change _ ∈ src.components (0,[]) at h
-      rw [show src.components (0,[]) = [((0,[]),true)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨⟨o,true,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun _ => rfl⟩,by simp⟩
-    · intro op mem
-      cases List.mem_singleton.mp mem
-      rw [OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,trivial⟩
-    · rw [show src.components metadata.dest = [] by decide +kernel]
-      simp
-    all_goals
-      first
-      | exact ⟨by decide +kernel,⟨o,true,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun _ => rfl⟩,trivial⟩
-      | exact ⟨by decide +kernel,trivial⟩
-      | rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-        exact ⟨by decide +kernel,trivial⟩
+  · exact Origins.follows_initial (s := src) (f := fn) (xs := (start ++ finish)) (by decide +kernel)
   · intro i _
     rw [arity]
     match i with
@@ -602,7 +557,7 @@ private theorem borrow : Rust.BorrowSafe src fn := by
     | 1 => exact ⟨⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,
         ⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,trivial⟩
     | 2 => trivial
-    | 3 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 3 | 5 => exact ⟨⟨trivial,by intro _; simp [Movable,Input.event]⟩,initial_allowed _,trivial⟩
     | 4 => exact ⟨⟨by intro h; contradiction,by intro h; contradiction⟩,initial_allowed _,trivial⟩
     | _ + 6 => trivial
   · intro ys path
@@ -708,10 +663,10 @@ private theorem typed {F : Frame decls} (k n : Nat) (locals : F.locals = local_t
     subst st
     -- The fake pointer is a temporary copy of the header, with no new loan.
     refine .assign (d := slice true) (params := [slice true]) (regs := [3])
-      (events := [(0,⟨[],.inspect⟩)])
+      (events := [(0,⟨[],.header⟩)])
       (before := fun tail => .assign 3 (.load access.header) ⨾ tail)
       (op := fun tail => .assign 4 (.operand (.copy 3)) ⨾ tail)
-      (.observe (.inr rfl) (by rw [size]; decide)
+      (.observe (.inr (.inr ⟨rfl,by simp,by decide +kernel⟩)) (by rw [size]; decide)
         (.whole (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) header)
         (keep 3 (by decide)) (by simp) rfl (reg 3 _ (by decide +kernel)) .nil)
       (origins true k n 0) (.tail _ (.tail _ (.head _))) (keep 4 (by decide)) header rfl
@@ -825,9 +780,9 @@ theorem write_safe {C : Type} {interpret : C → Pred C}
   refine ⟨borrow,structured_cases (fun kn : Nat × Nat => program kn.1 kn.2) input
     ?_ checked ?_⟩
   · intro _
-    refine ⟨?_, fun _ h => nomatch h⟩
+    refine ⟨?_, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩
     rintro _ _ _ ⟨rfl,rfl,rfl⟩
-    exact lengthCall
+    simpa only [Rust.Inputs.args,params,parameters,ResultRule.resources,ResultRule.backed,emp_sep,CallAt] using lengthCall
   exact progress_of_order [0,1] (by decide +kernel)
 
 end Store

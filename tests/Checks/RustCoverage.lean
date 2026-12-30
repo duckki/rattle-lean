@@ -1,4 +1,5 @@
 -- Local: Regression proofs for the Rust adaptation of Rattle.
+import Checks.RustJudgmentScan
 import Checks.RustTranslation
 import Checks.RustEntry
 
@@ -9,6 +10,70 @@ namespace Tests.Rust.Coverage
 open Rust.Borrow (Permissions)
 open Rust.Borrow.Places
 open _root_.Rust.Coverage
+
+example : scalarSpill (.float .binary32) := by decide +kernel
+example : scalarSpill (.float .binary64) := by decide +kernel
+example : scalarSpill (.maybe_nan .binary32) = false := by decide +kernel
+
+section
+open Rattle.Language
+
+private def decls := Linked.declarations ⟨none,⟨8⟩,none,[],[],[]⟩
+private def boolNiche (tag : Nat) : Shape :=
+  ⟨1,1,true,[[],[⟨0,bool_layout decls.target⟩]],⟨0,1⟩,[some tag,none],some 1,no_niche⟩
+
+-- The other variant may use byte 2, but neither valid Boolean byte.
+example : selects decls (boolNiche 2) 1 1 (.scalar .bool) 0 := by decide +kernel
+example : !selects decls (boolNiche 1) 1 1 (.scalar .bool) 0 := by decide +kernel
+example : !selects decls (boolNiche 0) 1 1 (.scalar .bool) 0 := by decide +kernel
+example : !selects decls (boolNiche 2) 1 1 (.scalar .bool) 1 := by decide +kernel
+
+end
+
+section
+open Rust.Storage.Linear
+
+private def stagedReads := ((start 2).readAt 0 [.behind] 2).readAt 1 [] 3
+
+example : stagedReads.consumed [.copy 2] = [(2,0,[.behind])] ∧
+    stagedReads.waiting [.copy 2] = [(3,1,[])] ∧
+    stagedReads.waiting [] = stagedReads.pending := by decide +kernel
+
+example : (Linear.operandUse true false (1,[.left]) (1,⟨[.left,.behind],.lend 2⟩)).isSome ∧
+    (Linear.operandUse false false (1,[.left]) (1,⟨[.left,.behind],.lend 2⟩)).isNone ∧
+    (Linear.operandUse true false (1,[.left]) (1,⟨[.left],.lend 2⟩)).isNone := by decide +kernel
+
+private def borrowed := (start 1).point 2 ⟨0,0,.deref (.copy 0) .unit⟩
+
+example : ((borrowed.put 1).alias 2).isSome ∧
+    ((borrowed.put 0).alias 2).isNone ∧ ((borrowed.put 2).alias 2).isNone ∧
+    ((borrowed.readAt 0 [] 2).alias 2).isNone := by decide +kernel
+
+private def pair := borrowed.put 3 (borrowed.resultLinks
+  (.assign 3 (.construct .unit 1 [.constant .unit 0,.copy 2])))
+private def saved := pair.put 4 (pair.resultLinks (.assign 4 (.operand (.copy 3))))
+private def getField (q : Rust.Storage.Linear.State) (tag field : Nat) :=
+  (q.put 5 (q.resultLinks (.assign 5 (.extract (.copy 4) tag field)))).alias 5
+
+-- The equality follows a matching variant and index across register
+-- copies. Overwriting the base kills it even inside a copied product.
+example : (getField saved 1 1).isSome ∧
+    (getField saved 0 1).isNone ∧ (getField saved 1 0).isNone ∧
+    (getField (saved.put 2) 1 1).isSome ∧
+    (getField (saved.put 0) 1 1).isNone ∧
+    (getField (saved.put 4) 1 1).isNone := by decide +kernel
+
+private def coversTags (q : Rust.Storage.Linear.State) :=
+  (Linear.selected (P := fun _ _ => True)
+    (fun _ b => match b with | .skip => some ⟨trivial⟩ | _ => none)
+    q 0 (.arm [0,1] .skip (.otherwise (.seq .unreachable .skip)))).isSome
+
+-- The default arm fails unless all possible inputs select a checked case.
+example : coversTags ((start 1).note 0 (some (indices 2))) ∧
+    !coversTags ((start 1).note 0 (some (indices 3))) ∧
+    !coversTags (start 1) ∧
+    !coversTags (((start 1).note 0 (some (indices 2))).put 0) := by decide +kernel
+end
 
 -- Checked against fresh output from rustc in make rust-check.
 def discard : Rust.MIR.Function :=

@@ -154,6 +154,56 @@ pub fn decoy(_: u32) -> u32 { 42 }
     (out / "calls-open.json").write_text(run(EXPORTER, calls, "--open"))
 
 
+def check_enum_tags(out):
+    source = out / "tags.rs"
+    source.write_text("""\
+pub enum Ordinal { A, B, C }
+pub enum Sparse { A = -3, B = 0, C = 21 }
+#[repr(u16)]
+pub enum Explicit { A = 17, B = 19 }
+pub fn ordinary() -> Ordinal { Ordinal::B }
+pub fn negative() -> Sparse { Sparse::A }
+pub fn explicit() -> Explicit { Explicit::B }
+""")
+    expected = {
+        "ordinary": {"adt": {"arities": [0, 0, 0], "name": "Ordinal"}},
+        "negative": {"tagged": {"arities": [0, 0, 0], "name": "Sparse",
+                                "tag": "i8", "values": [-3, 0, 21]}},
+        "explicit": {"tagged": {"arities": [0, 0], "name": "Explicit",
+                                "tag": "u16", "values": [17, 19]}},
+    }
+    bodies = json.loads(run(EXPORTER, source, "--open"))["bodies"]
+    for body in bodies:
+        kind = expected.pop(body["name"])
+        if not any((t.get("shape") or {}).get("aggregate", {}).get("kind") == kind
+                   for t in body["types"]):
+            raise ValueError(f"lost fieldless discriminants in {body['name']}")
+    if expected:
+        raise ValueError(f"missing fieldless captures {list(expected)}")
+
+
+def check_union_layouts(out):
+    """Equal member tables need not have the same alignment or trailing padding."""
+    source = out / "unions.rs"
+    source.write_text("""\
+#[repr(C)]
+pub union Natural { pub bytes: [u8; 3], pub word: u16 }
+#[repr(C, packed)]
+pub union Packed { pub bytes: [u8; 3], pub word: u16 }
+pub union Open<T: Copy> { pub left: T, pub byte: u8 }
+pub fn natural() -> Natural { Natural { bytes: [0; 3] } }
+pub fn packed() -> Packed { Packed { bytes: [0; 3] } }
+pub fn generic<T: Copy>(x: T) -> Open<T> { Open { left: x } }
+""")
+    expected = {"natural": [4, 2], "packed": [3, 1], "generic": None}
+    for body in json.loads(run(EXPORTER, source, "--open"))["bodies"]:
+        result = body["types"][body["body"]["locals"][0]]
+        if result.get("unionLayout") != expected.pop(body["name"]):
+            raise ValueError(f"wrong or missing union layout in {body['name']}")
+    if expected:
+        raise ValueError(f"missing union captures {list(expected)}")
+
+
 def check_opaque_call_boundary(out):
     """The same open call can observe distinct loan writebacks after linking."""
     library = out / "opaque_effect.rs"
@@ -214,6 +264,97 @@ def check_cursor(out):
     )
     if not result.returncode or "lifetime may not live long enough" not in result.stderr:
         raise ValueError(f"expected the direct cursor to fail its lifetime check: {result.stderr}")
+
+
+def check_binding_storage(out):
+    """Coroutine analysis can consume the early MIR before ordinary export."""
+    path = out / "loop_storage.rs"
+    path.write_text("""pub async fn collect(mut left: u32) {
+    let one = 1u64;
+    while left > 0 {
+        let value = std::future::ready(left).await;
+        std::hint::black_box(&value);
+        left -= 1;
+    }
+    std::hint::black_box(&one);
+}
+""")
+    original = json.loads(run(EXPORTER, path, "--open"))
+    updated = json.loads(run(EXPORTER, path, "--open", "--binding-storage"))
+    types = []
+    for body in updated["bodies"]:
+        for i in body.pop("renewedLocals", []):
+            if i in body["mutableLocals"] or i <= body["body"]["argumentCount"]:
+                raise ValueError(f"Unexpected renewed slot {body['name']} {i}")
+            types.append(body["types"][body["body"]["locals"][i]]["display"])
+    if original != updated or "u32" not in types or any("u64" in t for t in types):
+        raise ValueError(f"Unexpected coroutine binding storage {types}")
+
+    # Autoderef and trim create two &str results at the same source
+    # location. They must match the two distinct call destinations.
+    path = out / "method_storage.rs"
+    path.write_text("""pub fn trimmed(lines: &[String], expected: &str) {
+    for line in lines {
+        assert_eq!(line.trim(), expected);
+    }
+}
+""")
+    original = json.loads(run(EXPORTER, path, "--open"))
+    updated = json.loads(run(EXPORTER, path, "--open", "--binding-storage"))
+    body, = updated["bodies"]
+    renewed = body.pop("renewedLocals", [])
+    slots = [body["types"][body["body"]["locals"][i]] for i in renewed]
+    strings = [t for t in slots if t["display"] == "&'{erased} str"]
+    if original != updated or len(strings) != 2:
+        raise ValueError(f"Expected two renewed string slices, got {strings}")
+
+    # The optimized range counter is a private scalar fragment of the
+    # mutable iterator. Its temporary is marked immutable after inlining.
+    path = out / "scalar_storage.rs"
+    path.write_text("""pub fn count(n: i32) {
+    for i in 0..n {
+        std::hint::black_box(i);
+    }
+}
+""")
+    original = json.loads(run(EXPORTER, path, "--open", "-O"))
+    updated = json.loads(run(EXPORTER, path, "--open", "--binding-storage", "-O"))
+    body, = updated["bodies"]
+    fragments = body.pop("mutableFragments", [])
+    renewed = body.pop("renewedLocals", [])
+    if original != updated or len(fragments) != 1:
+        raise ValueError(f"Unexpected scalar replacement {fragments}")
+    (i, fields), = fragments
+    if (i <= body["body"]["argumentCount"] or fields != [0] or
+            i in body["mutableLocals"] or i in renewed or
+            body["types"][body["body"]["locals"][i]]["display"] != "i32"):
+        raise ValueError(f"Unexpected iterator field {fragments}")
+
+    # Range indexing inlines the slice constructor and can reuse its
+    # raw data pointer as the named reference. The caller's outer
+    # scalar must retain its original lifetime across iterations.
+    path = out / "inlined_storage.rs"
+    path.write_text("""pub fn windows(v: &Vec<u8>, z: &mut Vec<i32>, n: usize) {
+    let anchor = std::hint::black_box(7_u64);
+    for i in 0..n {
+        std::hint::black_box(&anchor);
+        z.extend(std::iter::repeat(0).take(i));
+        let section = &v[i..n];
+        std::hint::black_box(section.len());
+        std::hint::black_box(&section[0]);
+    }
+}
+""")
+    original = json.loads(run(EXPORTER, path, "--open", "-O"))
+    updated = json.loads(run(EXPORTER, path, "--open", "--binding-storage", "-O"))
+    body, = updated["bodies"]
+    body.pop("mutableFragments", None)
+    renewed = body.pop("renewedLocals", [])
+    slots = [body["types"][body["body"]["locals"][i]]["display"] for i in renewed]
+    if (original != updated or len(set(renewed)) != len(renewed) or
+            set(renewed).intersection(body["mutableLocals"]) or
+            slots.count("*const [u8]") < 2 or "()" not in slots or "u64" in slots):
+        raise ValueError(f"Unexpected inlined storage {slots}")
 
 
 def open_captures(out):
@@ -350,7 +491,10 @@ def main():
         (out / "control.json").write_text(json.dumps(control))
         invalid = rejected_exports(out)
         check_identities(out)
+        check_enum_tags(out)
+        check_union_layouts(out)
         check_opaque_call_boundary(out)
+        check_binding_storage(out)
         open_captures(out)
         wide = json.loads(run(EXPORTER, FIXTURES / "generic.rs", "wide"))
         args = rejected_inputs(out, core, patterns, control, wide)

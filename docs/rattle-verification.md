@@ -52,7 +52,7 @@ and working tree. The executable and precomputed core are supplied separately.
 make verify ANTT=/path/to/antt RATTLE_CORE=/path/to/Named_core.antt
 ```
 
-For persistent local settings, use the ignored `build/verify.mk` with
+For persistent local settings, use the ignored `.external/verify.mk` with
 `export ANTT ?= /path/to/antt` and `export RATTLE_CORE ?= /path/to/Named_core.antt`.
 Generated drivers, logs, and TSV reports go in `build/verify/`.
 

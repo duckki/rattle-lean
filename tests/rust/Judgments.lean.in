@@ -1,0 +1,89 @@
+-- Local: Common setup for the generated kernel checks.
+import Rust.Proofs.Coverage.Cells
+import Rust.Proofs.Coverage.Routed
+import Rust.Translation.Projection.ContractRoot
+import Rust.Proofs.Coverage.OriginRows
+import Rust.Tools.Import
+import Rust.Proofs.Coverage.Dispatch
+import Rust.Proofs.Coverage.Loops
+import Rust.Proofs.Coverage.Generic
+import Rust.Translation.Projection.LinkOpen
+
+namespace Sample
+open Rust Rust.Coverage Rust.Translation Rust.Translation.Import
+open Rattle.Language Rattle.Sep.Statements
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 8192
+
+-- The only generic samples are identity functions instantiated at u32.
+def arg : BorrowArgs := {argument := fun _ => some (.int .u32)}
+def selected (doc : OpenDocument) (i : Nat) :=
+  doc.bodies[i]?.bind (fun x => (x.borrowFunction arg).toOption)
+
+-- Only reads of scalar values are Copy in these traces. In particular
+-- the test never grants Copy for a mutable reference register.
+def modes (mir : Rust.MIR.Function) : Modes := fun i path =>
+  (path == [.behind] || (referenceKind mir i).isNone,false)
+
+def decls : Declarations := ⟨x86_64,⟨128⟩,fun _ => none,fun _ => none,0,fun _ => none⟩
+
+def frame (f : Rattle.Language.Function) (c : Concrete) : Frame decls where
+  valid := ⟨⟨3,rfl⟩,⟨4,rfl⟩,⟨3,rfl⟩,⟨12,rfl⟩,by decide,by decide⟩
+  known := ⟨decls.types,decls.impls,fun _ _ => id,fun _ _ => id,0,Nat.zero_le _⟩
+  environment := []
+  locals := local_types f
+  result := c
+
+-- Rust rejects these before optimized MIR export. Model the offending
+-- local's accesses explicitly, using the same permission on every path.
+namespace Rejected
+def denied : Modes := fun _ _ => (false,false)
+def scalar : Modes := fun _ _ => (true,false)
+def value (parameter : Bool) : Rattle.Language.Function :=
+  ⟨⟨0,[]⟩,if parameter then [.bool] else [],.bool,[.bool],.skip⟩
+def pattern (mode : Modes) (xs : List Rust.Borrow.Access) : Rust.Borrow.Flow.Source where
+  accesses _ _ := some (xs.map (fun a => (0,⟨[],a⟩)),[])
+  permissions := permissions mode
+  reference _ := none
+  outlivesResult _ := False
+
+example : ¬ BorrowSafe (pattern denied [.move,.move]) (value true) := by
+  rust_reject [0] [] 0 denied
+example : BorrowSafe (pattern scalar [.write,.copy]) (value false) := by
+  rust_borrow [0] 1 scalar
+example : ¬ BorrowSafe (pattern scalar [.copy]) (value false) := by
+  rust_reject [0] [] 0 scalar
+example : ¬ BorrowSafe (pattern scalar [.write,.write,.copy]) (value false) := by
+  rust_reject [0] [] 0 scalar
+end Rejected
+
+-- An initialized, exclusive pointee can be overwritten and read repeatedly.
+-- Omitting write permission or entry initialization must block this proof.
+def writes : List Rust.Borrow.Places.Use :=
+  [⟨[.behind],.write⟩,⟨[.behind],.copy⟩,⟨[.behind],.write⟩]
+def exclusiveCell : Modes := fun _ p => (true,p == [.behind])
+#guard localCheck exclusiveCell 0 true writes
+#guard !localCheck Rejected.scalar 0 true writes
+#guard !localCheck exclusiveCell 0 false writes
+
+namespace Cyclic
+open Rust.Borrow Rust.Borrow.Places Rust.Borrow.Flow
+
+def graph (a : Access) : Graph Event
+  | 0 => some ([(0,⟨[],.write⟩)],[1])
+  | 1 => some ([(0,⟨[],a⟩)],[1])
+  | _ => none
+
+def source (a : Access) : Source where
+  accesses _ := graph a
+  permissions := permissions Rejected.scalar
+  reference _ := none
+  outlivesResult _ := False
+
+example : Rust.BorrowSafe (source .copy) (Rejected.value false) := by
+  rust_invariant [0,1] 1 Rejected.scalar
+
+-- The first move succeeds. The back edge exposes the second move.
+#guard !Loops.verify (source .move) (Rejected.value false) Rejected.scalar 3
+#guard !Loops.verify (source .copy) (Rejected.value false) Rejected.scalar 0
+end Cyclic

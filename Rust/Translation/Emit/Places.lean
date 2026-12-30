@@ -2,6 +2,7 @@
 module
 
 public import Rust.Translation.Emit.Types
+public import Rust.Translation.Emit.Singletons
 public import Rust.Translation.Emit.Initializers
 
 @[expose] public section
@@ -9,6 +10,37 @@ namespace Rust.TypedBody.Emit
 
 open Miri.MIR
 open Rust.Translation (getAt slotTy srcTy reg placeTy)
+
+/-- Normalization of an associated type can leave distinct slots for
+    the enclosing types. Check the complete field structure, retaining
+    nominal identity, mutability, binders and the exact pointee slots.
+    Opaque and recursive values must meet at a common slot. -/
+def sameField (f : MIR.Function) : Nat → TyId → TyId → Bool
+  | 0,i,j => i == j
+  | fuel+1,i,j =>
+    i == j || match f.types[i]?, f.types[j]? with
+    | some (.aggregate k xs), some (.aggregate l ys) =>
+      k == l && xs.length == ys.length && (xs.zip ys).all fun (x,y) => sameField f fuel x y
+    | some .unit, some .unit => true
+    | some (.array x n), some (.array y m) => n == m && sameField f fuel x y
+    | some (.boxed x), some (.boxed y) => x == y
+    | some (.fnPtr xs r), some (.fnPtr ys s) => xs == ys && r == s
+    | some (.ref k x), some (.ref l y)
+    | some (.raw k x), some (.raw l y) => k == l && x == y
+    | _,_ => false
+
+/-- The caller may adjust a shared reference to an equivalent
+    normalized pointee. Mutable and raw pointers require their own
+    coercion evidence. -/
+def sameSharedView (f : MIR.Function) (i j : TyId) : Bool :=
+  match f.types[i]?, f.types[j]? with
+  | some (.ref .Not x),some (.ref .Not y) => sameField f f.types.size x y
+  | _,_ => false
+
+def fieldAgrees (i j : TyId) : M Bool := do
+  if i == j then return true
+  let f := (← read).source
+  return sameField f f.types.size i j
 
 def fresh (t : Nat) : M Nat := do
   let s ← get
@@ -46,7 +78,7 @@ def planNested (b : Miri.MIR.Body) : M Unit := do
         match ← srcTy t with
         | .aggregate .. | .array .. | .arrayParam .. => address i
         | .ref _ e | .raw _ e | .boxed e =>
-            if (← srcTy e) matches .slice _ | .dynamic .. then address i
+            if (← srcTy (metadataTarget (← read).source e)) matches .slice _ | .dynamic .. then address i
         | _ => pure ()
 
 def variableOf (i : LocalId) : M Nat := do
@@ -90,7 +122,31 @@ def place (p : Place) : M Rattle.Typed.Place := do
   let mut t ← slotTy p.localId
   let mut variant := none
   let mut rawSlice : Option (Nat × Nat) := none
+  let mut views := (← get).localViews.lookup p.localId
   for step in p.projection do
+    if let some fields := (← get).memberViews.lookup t then
+      let .Field k u := step | throw "expected a scalar union field"
+      unless fields[k]? == some u do throw "wrong scalar union field"
+      -- The caller checked that all projections end in a scalar read.
+      -- Reinterpret the one stored word before the enclosing operation.
+      unless (← srcTy t) == (← srcTy u) do
+        let fromTy ← ty t
+        let toTy ← ty u
+        let v ← assignTemp fromTy (.read path)
+        let w ← fresh toTy
+        emit (.call w (.function ((← get).first + 26) (args [fromTy,toTy])) [.move v])
+        path := .variable w
+      t := u
+      continue
+    if let some fields := views then
+      let .Field k u := step | throw "expected a local union field"
+      unless fields[k]? == some u do throw "wrong local union field"
+      if t != u then
+        let ptr ← assignTemp (← term (.pointer true (← ty t))) (.address path)
+        path := .deref (.variable ptr) (← ty u)
+      t := u
+      views := none
+      continue
     -- Indexing requires an actual element. Only here may we narrow a
     -- raw pair to Rattle's non-null slice and use its bounds checks.
     if let some (elem,_) := rawSlice then
@@ -121,9 +177,9 @@ def place (p : Place) : M Rattle.Typed.Place := do
         if let some (arities,ts) := (← srcTy t).nominalFields then
           let tag := variant.getD 0
           let some n := arities[tag]? | throw "unknown variant"
-          unless i < n
-                  && (variant.isSome || arities.length == 1)
-                  && ts[(arities.take tag).sum + i]? == some fieldTy do
+          let some declared := ts[(arities.take tag).sum + i]? | throw "missing ADT field"
+          unless i < n && (variant.isSome || arities.length == 1)
+                  && (← fieldAgrees declared fieldTy) do
             throw "inconsistent ADT projection"
         let i ←
           match ← srcTy t with
@@ -256,7 +312,7 @@ def promotedPointer (i off elem pointer : Nat) (writable := false) : M Nat := do
   let ctx ← read
   unless Translation.promotedAt ctx.source i off elem do
     throw "invalid promoted subobject"
-  let data ← getAt ctx.source.promotions i
+  let data ← getAt ctx.source.promotions i "promotions"
   unless writable == (data.initial matches .named _ true _) do
     throw "static mutability mismatch"
   let id := staticId ctx.functions s.first s.instances.length s.caller i data
@@ -266,9 +322,94 @@ def promotedPointer (i off elem pointer : Nat) (writable := false) : M Nat := do
   shiftPointer (.move start) (.constant (← term (.scalar .usize)) off) pointer none false
     false
 
+/-- Indirect symbolic constants and allocation-backed values use the open
+    constant ABI. Scalar literals and zero-sized values still lower locally. -/
+def backingSlot : ConstValue → Option Nat
+  | .Scalar (.Ptr (.Allocation i ..)) | .Indirect i _ | .Slice i _ => some i
+  | _ => none
+
+def fetchConstant (first slot : Nat) (literal : MirConst) (t : TyId) :
+    M (Rattle.Typed.Operand × TyId) := do
+  let result ← ty t
+  let entry := (← get).nextImport first
+  let out ← fresh result
+  emit (.call out (.function entry (args [])) [])
+  modify fun s => {s with constants := ⟨entry,slot,literal,result⟩ :: s.constants}
+  return (.move out,t)
+
+/-- Assemble a singleton constant or elided result from the declared field types.
+    The caller has checked that each product has exactly one constructor. -/
+def singletonValue : Nat → TyId → M Rattle.Typed.Rvalue
+  | 0,_ => throw "recursive singleton type"
+  | fuel + 1,t => do
+    let value := fun i => do
+      let v ← singletonValue fuel i
+      match v with
+      | .operand op => pure op
+      | v => pure (Rattle.Typed.Operand.move (← assignTemp (← ty i) v))
+    match ← srcTy t with
+    | .unit | .fnDef (.direct ..) => return .operand (.constant (← ty t) 0)
+    | .manuallyDrop e => singletonValue fuel e
+    | .aggregate k ts =>
+      let some (tag,fields) := Translation.uniqueVariant (← read).source k ts
+        | throw "expected a unique constructor"
+      return .construct tag (← fields.mapM value)
+    | .array _ 0 => return .construct 0 []
+    | .array e n => return .repeat (← value e) (← term (.number n))
+    | _ => throw "expected a singleton product"
+
+/-- A fieldless nominal sum carries just its discriminant. The wire
+    format uses `adt` for ordinal tags and `tagged` for declared codes.
+    In the latter case compare the representation bits (including signed
+    tags), then pass the constructor index to Rattle. Never interpret a
+    scalar payload, niche or arbitrary product as a constructor index. -/
+def scalarVariant (kind : MIR.Aggregate) (bits bytes : Nat) : Option Nat := do
+  guard ([1,2,4,8].contains bytes)
+  let width := 8 * bytes
+  guard (bits < 2 ^ width)
+  match kind with
+  | .adt _ arities =>
+    guard (arities.all (· == 0) && arities.length ≤ 2 ^ width && bits < arities.length)
+    return bits
+  | .tagged _ arities tag values =>
+    let repr := Translation.tagType tag
+    guard (width == Rattle.Language.width repr && arities.all (· == 0) &&
+      values.length == arities.length)
+    let modulus : Int := 2 ^ width
+    let code := if Rattle.Language.is_signed repr && 2 * bits ≥ 2 ^ width
+      then Int.ofNat bits - modulus else Int.ofNat bits
+    guard (values.count code == 1)
+    values.idxOf? code
+  | _ => none
+
+/-- A scalar can also be the sole field of a product, recursively.
+    Build the product with the checked scalar at the leaf. This never
+    unpacks an arbitrary bit pattern as several fields. -/
+def scalarProduct (bits bytes : Nat) : Nat → TyId → M Rattle.Typed.Operand
+  | 0,_ => throw "recursive scalar wrapper"
+  | fuel+1,t => do
+    match ← srcTy t with
+    | .aggregate (.adt _ [1]) [e] | .aggregate (.tuple 1) [e] =>
+      let field ← scalarProduct bits bytes fuel e
+      return .move (← assignTemp (← ty t) (.construct 0 [field]))
+    | .manuallyDrop e => scalarProduct bits bytes fuel e
+    | .aggregate kind [] =>
+      let some variant := scalarVariant kind bits bytes
+        | throw "invalid fieldless discriminant"
+      return .move (← assignTemp (← ty t) (.construct variant []))
+    | leaf =>
+      unless scalarBytes leaf == some bytes do throw "scalar wrapper width mismatch"
+      let .ok scalar := scalarType (← read).source t | throw "expected scalar field"
+      let .ok () := checkScalar scalar bits | throw "invalid scalar field"
+      return .constant (← ty t) bits
+
 -- Rattle operands name variables. Preserve moves on projected places
 -- with a take into a temporary, and copies with a read.
 def operand (op : Operand) : M (Rattle.Typed.Operand × TyId) := do
+  if let some first := (← get).constantBase then
+    if let .Constant ⟨_,_,.Val value t⟩ := op then
+      if let some slot := backingSlot value then
+        return ← fetchConstant first slot (.Val value t) t
   match op with
   | .Copy p | .Move p =>
       let t ← placeTy p
@@ -303,7 +444,7 @@ def operand (op : Operand) : M (Rattle.Typed.Operand × TyId) := do
       return (.move (← assignTemp value (.read (.deref (.variable ptr) value))),t)
   | .Constant ⟨_,_,.Val (.Slice i n) t⟩ =>
       let ctx ← read
-      let data ← getAt ctx.source.promotions i
+      let data ← getAt ctx.source.promotions i "promotions"
       let .ref .Not r ← srcTy t | throw "expected shared slice"
       let .slice e ← srcTy r | throw "expected slice pointee"
       let .array a len ← srcTy data.pointee | throw "expected static array"
@@ -313,7 +454,9 @@ def operand (op : Operand) : M (Rattle.Typed.Operand × TyId) := do
       let address ← promotedPointer i 0 data.pointee ptr
       let pair ← assignTemp (← ty t) (.to_slice (.move address) (← term (.number n)))
       return (.move pair,t)
-  | .Constant ⟨_,_,.Val (.Scalar (.Int bits _)) t⟩ =>
+  | .Constant ⟨_,_,.Val (.Scalar (.Int bits bytes)) t⟩ =>
+      if (← srcTy t) matches .aggregate .. | .manuallyDrop _ then
+        return (← scalarProduct bits bytes ((← read).source.types.size + 1) t,t)
       return (.constant (← ty t) bits,t)
   | .Constant ⟨_,_,.Val .ZeroSized t⟩ =>
       if let .constParam i result ← srcTy t then
@@ -347,22 +490,14 @@ def operand (op : Operand) : M (Rattle.Typed.Operand × TyId) := do
         let v ← fresh (← ty result)
         emit (.call v (.function id (args [← ty elem])) [])
         return (.move v,result)
-      if let .array elem n ← srcTy t then
-        if n == 0 then return (.move (← assignTemp (← ty t) (.construct 0 [])),t)
-        let .unit ← srcTy elem | throw "expected an array of units"
-        let value := Rattle.Typed.Operand.constant (← ty elem) 0
-        let count ← term (.number n)
-        return (.move (← assignTemp (← ty t) (.repeat value count)),t)
-      if let .aggregate .option [inner] ← srcTy t then
-        let .aggregate .never [] ← srcTy inner | throw "expected Option<!>"
-        let v ← assignTemp (← ty t) (.construct 0 [])
-        return (.move v,t)
-      if let .aggregate kind [] ← srcTy t then
-        unless (Translation.layout kind).variants matches [[]] do
-          throw "zero-sized constant requires a unique empty variant"
-        return (.move (← assignTemp (← ty t) (.construct 0 [])),t)
-      let .unit ← srcTy t | throw "unsupported zero-sized constant"
-      return (.constant (← ty t) 0,t)
+      let f := (← read).source
+      let fuel := f.types.size + 1
+      unless Translation.singleton f fuel t do
+        throw "expected a unique zero-sized constant"
+      let value ← singletonValue fuel t
+      match value with
+      | .operand op => return (op,t)
+      | _ => return (.move (← assignTemp (← ty t) value),t)
   | .RuntimeChecks check =>
       let types := (← read).source.types
       let [enabled] :=

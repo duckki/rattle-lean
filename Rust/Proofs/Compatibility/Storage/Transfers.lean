@@ -4,8 +4,9 @@ module
 public import Rust.Proofs.Compatibility.Resources
 public import Rust.Proofs.BorrowSafety.Blocks
 public import Rust.Proofs.BorrowSafety.Initialization
-public import Rust.Typing.Storage.Homes
+public import Rust.Logic.Typing.Storage.Homes
 public import Rust.Proofs.Compatibility.References.Scalars
+public import Rust.Proofs.Compatibility.References.Store
 public import Rust.Proofs.Compatibility.Storage.Scope
 
 @[expose] public section
@@ -23,10 +24,19 @@ def written (s : Point) (i : Local) := (s.locals i).isSome
     follows the operations that actually produced the stored values. -/
 abbrev Slots (C : Type) := Sources → (Local → Bool) → Pred C
 
+/-- Stack cells start uninitialized and acquire contents only through
+    checked Rattle stores. Unlike an imported referent, a written cell
+    retains the byte validity established by encoding. -/
+def StackCell (C : Type) (D : Declarations) (c : Concrete) (accept : Value → Prop)
+    (p : Pointer) : Pred C :=
+  someA fun xs : Bytes =>
+    given (p.address % (layout_for D c).align = 0 ∧ Octets.Valid xs ∧ DecodesAs D c accept xs)
+      (bytes_at C .whole p (layout_for D c).size xs)
+
 def contents (C : Type) (D : Declarations) (base : Local → Pointer)
     (o : Origin) (c : Concrete) (p : Pointer) (ready : Bool) :=
   if ready then
-    ReferentAs C D c (HoldsValue D base o c) true (.ptr p)
+    StackCell C D c (HoldsValue D base o c) p
   else
     StorageFor C D c p
 
@@ -39,7 +49,7 @@ def Home {C : Type} (D : Declarations) (base : Local → Pointer)
       slots sources init = contents C D base (sources i) c p (init i) ∗ rest
       ∧ ∀ o,
           slots (replace sources i o) (set init i)
-          = ReferentAs C D c (HoldsValue D base o c) true (.ptr p) ∗ rest
+          = StackCell C D c (HoldsValue D base o c) p ∗ rest
 
 variable {sources : Sources} {o : Origin} {args : RegisterTypes} {base : Local → Pointer}
   {C : Type} {D : Declarations}
@@ -53,8 +63,7 @@ theorem release_contents {ready : Bool}
     : Entails (contents C D base o c p ready) (StorageFor C D c p) := by
   cases ready
   · exact entails_refl _
-  · rintro _ _ ⟨_,_,bytes,⟨eq,align,_⟩,owned⟩
-    cases eq
+  · rintro _ _ ⟨bytes,⟨align,_,_⟩,owned⟩
     exact ⟨align,bytes,owned⟩
 
 def wholeWrite : Use → Bool
@@ -88,7 +97,8 @@ theorem checked_reads (locals : F.locals = local_types f) (valid : ValidBlock sr
     : Initialized F (written s) (reads (xs.flatMap Step.source)) := by
   intro i hi
   have check := valid.2 i (by simpa [locals] using hi)
-  rw [reads,← visible_uses,same_first]
+  rw [reads,← visible_uses]
+  apply same_first
   unfold written
   cases h : s.locals i with
   | some => rfl
@@ -129,8 +139,29 @@ theorem read_home {init : Local → Bool} (machine : L.machine_state = machine_s
             (slots sources init)) := by
   obtain ⟨rest,eq,_⟩ := home sources init
   rw [eq,ready]
-  exact (Read.load_as (exclusive := true) (accept := HoldsValue D base (sources i) c)
-    (fun _ h => h.1) machine place layout dest).sound
+  apply (Read.load_from (accept := HoldsValue D base (sources i) c)
+    (fun _ h => h.1) machine place layout dest ?_).sound
+  rintro view r ⟨left,right,together,⟨bytes,⟨aligned,wf,decoded⟩,owns⟩,carried⟩
+  refine ⟨.whole,bytes,rest,aligned,decoded,⟨left,right,together,owns,carried⟩,?_⟩
+  rintro u bank ⟨x,y,h,hx,hy⟩
+  exact ⟨x,y,h,⟨bytes,⟨aligned,wf,decoded⟩,hx⟩,hy⟩
+
+theorem writeStack {accept : Value → Prop} {pre carry : Pred C} {place : Place}
+    {x : Value} {op : Operand}
+    (machine : L.machine_state = machine_state C m) (atPlace : Located F l place p c)
+    (shape : HasLayout D c)
+    (valid : ∀ nans, ∃ xs, (layout_for D c).encode nans x = some xs ∧ DecodesAs D c accept xs)
+    (source : Denotation.read (context_for F) l op = some x)
+    (storage : Entails pre (StorageFor C D c p)) :
+    Instructions.Effects L claim (pre ∗ carry)
+      (run_statement (context_for F) F.locals (.store place op) l)
+      (fun flow => given (flow = .normally l) (StackCell C D c accept p ∗ carry)) := by
+  apply Write.store_into machine atPlace shape valid source
+  rintro view r ⟨left,right,together,before,carried⟩
+  obtain ⟨aligned,bytes,owns⟩ := storage view left before
+  refine ⟨bytes,carry,aligned,⟨left,right,together,owns,carried⟩,?_⟩
+  rintro ys wf decodes u bank ⟨a,b,j,stored,rest⟩
+  exact ⟨a,b,j,⟨ys,⟨aligned,wf,decodes⟩,stored⟩,rest⟩
 
 theorem encode_home {v : Value}
     (storable : Stores D c o) (typed : HasType D c v) (same : o.Holds base v)
@@ -144,7 +175,7 @@ theorem encode_home {v : Value}
       subst c
       obtain ⟨xs,enc,dec⟩ := Write.non_null_roundtrip typed nans
       exact ⟨xs,enc,v,dec,typed,same⟩
-  | refined valid =>
+  | tags _ | refined _ =>
       obtain ⟨bytes,enc⟩ := typed.2
       obtain ⟨xs,encoded,decode⟩ := storable v bytes enc nans
       exact ⟨xs,encoded,v,decode _ (fun _ => Write.overwritten),typed,same⟩
@@ -160,6 +191,23 @@ variable {count : Nat} {g : Graph Step}
 
 /-- Spill a typed argument into a stack home. The same frame surrounds
     the old storage and the newly initialized value. -/
+theorem spill_step {init : Local → Bool} {v : Value}
+    (machine : L.machine_state = machine_state C m)
+    (slot : Home D base slots i c p) (address : l a = some (.ptr p))
+    (typeOf : concrete (context_for F) ty = some c) (layout : HasLayout D c)
+    (storable : Stores D c (sources i)) (read : l b = some v) (typed : HasType D c v)
+    (same : (sources i).Holds base v) :
+    Triple L claim (slots sources init)
+      (run_statement (context_for F) F.locals (.store (.deref (.copy a) ty) (.copy b)) l)
+      (fun r => given (r = .normally l) (slots sources (set init i))) := by
+  obtain ⟨_,before,after⟩ := slot sources init
+  specialize after (sources i)
+  rw [replace_same rfl] at after
+  rw [before,after]
+  exact (writeStack (op := .copy b) machine
+          ((Projection.base typeOf).locate address) layout
+          (encode_home storable typed same) read release_contents).sound
+
 theorem spill {init : Local → Bool} {tail : Body} {v : Value}
     (machine : L.machine_state = machine_state C m)
     (slot : Home D base slots i c p) (address : l a = some (.ptr p))
@@ -168,14 +216,7 @@ theorem spill {init : Local → Bool} {tail : Body} {v : Value}
     (same : (sources i).Holds base v)
     (rest : Setup L F claim src f g count tail l (slots sources (set init i)) post)
     : Setup L F claim src f g count (.store (.deref (.copy a) ty) (.copy b) ⨾ tail)
-        l (slots sources init) post := by
-  obtain ⟨_,before,after⟩ := slot sources init
-  specialize after (sources i)
-  rw [replace_same rfl] at after
-  refine .store ?_ rest
-  rw [before,after]
-  exact (Write.initialize_as (src := .copy b) machine
-          ((Projection.base typeOf).locate address) layout
-          (encode_home storable typed same) read release_contents).sound
+        l (slots sources init) post :=
+  .store (spill_step machine slot address typeOf layout storable read typed same) rest
 
 end Rust.Storage

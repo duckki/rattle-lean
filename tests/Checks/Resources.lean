@@ -355,13 +355,14 @@ private theorem local_entries
     · intro v hv view r own
       exact ⟨⟨hv,trivial⟩,Assertions.frame (entails_refl _) discard view r own⟩
     · refine .direct (events := [(0,⟨[],.write⟩),(0,⟨[],.move⟩)]) (table := [])
-        ⟨by decide,by simp [args,Rust.References.RegisterTypes.empty],by simp [src]⟩ rfl rfl ?_
+        ⟨rfl,by decide,by simp [args,Rust.References.RegisterTypes.empty],by simp [src],rfl⟩ rfl rfl ?_
       exact .call (callee := ⟨1,[]⟩) (params := []) (result := .scalar .bool)
         (reads := []) rfl (fun _ => rfl) (fun _ => rfl) ⟨rfl,rfl,rfl⟩ .nil rfl rfl
         (.ret (move := true) (by decide) rfl)
     · apply Rust.Boundary.InputsAt.valid
       exact .registers (P := fun _ _ => emp)
-        ⟨⟨rfl,rfl,by simp [fn]⟩,by simp [args,Rust.References.RegisterTypes.empty],by simp [args,Rust.References.RegisterTypes.empty]⟩
+        ⟨⟨rfl,rfl,by simp [fn]⟩,by simp [args,Rust.References.RegisterTypes.empty],by simp [args,Rust.References.RegisterTypes.empty],
+          rfl,by simp [args,Rust.References.NestedCells,Rust.References.RegisterTypes.empty]⟩
     · refine ⟨?_,by simp [Rust.Inputs.args,args,Rust.References.RegisterTypes.empty]⟩
       rintro _ _ _ ⟨rfl,rfl,rfl⟩
       exact ⟨none,⟨.inr rfl,rfl⟩,rfl⟩
@@ -537,7 +538,7 @@ private theorem borrowSafe : Rust.BorrowSafe identitySource Tests.Rust.identity 
   refine ⟨single steps,single_checks ?_ ?_ ?_⟩
   · refine ⟨fun i => i = 0,rfl,?_⟩
     rintro _ rfl
-    refine ⟨steps,[],rfl,graph,by simp,?_,?_,rfl,?_⟩
+    refine ⟨steps,[],rfl,graph,by simp,?_,?_,by decide +kernel,?_⟩
     · intro i u h
       simp [steps,Step.events] at h
       rcases h with ⟨rfl,_⟩ | ⟨rfl,_⟩ | ⟨rfl,_⟩ <;> decide
@@ -596,7 +597,7 @@ theorem double_move
       ValueBody (twiceSource first) (fn twice) := by
     refine ⟨rfl,fun _ => True,trivial,fun _ _ => ⟨_,_,rfl,rfl,by simp,?_⟩⟩
     rcases mode with rfl|rfl <;>
-      simp [ValueEvent,twiceSource,Rust.Borrow.Flow.Source.contains,fn,twice,
+      simp [ValueEvent,inputPath,Rust.Borrow.Flow.dereferences,twiceSource,Rust.Borrow.Flow.Source.contains,fn,twice,
         local_types,Tests.Rust.identity]
   refine ⟨safe,?_,?_,?_,?_⟩
   · apply Rust.Compatibility.borrow_safe_of_transfer_safe (entry twice).toFrameMatches
@@ -1061,7 +1062,7 @@ private theorem readTyped
     : Rust.WellTyped frame (readFlow readSource) deref
         (.reference 0 false [(0,.scalar .bool)]) := by
   refine .direct (events := [(0,⟨[.behind],.copy⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)])
-    (.single (by decide) rfl rfl ?_) (by decide +kernel) rfl ?_
+    (.single (by decide) rfl rfl ?_ rfl) (by decide +kernel) rfl ?_
   · intro i hi _
     change i < 1 at hi
     omega
@@ -1335,7 +1336,7 @@ private theorem input
       R.unit,bank,R.comm (R.right_unit _),trivial,trivial⟩
 
 private theorem calls : Rust.SoundCalls caller (.registers (signature status)) := by
-  refine ⟨fun _ _ _ h => False.elim h,?_⟩
+  refine ⟨fun _ _ _ h => False.elim h,?_,.empty rfl (fun _ => rfl)⟩
   intro site mem base vs types pointer
   obtain rfl := List.mem_singleton.mp mem
   change ArgumentTypes D [ptr] vs at types
@@ -1376,7 +1377,7 @@ private def noCallsScene : Scene D S :=
 
 example : ¬ Rust.SoundCalls noCallsScene (.registers (signature status)) := by
   intro ok
-  obtain ⟨z,_⟩ := ok.2 ⟨⟨41,[]⟩,[ptr],status,[(0,0)]⟩ (.head _)
+  obtain ⟨z,_⟩ := ok.2.1 ⟨⟨41,[]⟩,[ptr],status,[(0,0)]⟩ (.head _)
     (fun _ => pointer) [.ptr pointer] (.cons ⟨rfl,_,rfl⟩ .nil)
     (by rintro n i h; obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h); rfl)
   exact Empty.elim z
@@ -2271,7 +2272,7 @@ private theorem checked : Checks (fromMIR false) lastFn (single steps) := by
     · simp [steps]
     · intro _ h; contradiction
   · refine ⟨⟨rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,
-      ⟨rfl,?_,trivial⟩,⟨take,false,rfl,rfl⟩,⟨rfl,trivial⟩,
+      ⟨rfl,?_,trivial⟩,⟨take,false,rfl,rfl,by decide⟩,⟨rfl,trivial⟩,
       ⟨rfl,owner _ rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
     · exact ⟨⟨some (.input (0,[])),[],true⟩,true,rfl,⟨rfl,by simp⟩,rfl,fun _ => rfl⟩
     · refine ⟨⟨some (.input (0,[])),[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,fun h => h⟩
@@ -2302,7 +2303,7 @@ private theorem typed (late : Bool)
       (if late then store ++ load else load ++ store) ++ [(1,⟨[],.move⟩)]
   refine .direct (events := row) ?_ (by cases late <;> decide +kernel)
     (by cases late <;> rfl) ?_
-  · cases late <;> refine .single (by decide) rfl rfl ?_ <;>
+  · cases late <;> refine .single (by decide) rfl rfl ?_ rfl <;>
       intro i hi _ <;> change i < 1 at hi <;> omega
   cases late <;> refine .borrow (m := false) (.base (ty := .bool) (c := .scalar .bool) rfl) rfl
     (.head _) rfl rfl ?_
@@ -2619,7 +2620,7 @@ private theorem checked : Checks src target graph := by
     | _ + 2 => omega
   · refine ⟨⟨rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,
       ⟨rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,
-      ⟨inner,false,rfl,rfl⟩,⟨outer,false,rfl,rfl⟩,⟨rfl,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,trivial⟩
+      ⟨inner,false,rfl,rfl,by decide⟩,⟨outer,false,rfl,rfl,by decide⟩,⟨rfl,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,trivial⟩
     · exact ⟨⟨some (.input (0,[])),[],true⟩,true,rfl,⟨rfl,by simp⟩,rfl,fun _ => rfl⟩
     · refine ⟨⟨some (.input (0,[])),[1],true⟩,true,rfl,⟨rfl,?_⟩,rfl,fun _ => rfl⟩
       intro k hk
@@ -2712,8 +2713,8 @@ private theorem secondRow : src.accesses target 1 = some (second,[]) := by decid
 
 private theorem typed : Rust.WellTyped F src target (.reference 0 true fields) := by
   refine .dispatch (count := 2) (pc := 4) (arms := arms)
-    (offsets := fun j => Eq (offsets j)) (.single (by decide) rfl rfl ?_) rfl (by decide)
-    rfl rfl rfl rfl ?_
+    (offsets := fun j => Eq (offsets j)) (.single (by decide) rfl rfl ?_ rfl) rfl
+    (by decide) rfl rfl rfl rfl ?_
   · intro i hi _
     change i < 1 at hi
     omega
@@ -3137,7 +3138,7 @@ private def src : Source where
 theorem typed : Rust.WellTyped F src target (.registers args) := by
   refine .dispatch (count := 1) (pc := 5) (arms := .otherwise guardBody)
     (offsets := fun _ => Eq initialLocations)
-    (.single (by decide) rfl rfl ?_) rfl (by decide) rfl rfl rfl rfl ?_
+    (.single (by decide) rfl rfl ?_ rfl) rfl (by decide) rfl rfl rfl rfl ?_
   · intro i _ h
     simpa [src] using h
   rintro j _ _ _ _ bound _ row rfl
@@ -3234,8 +3235,8 @@ private def src : Source where
 
 theorem typed : Rust.WellTyped F src target (.registers args) := by
   refine .dispatch (count := 1) (pc := 4) (arms := arms)
-    (offsets := fun _ => Eq initialLocations) ⟨by decide,by simp [args],by simp [src]⟩ rfl
-    (by decide) rfl rfl rfl rfl ?_
+    (offsets := fun _ => Eq initialLocations)
+    ⟨rfl,by decide,by simp [args],by simp [src],rfl⟩ rfl (by decide) rfl rfl rfl rfl ?_
   rintro j _ _ _ _ bound _ row rfl
   change j < 1 at bound
   obtain rfl : j = 0 := by omega

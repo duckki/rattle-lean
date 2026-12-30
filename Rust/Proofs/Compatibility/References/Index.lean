@@ -2,7 +2,7 @@
 module
 
 public import Rust.Proofs.Compatibility.References.Operations
-public import Rust.Typing.References.Dispatch
+public import Rust.Logic.Typing.References.Dispatch
 
 @[expose] public section
 namespace Rust.References

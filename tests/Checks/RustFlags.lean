@@ -1,6 +1,7 @@
 -- Local: Conditional moves in Rust 1.100.1, before and after tracking the drop flag.
 import Rust.Proofs.BorrowSafety.Initialization
 import Rust.Proofs.Coverage.Diagnostics
+import Rust.Proofs.Coverage.LoanPaths
 
 namespace Tests.Rust.Flags
 open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
@@ -48,6 +49,154 @@ def maybe : Rust.MIR.Function :=
     ⟩,
     #[]
   ⟩
+
+private def discriminant : Rust.MIR.Function :=
+  let check := block #[assign 5 (.Discriminant ⟨0,#[]⟩)] (switch 5 4 5)
+  {maybe with body := {maybe.body with
+    locals := maybe.body.locals.push 3
+    basicBlocks := maybe.body.basicBlocks.set! 3 check}}
+
+private def tagEdges (i : Nat) (events : List Event) (edges : List Nat) :=
+  (Flags.refined discriminant [0] 18 (fun _ => some (events,edges)) i).map Prod.snd
+
+-- The result local is logical slot two. Only an actual final write
+-- to the whole result can establish a constructor tag on the jump.
+example : Flags.Tags.candidates discriminant = [0] := by decide +kernel
+example : tagEdges 1 [(2,⟨[],.write⟩)] [3] = some [39] := by decide +kernel
+example : tagEdges 2 [(2,⟨[],.write⟩)] [3] = some [21] := by decide +kernel
+example : tagEdges 1 [(0,⟨[],.write⟩)] [3] = some [3] := by decide +kernel
+example : tagEdges 1 [(2,⟨[.left],.write⟩)] [3] = some [3] := by decide +kernel
+example : tagEdges 1 [(2,⟨[],.write⟩),(2,⟨[],.lend 1⟩)] [3] = some [3] := by decide +kernel
+example : Flags.Tags.constructor (block #[assign 0 (.Aggregate (.Adt 1 2 #[] none none) #[])]
+    (.Goto 3 #[])) 0 = none := by decide +kernel
+example : Flags.Tags.constructor (block #[assign 0 (.Aggregate (.Adt 1 0 #[] none none) #[])]
+    .Return) 0 = none := by decide +kernel
+
+private def testTag : List Event := [(2,⟨[],.inspect⟩),(5,⟨[],.write⟩),(5,⟨[],.copy⟩)]
+example : tagEdges 39 testTag [4,5] = some [41] := by decide +kernel
+example : tagEdges 21 testTag [4,5] = some [22] := by decide +kernel
+example : tagEdges 3 testTag [4,5] = some [22,41] := by decide +kernel
+example : tagEdges 39 ((2,⟨[],.write⟩) :: testTag) [4,5] = some [22,41] := by decide +kernel
+
+-- If a local constructor has already selected a single target,
+-- preserve the tag at that target even after the old flag is reset.
+example : tagEdges 39 ((2,⟨[],.write⟩) :: testTag) [4] = some [22] := by decide +kernel
+example : tagEdges 3 testTag [5] = some [41] := by decide +kernel
+example : tagEdges 3 testTag [7] = some [7] := by decide +kernel
+example : tagEdges 3 testTag [4,7] = some [4,7] := by decide +kernel
+
+-- A drop of another local preserves private flags, including on the
+-- synthetic return edge. A borrow of the flag itself disables refinement.
+example : Flags.candidates maybe = [4] := by decide +kernel
+example : Flags.refined maybe [4] 18 (fun _ => some ([],[4])) 41 = some ([],[40]) :=
+  by decide +kernel
+example : Flags.refined maybe [4] 18 (fun _ => some ([],[4])) 42 = some ([],[40]) :=
+  by decide +kernel
+
+private def exposed := {maybe with body := {maybe.body with
+  basicBlocks := maybe.body.basicBlocks.push
+    (block #[assign 3 (.RawPtr .Mut ⟨4,#[]⟩)] .Return)}}
+
+example : Flags.candidates exposed = [] := by decide +kernel
+example : Flags.refined exposed [4] 21 (fun _ => some ([],[4])) 47 = some ([],[4]) :=
+  by decide +kernel
+
+private def combined :=
+  {discriminant with body := {discriminant.body with
+    basicBlocks := discriminant.body.basicBlocks.set! 4 (block #[] (switch 4 1 2))}}
+
+private def joint (flags : List Nat) (i : Nat) (events : List Event) (edges : List Nat) :=
+  (Flags.refined combined flags 18 (fun _ => some (events,edges)) i).map Prod.snd
+
+-- A constructor and a flag assignment in the same row establish both
+-- facts, irrespective of the digit order in the path index.
+example : joint [4,0] 1 [(2,⟨[],.write⟩)] [3] = some [129] := by decide +kernel
+example : joint [0,4] 1 [(2,⟨[],.write⟩)] [3] = some [93] := by decide +kernel
+example : joint [4,0] 129 testTag [4,5] = some [131] := by decide +kernel
+-- With only the Boolean known, both variants remain possible. Each
+-- successor retains the Boolean, including across the next switch.
+example : joint [4,0] 39 testTag [4,5] = some [94,149] := by decide +kernel
+example : joint [4,0] 94 [(4,⟨[],.copy⟩)] [1,2] = some [92] := by decide +kernel
+example : joint [4,0] 4 [(4,⟨[],.copy⟩)] [1,2] = some [1,2] := by decide +kernel
+-- Adding a tag must never make an exposed Boolean private.
+example : Flags.refined exposed [4,0] 21 (fun _ => some ([],[4])) 47 = some ([],[4]) :=
+  by decide +kernel
+
+private def flagField : Place := ⟨1,#[.Deref,.Downcast none 1,.Field 0 1]⟩
+
+private def fieldConstant (v : Nat) : Statement :=
+  Statement.mk ⟨⟨0⟩,0⟩
+    (.Assign flagField (.Use (.Constant ⟨⟨0⟩,none,.Val (.Scalar (.Int v 1)) 1⟩) .Yes))
+
+private def projectedWith (writes : Array Statement) : Rust.MIR.Function :=
+  let test := TerminatorKind.SwitchInt (.Copy flagField) ⟨#[.Case 0 2],3⟩
+  ⟨"field",0,#[.unit,.bool,.aggregate .option [1],.ref .Mut 2],
+    ⟨.Runtime .Optimized,1,none,#[0,3],
+      #[block writes (.Goto 1 #[]),block #[] test,block #[] .Return,block #[] .Return]⟩,#[]⟩
+
+private def projected := projectedWith #[fieldConstant 1]
+
+private def flagPath : Path := .behind :: .right :: field 0
+
+private def projectedEdges (j : Nat) (xs : List Event) (ns : List Nat := [2,3]) :=
+  (Flags.refined projected [3] 12 (fun _ => some (xs,ns)) j).map Prod.snd
+
+-- The field on the first edge is known true. The same switch with
+-- an unknown value, a changed parent or no matching read keeps both
+-- exits. A sibling write leaves the recorded field intact.
+example : Flags.projectedFlags projected = [3] := by decide +kernel
+example : projectedEdges 0 [(0,⟨flagPath,.write⟩)] [1] = some [25] := by decide +kernel
+example : projectedEdges 25 [(0,⟨flagPath,.copy⟩)] = some [27] := by decide +kernel
+example : projectedEdges 1 [(0,⟨flagPath,.copy⟩)] = some [2,3] := by decide +kernel
+example : projectedEdges 25 [] = some [26,27] := by decide +kernel
+example : projectedEdges 25 [(0,⟨[.behind],.write⟩),(0,⟨flagPath,.copy⟩)] = some [2,3] :=
+  by decide +kernel
+example : projectedEdges 25 [(0,⟨flagPath,.lend 7⟩),(0,⟨flagPath,.copy⟩)] = some [2,3] :=
+  by decide +kernel
+example : projectedEdges 25 [(0,⟨.behind :: .right :: field 1,.write⟩),(0,⟨flagPath,.copy⟩)] =
+    some [27] := by decide +kernel
+
+-- An entry proposal applies only to the named test, and a reaching
+-- store overrides the proposed value. The dispatcher checks whether
+-- the corresponding input and edge evidence is actually available.
+private def proposed (bit : Bool) (row : Nat) (read := true) :=
+  let flags := [Flags.excluding projected 3 bit]
+  let xs : List Event := if read then [(0,⟨flagPath,.copy⟩)] else []
+  (Flags.refined projected flags 12 (fun _ => some (xs,[2,3])) row).map Prod.snd
+
+example : proposed true 1 = some [2] := by decide +kernel
+example : proposed false 1 = some [3] := by decide +kernel
+example : proposed true 25 = some [27] := by decide +kernel
+example : proposed false 13 = some [14] := by decide +kernel
+example : proposed true 1 false = some [2,3] := by decide +kernel
+
+-- A parent write cannot reset the flag to the entry condition.
+example : Flags.refined projected [Flags.excluding projected 3 true] 12
+    (fun _ => some ([(0,⟨[.behind],.write⟩),(0,⟨flagPath,.copy⟩)],[2,3])) 25 = none :=
+  by decide +kernel
+
+example : Flags.refined projected [Flags.excluding projected 3 true] 12
+    (fun _ => some ([(0,⟨[.behind],.write⟩),(0,⟨flagPath,.copy⟩)],[2,3])) 1 = none :=
+  by decide +kernel
+example : Flags.refined projected [Flags.excluding projected 3 true] 12
+    (fun _ => some ([(0,⟨[],.write⟩),(0,⟨flagPath,.copy⟩)],[2,3])) 1 =
+      some ([(0,⟨[],.write⟩),(0,⟨flagPath,.copy⟩)],[2]) := by decide +kernel
+
+-- Repeated constant stores use the final value only when all of the
+-- overlapping changes match. An unmatched write or loan loses the fact.
+private def twice (a b : Nat) (xs : List Event) :=
+  let m := projectedWith #[fieldConstant a,fieldConstant b]
+  Flags.fieldStep m 0 (0,flagPath) (some true) xs
+
+private def fieldChange : Event := (0,⟨flagPath,.write⟩)
+
+example : twice 1 0 [fieldChange,fieldChange] = some false := by decide +kernel
+example : twice 0 1 [fieldChange,fieldChange] = some true := by decide +kernel
+example : twice 0 1 [fieldChange] = none := by decide +kernel
+example : twice 1 0 [fieldChange,fieldChange,fieldChange] = none := by decide +kernel
+example : twice 0 1 [fieldChange,(0,⟨[.behind],.write⟩)] = none := by decide +kernel
+example : twice 1 0 [fieldChange,(0,⟨flagPath,.lend 3⟩)] = none := by decide +kernel
+example : twice 1 2 [fieldChange,fieldChange] = none := by decide +kernel
 
 def facts (_ : Nat) : BorrowEvidence where
   permissions i _ := ⟨i = 1 ∨ i = 4,i = 4⟩
@@ -127,12 +276,15 @@ private theorem aligned (b) (h : b ∈ live)
     · simp [plan,start,keep,skip,testFlag,drop,ret]
 
 private theorem allowed (b) (h : b ∈ live) (env : Environment) (s) (mem : s ∈ plan b)
-    : AllowedAt p.metadata 2 env s := by
+    : JointStep p.metadata 2 env s := by
+  have groups : p.metadata.storageGroups = [] := by decide +kernel
   simp [live] at h
   rcases h with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;>
     simp [plan,start,keep,skip,testFlag,drop,ret] at mem
   all_goals repeat' (apply Or.elim mem <;> clear mem <;> intro mem)
-  all_goals subst s; exact ⟨rfl,trivial⟩
+  all_goals
+    subst s
+    exact jointStep_iff.mpr ⟨⟨rfl,trivial⟩,by simp [CompatibleStorage,groups],fun _ => rfl⟩
 
 private theorem place (b) (h : b ∈ live) (i : Nat) (lt : i < 5)
     : AcceptsFrom (p.metadata.permissions i) (decide (i < 2))
@@ -213,5 +365,37 @@ theorem untracked : ¬ LinkedCrateCoverage #[maybe] coarse := by
     after_move s f (fun i => onLocal i trace) ⟨_,bad,fun _ _ => rfl⟩ safe 0
       (Nat.lt_of_lt_of_le (show 0 < maybe.body.locals.size by decide) bound) [] [⟨[],.move⟩] ⟨[],.move⟩ [] rfl rfl
   contradiction
+
+-- The tag of an inline enum has its own path, past the final
+-- variant. Keep all address reads, including a pointer register.
+private def tagged : Rust.MIR.Function :=
+  ⟨"tag",0,#[.unit,.aggregate .option [0],.aggregate (.tuple 1) [1]],
+    ⟨.Runtime .Optimized,0,none,#[0,2],#[]⟩,#[]⟩
+
+private def selectTag (i : Nat) (path : Path) (a : Access) :=
+  projectedTag tagged ⟨1,#[.Field i 1]⟩ [(3,⟨[],.copy⟩),(1,⟨path,a⟩)]
+
+example : selectTag 0 (field 0) .inspect =
+    [(3,⟨[],.copy⟩),(1,⟨field 0 ++ [.right,.right],.inspect⟩)] := by decide +kernel
+example : selectTag 1 (field 0) .inspect =
+    [(3,⟨[],.copy⟩),(1,⟨field 0,.inspect⟩)] := by decide +kernel
+example : selectTag 0 (field 0) .move =
+    [(3,⟨[],.copy⟩),(1,⟨field 0,.move⟩)] := by decide +kernel
+example : selectTag 0 [.behind] .inspect =
+    [(3,⟨[],.copy⟩),(1,⟨[.behind],.inspect⟩)] := by decide +kernel
+
+-- Two branches share one successor. Key 7 reaches every arm of
+-- both branches. Key 8 reaches only the first pair, so retaining
+-- it on either of those arms would schedule a spurious end.
+private def arriving (j : Nat) : Option (List Rattle.Typing.Key) := do
+  let rows : List (Nat × List Step × List Nat) := [
+    (0,[.borrow ⟨0,1,7,[],false⟩],[1,2]),
+    (1,[.borrow ⟨2,3,8,[],false⟩],[3,4]),
+    (2,[],[4,5]), (3,[],[]), (4,[],[]), (5,[],[])]
+  let groups := LoanPaths.branchGroups (rows.map (·.2.2))
+  let known ← LoanPaths.arrivals [] rows groups 8
+  return (← known[j]?).map (·.key)
+
+example : [3,4,5].map arriving = [some [7],some [7],some [7]] := by decide +kernel
 
 end Tests.Rust.Flags

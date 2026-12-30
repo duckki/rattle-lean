@@ -69,41 +69,41 @@ private theorem moveAllowed (first : Bool) : CanRoute src entry (moveBox first) 
     simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
     rcases mem with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩
     · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,[]),true,
-        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,⟨rfl,by simp [inputOrigin]⟩,
         by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨0,by cases first <;> rfl,.refl _⟩,
         fun _ => by cases first <;> decide⟩
     · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,leaf),true,
-        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,⟨rfl,by simp [inputOrigin]⟩,
         by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨1,by cases first <;> rfl,.refl _⟩,
         fun _ => by cases first <;> decide⟩
     · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by cases first <;> decide,inputOrigin (chosenArg first,child),true,
-        by cases first <;> with_unfolding_all rfl,⟨rfl,by simp [inputOrigin]⟩,
+        by cases first <;> decide +kernel,⟨rfl,by simp [inputOrigin]⟩,
         by cases first <;> decide +kernel,by cases first <;> decide +kernel,⟨1,by cases first <;> rfl,.refl _⟩,
         fun _ => by cases first <;> decide⟩
 
 private theorem issues (first : Bool) : CanIssue src (transferred first) nodeLoan := by
   refine ⟨rfl,by decide,by decide +kernel,⟨?_,trivial⟩,?_⟩
-  · exact ⟨inputOrigin (chosenArg first,[]),true,by cases first <;> with_unfolding_all rfl,
+  · exact ⟨inputOrigin (chosenArg first,[]),true,by cases first <;> decide +kernel,
       ⟨rfl,by simp [inputOrigin]⟩,by decide +kernel,id⟩
-  · cases first <;> with_unfolding_all exact ⟨0,rfl,.declared ⟨rfl,rfl⟩⟩
+  · cases first <;> exact ⟨0,by decide +kernel,.declared ⟨rfl,rfl⟩⟩
 
 private def viewed (first : Bool) := issue (transferred first) nodeLoan false
 
 private theorem issuesLeaf (first : Bool) : CanIssue src (viewed first) leafLoan := by
   refine ⟨rfl,by decide,by decide +kernel,⟨?_,trivial⟩,?_⟩
   · refine ⟨⟨some (.input (chosenArg first,[])),[18],true⟩,true,
-      by cases first <;> with_unfolding_all rfl,⟨rfl,?_⟩,by decide +kernel,id⟩
+      by cases first <;> decide +kernel,⟨rfl,?_⟩,by decide +kernel,id⟩
     intro k mem
     obtain rfl := List.mem_singleton.mp mem
     exact ⟨nodeLoan,rfl⟩
-  · cases first <;> with_unfolding_all exact ⟨0,rfl,.declared ⟨rfl,rfl⟩⟩
+  · cases first <;> exact ⟨0,by decide +kernel,.declared ⟨rfl,rfl⟩⟩
 
 theorem either_receiver_can_be_reborrowed (first : Bool)
     : Follows src fn entry [.route (moveBox first),.borrow nodeLoan,.borrow leafLoan]
       ∧ (issue (viewed first) leafLoan false).lookup (7,[.behind])
         = some (inputOrigin (chosenArg first,leaf)) := by
   exact ⟨⟨moveAllowed first,issues first,issuesLeaf first,trivial⟩,
-    by cases first <;> with_unfolding_all rfl⟩
+    by cases first <;> decide +kernel⟩
 
 private def families := ((routeInput mir).map Prod.snd).getD []
 

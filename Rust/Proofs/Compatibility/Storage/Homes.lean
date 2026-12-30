@@ -41,9 +41,9 @@ def extend (D : Declarations) (base : Local → Pointer)
   ∗ allocation C .stack p (layout_for D c).size
   ∗ slots sources init
 
-theorem Installed.stack {i a c p} (haveSlots : Installed D base homes slots l)
-    (constant : LocalTo homes slots)
-    (fresh : ∀ j b d, (j,b,d) ∈ homes → i ≠ j)
+theorem Installed.stack {i a c p} {tracked : Homes} (haveSlots : Installed D base homes slots l)
+    (included : homes ⊆ tracked) (constant : LocalTo tracked slots)
+    (fresh : ∀ j b d, (j,b,d) ∈ tracked → i ≠ j)
     (keep : Preserves homes a)
     (bounds : 0 < p.address ∧ p.address + (layout_for D c).size < address_space D.target)
     : Installed D base ((i,a,c) :: homes) (extend D base slots i c p)
@@ -70,8 +70,8 @@ theorem Installed.stack {i a c p} (haveSlots : Installed D base homes slots l)
   · rw [extend,before]; ac_rfl
   · intro o
     rw [extend,after,
-      show replace sources j o i = sources i by simp [replace,fresh _ _ _ old],
-      show Transfers.set init j i = init i by simp [Transfers.set,fresh _ _ _ old]]
+      show replace sources j o i = sources i by simp [replace,fresh _ _ _ (included old)],
+      show Transfers.set init j i = init i by simp [Transfers.set,fresh _ _ _ (included old)]]
     ac_rfl
 
 end Rust.Storage

@@ -1,14 +1,66 @@
 -- Local: Shared proofs for linear access graphs with optional bounds checks.
 import Rust.Proofs.BorrowSafety.Function
+import Rust.Proofs.Coverage.FlowGraph
+import Rust.Proofs.Coverage.Diagnostics
 
 namespace Tests.Rust.Bounds
 open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
 open Rattle.Language (Function local_types)
 
+open Rust.Coverage in
+private theorem checkedInputs {src : Source} {P : Prop}
+    {test : Option (Origins.Derived src P)} {inputs : List Nat}
+    (ok : test.map Origins.Derived.inputs = some inputs)
+    (bounds : ∀ i ∈ inputs, src.outlivesResult i) : P := by
+  obtain ⟨proof,_,eq⟩ := Option.map_eq_some_iff.mp ok
+  exact proof.proof (fun i mem => bounds i (by rw [← eq]; exact mem))
+
+open Rust.Coverage in
+/-- Infer a proposed schedule from projected events and prove it on the whole graph. -/
+theorem checkedBody {src : Source} {fn : Function} (p : Modes)
+    (perm : src.permissions = permissions p) (inputs : List Nat)
+    (ok : (FlowCheck.check src fn p perm 32).map Origins.Derived.inputs = some inputs)
+    (bounds : ∀ i ∈ inputs, src.outlivesResult i) :
+    Rust.BorrowSafe src fn :=
+  checkedInputs ok bounds
+
+/-- The source checker only uses the number of parameters and registers.
+    Separate that proof from evaluating and comparing a large linked body. -/
+def frame (arity variables : Nat) : Function :=
+  ⟨⟨0,[]⟩,List.replicate arity .unit,.unit,List.replicate variables .unit,.skip⟩
+
+open Rust.Translation in
+theorem checkedLink (e : BorrowEvidence) (c : Rust.MIR.Crate) (i arity variables : Nat)
+    (layout : (linkedFunction c i).map (fun f => (f.parameters.length,f.variables.length)) =
+      some (arity,variables))
+    (checked : Rust.BorrowSafe (e.source c i (some (frame arity variables))) (frame arity variables)) :
+    ∃ f, linkedFunction c i = some f ∧ Rust.BorrowSafe (e.source c i) f := by
+  obtain ⟨f,linked,sizes⟩ := Option.map_eq_some_iff.mp layout
+  obtain ⟨rfl,rfl⟩ := Prod.mk.inj sizes
+  refine ⟨f,linked,(bound_projection_iff _ _ _).mpr ⟨linked,?_⟩⟩
+  have body := ((bound_projection_iff _ _ _).mp checked).2
+  simpa only [frame,local_types,List.length_append,List.length_replicate] using body
+
+open Rust.Coverage in
+/-- Replay a proposed schedule on the actual source graph. The list is the
+    complete set of result-lifetime obligations produced by the checker. -/
+theorem checkedPlan {src : Source} {fn : Function} (p : Modes)
+    (perm : src.permissions = permissions p) (plan : LoanPaths.Plan) (inputs : List Nat)
+    (ok : (FlowCheck.confirm src fn p perm 32 plan).map Origins.Derived.inputs = some inputs)
+    (bounds : ∀ i ∈ inputs, src.outlivesResult i) :
+    Rust.BorrowSafe src fn :=
+  checkedInputs ok bounds
+
+/-- Check the full simultaneous transfer, including every installed component. -/
+theorem checkedTransfer {src : Source} {env : Environment} {r : Route}
+    (ok : (Rust.Coverage.Origins.transfer src env r).isSome = true) :
+    CanRoute src env r :=
+  ((Rust.Coverage.Origins.transfer src env r).get ok).down
+
 theorem entryVia {src : Source} {n} {s : Slot} {m : Bool}
     (bound : s.1 < n) (kind : src.kind s = some m)
     : ViaSlot src (initialAt src n) s m :=
-  ⟨⟨some (.input s),[],true⟩,m,by simp [initialAt,bound,kind],⟨rfl,by simp⟩,kind,id⟩
+  ⟨⟨some (.input s),[],true⟩,m,by simp [initialAt,bound,kind],⟨rfl,by simp⟩,Source.accessKind_of_kind kind,id⟩
 
 theorem entryOperand {src : Source} {n i : Nat} {move : Bool} (bound : i < n)
     (kinds : ∀ item ∈ src.components (i,[]), src.kind item.1 = some item.2)
@@ -23,7 +75,8 @@ theorem entryOperand {src : Source} {n i : Nat} {move : Bool} (bound : i < n)
     have kind := kinds item h
     have via := entryVia (by change item.1.1 < n; rw [← shape.1]; exact bound) kind
     obtain ⟨o,_,get,ready,_,_⟩ := via
-    exact ⟨⟨o,item.2,get,ready,kind,fun h => by contradiction⟩,copy item h⟩
+    simp only [initialAt_inactive,Bool.false_eq_true,ite_false]
+    exact ⟨⟨o,item.2,get,ready,Source.accessKind_of_kind kind,fun h => by contradiction⟩,copy item h⟩
   · exact (ite_eq_right contains).mpr ⟨Bool.eq_false_iff.mpr contains,trivial⟩
 
 private def blocks (xs ys : List Step) : Graph Step
@@ -108,10 +161,13 @@ theorem line {a b c : List Step} {js ks : List Nat} {s : Source} {f : Function}
         | stop row sub => cases row; exact sub.trans (by simp)
         | edge row mem => cases row; contradiction
 
-def scalarCheck (src : Source) : Step → Bool
-  | .read i p false => !src.contains i p && !p.contains .behind
+private def scalarAccess (src : Source) : Step → Bool
+  | .read i p false | .header i p => !src.contains i p && !p.contains .behind
   | .write i [] => !src.contains i []
   | _ => false
+
+def scalarCheck (src : Source) (x : Step) : Bool :=
+  src.storageGroups.isEmpty && scalarAccess src x
 
 private theorem noDeref {src : Source} {env : Environment} {i p} (pure : .behind ∉ p)
     : Through src env i false [] p := by
@@ -126,32 +182,76 @@ private theorem noDeref {src : Source} {env : Environment} {i p} (pure : .behind
         · exact False.elim (pure (.head _))
   exact check _ _ pure
 
-theorem scalarChecks {src : Source} {f : Function} (env : Environment) (xs : List Step)
-    (ok : xs.all (scalarCheck src))
-    : Follows src f env xs ∧ xs.foldl Flow.update env = env := by
-  induction xs with
-  | nil => exact ⟨trivial,rfl⟩
+private theorem scalarOperand {src : Source} {env : Environment} {i p move}
+    (ok : (!src.contains i p && !p.contains .behind) = true)
+    : OperandOk src env ⟨(i,p),move⟩ := by
+  obtain ⟨raw,path⟩ := Bool.and_eq_true_iff.mp ok
+  have scalar : src.contains i p = false := by simpa using raw
+  have noPointer : .behind ∉ p := by simpa using path
+  exact (ite_eq_right (by simp [scalar])).mpr ⟨scalar,noDeref noPointer⟩
+
+private theorem write_unchanged {env : Environment} (i p)
+    (complete : env.holes = []) (noRecent : env.recent = none) (noRenewals : env.renewals = [])
+    : Flow.update env (.write i p) = env := by
+  have lookup : renew env i p = env.lookup := by
+    funext slot
+    simp [renew,noRenewals]
+  have holes : (if p.isEmpty then detach i env.holes else fill (i,p) env.holes) = env.holes := by
+    rw [complete]
+    cases p <;> rfl
+  unfold Flow.update
+  rw [lookup,holes,← noRecent]
+
+-- Scalar bounds checks can run with live loans. Their writes may clear `recent`.
+theorem scalarFollows {src : Source} {f : Function} (env : Environment) (xs : List Step)
+    (ok : xs.all (scalarCheck src)) (opened : env.scope.isSome = true := by rfl)
+    : Follows src f env xs := by
+  induction xs generalizing env with
+  | nil => trivial
   | cons e xs ih =>
       obtain ⟨use,rest⟩ := Bool.and_eq_true_iff.mp ok
+      rw [scalarCheck,Bool.and_eq_true] at use
+      obtain ⟨plain,use⟩ := use
+      have storage : CompatibleStorage src.storageGroups env.active e := by
+        simp [CompatibleStorage,List.isEmpty_iff.mp plain]
       cases e <;> try contradiction
       case read i p m =>
         cases m <;> try contradiction
-        obtain ⟨raw,path⟩ := Bool.and_eq_true_iff.mp use
-        have scalar : src.contains i p = false := by simpa using raw
-        have noPointer : .behind ∉ p := by simpa using path
-        exact ⟨
-          ⟨
-            (ite_eq_right (by simp [scalar])).mpr ⟨scalar,noDeref noPointer⟩,(ih rest).1
-          ⟩,(ih rest).2
-        ⟩
+        have access : AllowedAt src f.parameters.length env (.read i p false) :=
+          scalarOperand use
+        exact ⟨joint_of_open opened access storage,ih _ rest opened⟩
+      case header i p =>
+        have access : AllowedAt src f.parameters.length env (.header i p) := scalarOperand use
+        exact ⟨joint_of_open opened access storage,ih _ rest opened⟩
       case write i p =>
         cases p <;> try contradiction
-        exact ⟨⟨⟨by simpa [scalarCheck] using use,trivial⟩,(ih rest).1⟩,(ih rest).2⟩
+        exact ⟨
+          joint_of_open opened ⟨by simpa [scalarAccess] using use,trivial⟩ storage,
+          ih _ rest opened
+        ⟩
+
+theorem scalarChecks {src : Source} {f : Function} (env : Environment) (xs : List Step)
+    (ok : xs.all (scalarCheck src)) (complete : env.holes = [] := by rfl)
+    (noRecent : env.recent = none := by rfl) (noRenewals : env.renewals = [] := by rfl)
+    (opened : env.scope.isSome = true := by rfl)
+    : Follows src f env xs ∧ xs.foldl Flow.update env = env := by
+  refine ⟨scalarFollows env xs ok opened,?_⟩
+  induction xs with
+  | nil => rfl
+  | cons e xs ih =>
+      obtain ⟨use,rest⟩ := Bool.and_eq_true_iff.mp ok
+      have access := (Bool.and_eq_true_iff.mp use).2
+      cases e <;> try contradiction
+      case read i p m => cases m <;> first | exact ih rest | contradiction
+      case header => exact ih rest
+      case write i p =>
+        rw [List.foldl_cons,write_unchanged i p complete noRecent noRenewals]
+        exact ih rest
 
 def typedUse (copying mutable : Path → Bool) (u : Use) : Bool :=
   match u.action with
   | .copy => copying u.path
-  | .write | .destroy | .lend _ => mutable u.path
+  | .write | .destroy | .lend _ | .retain _ => mutable u.path
   | .move => !u.path.contains .behind
   | _ => true
 
@@ -163,7 +263,7 @@ private theorem typedByCheck {copying mutable : Path → Bool} (u : Use)
 
 private def simpleTrace : List Use → Bool
   | [] | [_] => true
-  | u :: v :: rest => (u.action matches .copy | .inspect) && simpleTrace (v :: rest)
+  | u :: v :: rest => (u.action matches .copy | .inspect | .header) && simpleTrace (v :: rest)
 
 private theorem acceptsSimple {copying mutable : Path → Bool} (xs : List Use)
     (simple : simpleTrace xs) (typed : ∀ u ∈ xs, Typed (fun p => ⟨copying p,mutable p⟩) u)
@@ -198,36 +298,45 @@ theorem checkedLocal {copying mutable : Path → Bool} {ready : Bool} {uses : Li
       exact acceptsSimple xs simple (fun u m =>
         typedByCheck u (List.all_eq_true.mp typed u m))
 
-def observes (e : Event) : Bool := e.2.action matches .copy | .inspect | .write
+def observes (e : Event) : Bool := e.2.action matches .copy | .inspect | .header | .write
 
--- A checked sequence of ordinary reads and scalar writes leaves the
--- initial origins intact. The fixed empty route table excludes transfers.
+-- With no loans, holes or renewable addresses, these observations preserve
+-- the environment. The empty routing table excludes transfers.
 theorem observations_unchanged {s : Source} {f : Function} {env : Environment}
     {xs : List Step} {offset : Nat} (flow : Follows s f env xs)
     (events : (xs.flatMap Step.source).all observes) (routes : routing xs offset = [])
-    (empty : ∀ k, env.active k = none)
+    (empty : ∀ k, env.active k = none) (complete : env.holes = [] := by rfl)
+    (noRecent : env.recent = none := by rfl) (noRenewals : env.renewals = [] := by rfl)
     : xs.foldl Flow.update env = env := by
   induction xs generalizing offset with
   | nil => rfl
   | cons e xs ih =>
       cases e with
-      | write | inspect =>
+      | write i p =>
+          have following := flow.2
+          rw [write_unchanged i p complete noRecent noRenewals] at following
+          rw [List.foldl_cons,write_unchanged i p complete noRecent noRenewals]
+          exact ih (offset := offset + 1) following (Bool.and_eq_true_iff.mp events).2 routes
+      | inspect | header =>
           exact ih (offset := offset + 1) flow.2 (Bool.and_eq_true_iff.mp events).2 routes
       | read i p m =>
           cases m
           · exact ih (offset := offset + 1) flow.2 (Bool.and_eq_true_iff.mp events).2 routes
           · contradiction
       | finish _ k =>
-          obtain ⟨_,_,active,_⟩ := flow.1
+          obtain ⟨_,_,active,_⟩ := flow.valid
           rw [empty] at active
           contradiction
-      | activate a =>
-          have active := flow.1.1
+      | activate a | retain a =>
+          have active := flow.valid.1
           change env.active a.key = _ at active
           rw [empty] at active
           contradiction
       | route => contradiction
-      | borrow a | borrowField a _ _ =>
+      | borrowProduct a pre _ =>
+          cases pre <;> cases m : a.mutable <;>
+            simp [Step.source,Step.events,Loan.issue,observes,m] at events
+      | borrow a | borrowParts a _ _ | borrowField a _ _ =>
           cases m : a.mutable <;> simp [Step.source,Step.events,Loan.issue,observes,m] at events
       | _ => contradiction
 

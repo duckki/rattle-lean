@@ -64,7 +64,22 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
   let fs := (← read).functions
   match target with
   | .direct id ts =>
-      let f ← getAt fs id
+      if (← get).imports.contains id then
+        unless ts.isEmpty do throw "import expects an instantiated signature"
+        let params ← operands.mapM fun a => ty a.2
+        let destination ← placeTy p
+        let result ← ty destination
+        let entry ←
+          if recover then do
+            let some i := (← get).workers.idxOf? id | throw "missing reporting import"
+            pure (Translation.workerBase fs + i)
+          else pure id
+        let output ← if recover then outcomeTy result else pure result
+        modify fun s => {s with used :=
+          ⟨id,entry,params,output,some destination,
+            match p with | ⟨i,#[]⟩ => some i | _ => none⟩ :: s.used}
+        return ← directCall p id [] xs recover
+      let f ← getAt fs id "functions"
       unless f.parameters == ts.length && f.body.argumentCount == xs.length do
         throw "wrong call arity"
       return ← directCall p id (← substitution id ts) xs recover
@@ -213,7 +228,7 @@ def preparedCall (p : Place) (target : Nat ⊕ MIR.Callee) (operands : List Argu
         return some dest
       callInto p (.method receiver trait slot actual) xs
   | .closure id ts =>
-      let f ← getAt fs id
+      let f ← getAt fs id "functions"
       let [(receiver,_),(tuple,t)] := operands | throw "closure arguments"
       let fields ←
         match ← srcTy t with

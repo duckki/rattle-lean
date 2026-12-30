@@ -1,6 +1,7 @@
 -- Local: Lower terminators, unwind edges, panic reports and tail calls to typed control flow.
 module
 
+public import Rust.Translation.Emit.Singletons
 public import Rust.Translation.Emit.Calls
 public import Rust.Translation.Emit.Drops
 
@@ -57,6 +58,10 @@ def terminator (endOfBlock : TerminatorKind) : M Unit := do
   | .Return =>
       if (← get).cleanup then throw "return in cleanup"
       let result ← slotTy 0
+      let f := (← read).source
+      if Translation.elidedResult f then
+        let constructed ← singletonValue (f.types.size + 1) result
+        write ⟨0,#[]⟩ (fun v => .assign v constructed)
       let value ←
         if (← srcTy result) matches .unit then
           pure (Rattle.Typed.Operand.constant (← ty result) 0)

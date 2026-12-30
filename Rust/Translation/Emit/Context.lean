@@ -11,6 +11,27 @@ namespace Rust.Translation
 open Miri.MIR
 open Rattle.Language (Ty TypeDefinition default_repr)
 
+/-- A bare chain of one-field wrappers has no prefix displacement
+    in the nominal product representation. -/
+def tailPlace (f : MIR.Function) (p : Place) (endTy : TyId) (exclusive : Bool) : Option Place := do
+  let .Deref :: fields := p.projection.toList | none
+  guard (!fields.isEmpty)
+  let .ref kind pointee ← f.types[← f.body.locals[p.localId]?]? | none
+  guard (!exclusive || kind == .Mut)
+  let mut t := pointee
+  for step in fields do
+    let .Field 0 next := step | none
+    let .aggregate (.adt _ [1]) [u] ← f.types[t]? | none
+    guard (next == u)
+    t := u
+  guard (t == endTy)
+  return ⟨p.localId,#[]⟩
+
+/-- Only the actual wide tail can reuse the original header. -/
+def tailHeader (f : MIR.Function) (p : Place) (endTy : TyId) (exclusive : Bool) : Option Place := do
+  guard (f.types[endTy]? matches some (.slice _) | some (.dynamic ..))
+  tailPlace f p endTy exclusive
+
 -- Ordinary Rattle type declarations. Each tuple field is a type parameter.
 def tupleDef (arity : Nat) : TypeDefinition :=
   ⟨⟨arity, []⟩, [(List.range arity).map Ty.generic], default_repr, false⟩
@@ -98,15 +119,15 @@ structure Context where
 abbrev WithContext (σ : Type) := ReaderT Context (StateT σ (Except String))
 variable {σ : Type}
 
-def getAt {α : Type} (xs : Array α) (i : Nat) : WithContext σ α := do
-  let some x := xs[i]? | throw s!"invalid index {i} in table of size {xs.size}"
+def getAt {α : Type} (xs : Array α) (i : Nat) (table : String := "table") : WithContext σ α := do
+  let some x := xs[i]? | throw s!"invalid index {i} in {table} of size {xs.size}"
   return x
 
 def srcTy (i : TyId) : WithContext σ MIR.Ty := do
-  getAt (← read).source.types i
+  return (← getAt (← read).source.types i "source types").withoutPointerValidity
 
 def slotTy (i : LocalId) : WithContext σ TyId := do
-  getAt (← read).source.body.locals i
+  getAt (← read).source.body.locals i "local types"
 
 -- MIR _0 is the result. Rattle numbers the parameters from zero.
 def reg (i : Nat) : WithContext σ Nat := do
@@ -175,6 +196,7 @@ def placeTy (p : Place) : WithContext σ TyId := do
   return t
 
 def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
+    (imports : List (Nat × Nat) := [])
     : WithContext σ Nat := do
   match kind, ← srcTy dest with
   -- User ascriptions are indices into rustc debug metadata. Only the active union field affects construction.
@@ -187,12 +209,15 @@ def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
       unless n == count do
         throw "bad aggregate arity"
       pure 0
-  | .Coroutine id #[], .aggregate (.frame body n _) _
+  -- The instantiated frame records the types of its captures and saved
+  -- slots. Emission checks the operands against those declarations.
+  | .Coroutine id _, .aggregate (.frame body n _) _
   | .CoroutineClosure id _, .aggregate (.closure body n _) _
   | .Closure id _, .aggregate (.closure body n _) _ => do
       unless id == body && n == count do
         throw "inconsistent closure or coroutine"
-      let _ ← getAt (← read).functions id
+      if (imports.lookup id).isNone then
+        let _ ← getAt (← read).functions id "functions"
       pure 0
   | .RawPtr .., _ => throw "raw pointer construction requires data and metadata"
   | .Adt .., _
@@ -204,6 +229,7 @@ def aggregateTag (dest : TyId) (kind : AggregateKind) (count : Nat)
 
 -- Dereferencing a reference needs only the pointee's address.
 def planStorage (body : Miri.MIR.Body) (reserve : LocalId → WithContext σ Unit)
+    (releaseByValue : Bool := false)
     : WithContext σ Unit := do
   let address :=
     fun (p : Place) (borrow : Bool) => do
@@ -228,7 +254,14 @@ def planStorage (body : Miri.MIR.Body) (reserve : LocalId → WithContext σ Uni
         if let .RawPtr _ q := rhs then address q true
     match b.terminator.kind with
     | .Call _ _ p .. => address p false
-    | .Drop p .. => address p true
+    | .Drop p .. =>
+        -- An imported release moves the entire owner into an argument.
+        -- It observes the allocation, but never takes the address of
+        -- the register holding the owner. Other uses can still force a
+        -- spill, including taking a reference to the owner itself.
+        if releaseByValue && p.projection.isEmpty &&
+            ((← srcTy (← slotTy p.localId)) matches .boxed _) then continue
+        address p true
     | _ => pure ()
 
 end Rust.Translation

@@ -190,7 +190,7 @@ example : ¬ Rust.Coverage.LinkedCrateCoverage RustMir.source drops := missing_s
         print("Checked static-reference coverage, byte promotions and missing call evidence against fresh MIR")
 
         lean = out / "Pointers.lean"
-        lean.write_text("import Rust.Proofs.Coverage.LinkedCrate\n" + fixture(out, "memory") + """
+        lean.write_text("import Checks.RustBounds\nimport Rust.Proofs.Coverage.LinkedCrate\n" + fixture(out, "memory") + """
 open Rust.Translation
 -- choice takes the address of a function, copies it and then moves the
 -- callee before reading the argument and writing the successful result.
@@ -199,9 +199,9 @@ example : sourceEvents RustMir.source[9] {} 3 = some
     ([(3,⟨[],.copy⟩),(4,⟨[],.write⟩),(4,⟨[],.move⟩),(1,⟨[],.copy⟩),(2,⟨[],.write⟩)],[4]) :=
   by decide +kernel
 example : routesAt RustMir.source[9] {} 3 = some [] := by decide +kernel
--- Taking a raw address of a shared referent transports its pointer.
+-- Taking the raw address observes the reference without copying its referent.
 example : sourceEvents RustMir.source[0] {} 0 = some
-    ([(0,⟨[],.copy⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) := by decide +kernel
+    ([(0,⟨[],.inspect⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) := by decide +kernel
 -- Each access through an owned pointer, including cleanup, is projected.
 example : (List.range RustMir.source[5].body.basicBlocks.size).all (fun b =>
     (sourceEvents RustMir.source[5] {} b).isSome && (routesAt RustMir.source[5] {} b).isSome) :=
@@ -221,21 +221,22 @@ example : ∃ f, linkedFunction #[RustMir.source[19]] 0 = some f ∧
 -- exchange has two mutable loans, each moved at the first call.
 example : sourceEvents RustMir.source[22] {} 2 = none := by decide +kernel
 example : routesAt RustMir.source[23] {moved := fun _ n => n == 7 || n == 8} 0 =
-    some [(7, ⟨[⟨(5,[]),true⟩,⟨(6,[]),true⟩],(4,[]),[],[],[],[]⟩)] := by decide +kernel
+    some [(7, ⟨[⟨(5,[]),true⟩,⟨(6,[]),true⟩],(4,[]),[],[],[],[],none⟩)] := by decide +kernel
 -- Try::branch transfers Some's shared reference into Continue. An early
 -- return through FromResidual leaves the success payload inactive.
 open Rust.Borrow.Places in
 example : routesAt RustMir.source[24] {} 0 = some
-    [(0,⟨[⟨(0,[]),false⟩],(2,[]),[((0,.right :: field 0),(2,field 0))],[],[],[]⟩)] :=
+    [(0,⟨[⟨(0,[]),false⟩],(2,[]),[((0,.right :: field 0),(2,field 0))],[],[],[],none⟩)] :=
   by decide +kernel
 open Rust.Borrow.Places in
 example : routesAt RustMir.source[24] {} 4 = some
-    [(0,⟨[],(1,[]),[],[],[(1,.right :: field 0)],[]⟩)] := by decide +kernel
+    [(0,⟨[],(1,[]),[],[],[(1,.right :: field 0)],[],none⟩)] := by decide +kernel
 example : (List.range RustMir.source[24].body.basicBlocks.size).all (fun b =>
     (sourceEvents RustMir.source[24] {} b).isSome && (routesAt RustMir.source[24] {} b).isSome) :=
   by decide +kernel
--- An unsafe raw dereference cannot use this value-only rule.
-example : (sourceEvents RustMir.source[1] {} 1).isNone = true := by decide +kernel
+-- Project the raw read explicitly. This gives no permission to dereference it.
+example : sourceEvents RustMir.source[1] {} 1 =
+    some ([(2,⟨[.behind],.copy⟩),(1,⟨[],.write⟩),(1,⟨[],.move⟩)],[]) := by decide +kernel
 """ + (FIXTURES / "BoxBorrow.lean.in").read_text())
         subprocess.run(["lake", "env", "lean", lean], cwd=ROOT, check=True)
         print("Checked indirect-call events and scalar Box coverage against fresh MIR")
@@ -248,7 +249,7 @@ example : (sourceEvents RustMir.source[1] {} 1).isNone = true := by decide +kern
             ("dispatch", ["DispatchBorrow"]),
         ]:
             lean = out / f"{stem}_borrow.lean"
-            lean.write_text("import Rust.Proofs.BorrowSafety.Origins\n"
+            lean.write_text("import Checks.RustBounds\nimport Rust.Proofs.BorrowSafety.Origins\n"
                             "import Rust.Proofs.BorrowSafety.Routes\n"
                             "import Rust.Proofs.Coverage.Values\n" + fixture(out, stem)
                             + "".join((FIXTURES / f"{name}.lean.in").read_text() for name in proofs))
@@ -399,7 +400,7 @@ example : sourceEvents RustMir.source[8] {} 1 =
 
 open Rust.Translation in
 example : routesAt RustMir.source[8] {} 0 =
-    some [(0,⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[]⟩)] := by decide +kernel
+    some [(0,⟨[⟨(0,[]),false⟩],(3,[]),[],[],[],[],none⟩)] := by decide +kernel
 """)
         subprocess.run(["lake", "env", "lean", identity], cwd=ROOT, check=True)
         lean = out / "Compare.lean"

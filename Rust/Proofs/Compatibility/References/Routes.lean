@@ -115,6 +115,36 @@ private theorem read_index {n : Nat} {ops : List Operand}
           exact h
       | succ n => exact ih t op slot
 
+private theorem valid_before_rebind {o : Origin} {ks dst s}
+    (valid : (o.rebind ks dst s).valid) : o.valid := by
+  unfold Origin.rebind at valid
+  split at valid
+  · exact valid
+  split at valid
+  · exact valid
+  split at valid <;> first | contradiction | exact valid
+
+private theorem valid_before_refresh {active owner before o}
+    (h : refresh active owner before = some o) (valid : o.valid) : before = some o := by
+  cases owner with
+  | none => exact h
+  | some i =>
+    obtain ⟨old,look,rfl⟩ := Option.map_eq_some_iff.mp h
+    unfold Origin.invalidate at valid ⊢
+    split at valid <;> first | contradiction | simp_all
+
+private theorem single_binding {env : Borrow.Flow.Environment} {i j : Local} {o : Origin}
+    (origin : (writeThrough env ⟨ins,(j,[]),[((i,[]),(j,[]))],req,[],[],none⟩).origins j = some o)
+    (valid : o.valid) : ∃ prior, env.origins i = some prior ∧ prior.valid := by
+  simp [Environment.origins,writeThrough,changedOwner,installedFrom,guard,failure,view,
+    Borrow.Flow.route,Route.liveSources,routedOrigin.eq_map,joinedOrigin,Route.otherInputs] at origin
+  obtain ⟨prior,old,eq⟩ := Option.bind_eq_some_iff.mp origin
+  simp only [Function.comp_apply,Option.map_some,Option.some.injEq] at eq
+  subst o
+  replace valid := valid_before_rebind valid
+  rw [(prior.protect_facts _).2.1] at valid
+  exact ⟨prior,old,valid⟩
+
 private theorem Binding.install {env : Borrow.Flow.Environment}
     (binds : Binding src starts j ops links rule next)
     (views : Views src env cap base starts l)
@@ -122,7 +152,7 @@ private theorem Binding.install {env : Borrow.Flow.Environment}
     (alias : rule.Holds D result vs v)
     : Views src (writeThrough env ⟨ins,(j,[]),links,req,[],[],none⟩) cap base next
         (Denotation.update l j v) := by
-  constructor
+  refine ⟨views.referencesOnly,?_⟩
   intro r o m origin valid ty
   by_cases same : r = j
   · subst r
@@ -130,31 +160,30 @@ private theorem Binding.install {env : Borrow.Flow.Environment}
     | value plain => simp [plain] at ty
     | @alias n i t op input dest =>
         cases Option.some.inj (dest.symm.trans ty)
-        have old : env.origins i = some o := by
-          simpa [Environment.origins,writeThrough,installedFrom,guard,failure,view,
-            Borrow.Flow.route]
-            using origin
+        obtain ⟨prior,old,valid⟩ := single_binding origin valid
         have eq := read_index read op alias
-        simpa [Denotation.update,eqb,focus,eq] using views.live i o _ old valid input
+        simpa [Denotation.update,eqb,focus,eq] using views.live i prior _ old valid input
     | @project n i a b off op input dest weaken =>
         cases Option.some.inj (dest.symm.trans ty)
-        have old : env.origins i = some o := by
-          simpa [Environment.origins,writeThrough,installedFrom,guard,failure,view,
-            Borrow.Flow.route]
-            using origin
+        obtain ⟨prior,old,valid⟩ := single_binding origin valid
         obtain ⟨p,arg,rfl⟩ := alias
         have eq := read_index read op arg
-        obtain ⟨h,owned⟩ := views.live i o _ old valid input
+        obtain ⟨h,owned⟩ := views.live i prior _ old valid input
         cases Value.ptr.inj (Option.some.inj (eq.symm.trans h))
         simp [Denotation.update,eqb,focus,offset_by,Nat.add_assoc]
         exact owned ∘ weaken
-  have old : env.origins r = some o := by
+  have old : ∃ prior, env.origins r = some prior ∧ prior.valid := by
+    simp only [Environment.origins,writeThrough] at origin
+    replace origin := valid_before_refresh origin valid
     cases binds
-    <;> simp [Environment.origins,writeThrough,installedFrom,guard,failure,view,Borrow.Flow.route,Under,Ne.symm same]
+    <;> simp [installedFrom,guard,failure,view,Borrow.Flow.route,Under,Ne.symm same]
           at origin
-    all_goals exact origin.2
+    all_goals
+      obtain ⟨prior,⟨_,look⟩,rfl⟩ := origin
+      exact ⟨prior,look,valid_before_rebind valid⟩
+  obtain ⟨prior,look,keep⟩ := old
   cases binds <;>
-    simpa [Denotation.update,eqb,focus,same] using views.live r o m old valid ty
+    simpa [Denotation.update,eqb,focus,same] using views.live r prior m look keep ty
 
 theorem Pending.route
     (pending

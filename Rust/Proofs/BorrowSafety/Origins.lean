@@ -1,7 +1,7 @@
 -- Local: Loan expiry, reference origins and lifetime bounds at return and tail calls.
 module
 
-public import Rust.BorrowSafety.Analysis.Paths
+public import Rust.Logic.BorrowSafety.Analysis.Paths
 public import Rust.Proofs.BorrowSafety.Function
 
 @[expose] public section
@@ -32,7 +32,7 @@ theorem field_issue
         ∧ next.absent dest = false
         ∧ (∀ s,
             ¬ Under dest s → next.lookup s = env.lookup s ∧ next.absent s = env.absent s)
-        ∧ ∀ src exclusive, ¬ ViaSlot src (expire next a.key) dest exclusive := by
+        ∧ ∀ k ∈ (originOf env a).keys, ∀ src exclusive, ¬ ViaSlot src (expire next k) dest exclusive := by
   intro env a head tail dest next
   have found : next.lookup dest = some (originOf env a) := by
     simp [next,dest,update,issue]
@@ -42,8 +42,7 @@ theorem field_issue
     have miss : ¬ (s.1 = a.child ∧ head :: tail <+: s.2) :=
       fun h => diff ⟨h.1.symm,h.2⟩
     simp only [next,update,issue,ite_eq_right miss,and_self]
-  · intro src
-    exact field_expiry src next dest a.key _ found (.head _)
+  · exact fun k mem src => field_expiry src next dest k _ found mem
 
 /-- A reserved borrow cannot be used via any alias carrying its key. -/
 theorem pending_loan
@@ -82,7 +81,7 @@ theorem tail_argument
         → let env := xs.foldl Borrow.Flow.update (Borrow.Flow.initial src f)
           ∀ o, env.lookup slot = some o → Ready env o ∧ ∃ root, o.root = some root := by
   intro src f g xs r slot checks path required env o found
-  have ok : CanRoute src env r := ((follows_append _ _ _ _ _).mp (checks.1.2 _ path)).2.1
+  have ok : CanRoute src env r := ((follows_append _ _ _ _ _).mp (checks.1.2 _ path)).2.valid
   rcases (ok.2.2.2.2.2.2 slot .outsideFrame required).2 with
     ⟨_,absent⟩ | ⟨w,root,look,ready,external⟩
   · cases absent.symm.trans found
@@ -104,27 +103,30 @@ theorem returned_origin
                 ∧ env.lookup slot = none)
               ∨ Escapes src f env slot := by
   intro src f g xs checks path p m slot env kind
-  have last := ((follows_append _ _ _ _ _).mp (checks.1.2 _ path)).2.1.2 p m kind
+  have last := ((follows_append _ _ _ _ _).mp (checks.1.2 _ path)).2.valid.2 p m kind
   split at last
   · rename_i absent
     exact .inl ⟨(Bool.and_eq_true_iff.mp absent).1,(Bool.and_eq_true_iff.mp absent).2,last⟩
   · exact .inr last
 
-/-- A shared result component with no permitted input lifetime has
-    a static origin on every return. Inactive payloads are excluded. -/
-theorem static_summary
-    : ∀ src f g p,
-        Checks src f g
-        → (∀ i, i < f.parameters.length → ¬ src.outlivesResult i)
-        → src.kind (f.parameters.length,p) = some false
-        → src.conditional (f.parameters.length,[]) (f.parameters.length,p) = false
-        → ReturnsStatic src f g p := by
-  intro src f g p checks noInput kind required xs path
+/-- In the absence of external result grants, a shared component
+    with no permitted input lifetime has a static origin on every
+    return. Inactive payloads are excluded. -/
+theorem static_summary (src : Source) (f : Function) (g : Graph Step) (p : Path)
+    (checks : Checks src f g) (noInput : ∀ i, i < f.parameters.length → ¬ src.outlivesResult i)
+    (kind : src.kind (f.parameters.length,p) = some false)
+    (required : src.conditional (f.parameters.length,[]) (f.parameters.length,p) = false)
+    (plain : src.resultAddresses = [] := by rfl) : ReturnsStatic src f g p := by
+  intro xs path
   rcases returned_origin _ _ _ _ checks path p false kind with
     absent | ⟨o,root,found,ready,origin,bound,allowed,_⟩
   · exact Bool.noConfusion (required.symm.trans absent.1)
   cases root with
   | input s => exact (noInput s.1 bound allowed).elim
+  | choices s _ => exact (noInput s.1 (bound _ (.head _)) (allowed _ (.head _))).elim
+  | provider key =>
+    have mem := allowed.1
+    simp [plain] at mem
   | static => exact ⟨o,found,ready,.inl origin⟩
   | fresh => exact ⟨o,found,ready,.inr origin⟩
   | thread => exact False.elim allowed
@@ -191,6 +193,16 @@ private theorem no_static_consume {m : Bool} {env : Environment} (h : NoStatic m
   · contradiction
   · exact h _ _ eq
 
+private theorem refresh_root {active owner origin o}
+    (h : refresh active owner origin = some o) : ∃ old, origin = some old ∧ o.root = old.root := by
+  cases owner with
+  | none => exact ⟨o,h,rfl⟩
+  | some i =>
+    obtain ⟨old,eq,rfl⟩ := Option.map_eq_some_iff.mp h
+    refine ⟨old,eq,?_⟩
+    unfold Origin.invalidate
+    split <;> rfl
+
 private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Environment)
     (h : NoStatic m env) (plain : ∀ n r, (n,r) ∈ routing xs k → r.lasting m = [])
     : NoStatic m (xs.foldl update env) := by
@@ -205,12 +217,38 @@ private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Env
         | _ => exact mem
       apply ih _ _ tail
       cases e with
-      | borrow a | reserve a | borrowField a _ _ => exact no_static_issue h a _ _
-      | deinit i => exact no_static_consume h _
-      | read i p move =>
+      | borrowParts a _ _ => exact no_static_issue h a false []
+      | borrow a | reserve a | borrowField a _ _ | borrowProduct a _ _ => exact no_static_issue h a _ _
+      | deinit i _ => exact no_static_consume h _
+      | write i path =>
+          intro s o eq
+          change renew env i path s = some o at eq
+          unfold renew at eq
+          split at eq
+          · cases lookup : env.lookup s with
+            | none =>
+                simp [lookup] at eq
+                cases eq
+                simp
+            | some old =>
+                simp [lookup] at eq
+                cases eq
+                exact h s o lookup
+          · exact h s o eq
+      | destroy i path =>
+          intro s o eq
+          simp only [update,destroyAt] at eq
+          split at eq
+          · contradiction
+          · exact h s o eq
+      | read i path move =>
           cases move
           · exact h
-          · exact no_static_consume h _
+          intro s o eq
+          simp only [update,destroyAt] at eq
+          split at eq
+          · contradiction
+          · exact h s o eq
       | finish i key =>
           intro s o eq
           obtain ⟨v,look,rfl⟩ := Option.map_eq_some_iff.mp eq
@@ -220,14 +258,35 @@ private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Env
           intro s o eq
           change (writeThrough env r).lookup s = some o at eq
           simp only [writeThrough] at eq
+          obtain ⟨old,eq,same⟩ := refresh_root eq
+          rw [same]
           split at eq
           · exact h _ _ eq
           let slot := (if r.writesResult then view env r.dest else id) s
-          change (route env r).lookup slot = some o at eq
+          have rhs := Option.map_eq_some_iff.mp eq
+          clear eq
+          obtain ⟨v,eq,rfl⟩ := rhs
+          simp only [Origin.rebind_root]
+          change (route env r).lookup slot = some v at eq
           simp only [Route.lasting,List.append_eq_nil_iff] at empty
           simp only [route,empty.1,List.not_mem_nil,↓reduceIte] at eq
           cases found : r.links.find? (fun pair => pair.2 == slot) with
-          | some pair => exact h _ _ (by simpa only [found] using eq)
+          | some pair =>
+              obtain ⟨t,d⟩ := pair
+              have test := List.find?_some found
+              obtain rfl : d = slot := eq_of_beq test
+              rw [found] at eq
+              obtain ⟨a,lookup,_,_,roots⟩ :=
+                routedOrigin.source eq (Route.liveSources_valid env (List.mem_of_find?_eq_some found)).1
+              constructor
+              · intro fresh
+                obtain ⟨part,source,group,_⟩ := roots _ fresh
+                cases part <;> simp [Root.group] at group
+                exact (h _ _ lookup).1 source
+              · intro no stat
+                obtain ⟨part,source,group,_⟩ := roots _ stat
+                cases part <;> simp [Root.group] at group
+                exact (h _ _ lookup).2 no source
           | none =>
               simp only [found] at eq
               by_cases result : r.underResult slot
@@ -252,14 +311,14 @@ private theorem no_static_steps {m : Bool} {k : Nat} (xs : List Step) (env : Env
 
 /-- Each unconditional reference in a returned product must independently satisfy
     its own lifetime, even when the fields have different sources. -/
-theorem component_lifetime
+theorem component_bound
     : ∀ src f,
         Rust.BorrowSafe src f
         → Returns (src.accesses f) src.returnsAt 0
         → ∀ p m,
             src.kind (f.parameters.length,p) = some m
             → src.conditional (f.parameters.length,[]) (f.parameters.length,p) = false
-            → LifetimeBound src f p m := by
+            → LifetimeBound src f p m ∨ ProviderBound src f p := by
   rintro src f ⟨g,⟨⟨reachable,start,rows⟩,flow⟩,_⟩ path p m ref required
   have contains : src.contains f.parameters.length [] := by
     cases p with
@@ -277,10 +336,21 @@ theorem component_lifetime
   have init : NoStatic m (initial src f) := by
     intro slot o eq
     simp only [initial,initialAt] at eq
-    split at eq
-    · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp eq
-      simp
-    · contradiction
+    cases h : (if slot.1 < f.parameters.length then (src.kind slot).map
+        (fun _ => Origin.mk (some (.input slot)) [] true) else none) with
+    | some v =>
+      rw [h] at eq
+      cases Option.some.inj eq
+      split at h
+      · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp h
+        simp
+      · contradiction
+    | none =>
+      rw [h] at eq
+      obtain ⟨bound,_,rfl⟩ := Option.map_eq_some_iff.mp
+        (show (src.addressOrigin f.parameters.length slot).map
+          (fun b => Origin.mk (src.bindingRoot slot b) [] true) = some o from eq)
+      cases bound <;> simp [Source.bindingRoot]
   have nextEnv {b prior xs} {env : Environment}
       (reach : Reaches (src.accesses f) b prior)
       (table : src.routes b = some (routing xs 0))
@@ -294,7 +364,7 @@ theorem component_lifetime
   suffices ∀ i, Returns (src.accesses f) src.returnsAt i → reachable i →
       ∀ prior, Reaches (src.accesses f) i prior →
       ∀ env, (NoStatic m env ∨ StaticRoute src f m) →
-        (∀ xs, PrefixOf g i xs → Follows src f env xs) → LifetimeBound src f p m from
+        (∀ xs, PrefixOf g i xs → Follows src f env xs) → LifetimeBound src f p m ∨ ProviderBound src f p from
     this 0 path start [] .entry _ (.inl init) flow
   intro i returns
   induction returns with
@@ -308,16 +378,22 @@ theorem component_lifetime
       have after := nextEnv reach table seen
       rw [eq,List.foldl_append] at after
       rw [eq,follows_append] at full
-      have esc := full.2.1.2 p m ref
+      have esc := full.2.valid.2 p m ref
       simp only [required,Bool.false_and,Bool.false_eq_true,ite_false] at esc
       obtain ⟨o,root,look,_,source,bound,allowed,fit⟩ := esc
       cases root with
       | thread => exact False.elim allowed
-      | input slot => exact .inl ⟨slot,bound,allowed,fit.primary⟩
+      | provider key => exact .inr ⟨key,bound,allowed,fit.primary⟩
+      | input slot => exact .inl (.inl ⟨slot,bound,allowed,fit.primary⟩)
+      | choices slot more =>
+        have covers : (Root.choices slot more).Covers (.input slot) := by
+          exact ⟨rfl,by simp [Root.slots]⟩
+        exact .inl (.inl ⟨slot,bound _ (.head _),allowed _ (.head _),covers.satisfies fit.primary⟩)
       | static =>
+          left
           exact .inr (after.resolve_left (fun h =>
             (h _ _ look).2 (Option.some.inj (ref.symm.trans allowed)) source))
-      | fresh => exact .inr (after.resolve_left (fun h => (h _ _ look).1 source))
+      | fresh => exact .inl (.inr (after.resolve_left (fun h => (h _ _ look).1 source)))
   | next found step _ ih =>
       intro atBlock prior reach env seen ok
       obtain ⟨xs,next,get,raw,edges,_,_,table,_⟩ := rows _ atBlock
@@ -326,31 +402,37 @@ theorem component_lifetime
       exact ih (edges _ step) _ (.edge reach found step) _ (nextEnv reach table seen) fun ys h =>
         ((follows_append _ _ _ _ _).mp (ok _ (.edge get step h))).2
 
-theorem result_lifetime
-    : ∀ src f,
-        Rust.BorrowSafe src f
-        → Returns (src.accesses f) src.returnsAt 0
-        → (src.reference f.parameters.length).isSome
-        → (∃ root, root < f.parameters.length ∧ src.outlivesResult root)
-          ∨ ∃ m, src.reference f.parameters.length = some m ∧ StaticRoute src f m := by
-  intro src f safe path ref
+/-- Without external result bindings the original input and route
+    alternatives suffice. Ordinary address bindings remain allowed. -/
+theorem component_lifetime (src : Source) (f : Function) (safe : Rust.BorrowSafe src f)
+    (path : Returns (src.accesses f) src.returnsAt 0) (p : Path) (m : Bool)
+    (ref : src.kind (f.parameters.length,p) = some m)
+    (required : src.conditional (f.parameters.length,[]) (f.parameters.length,p) = false)
+    (plain : src.resultAddresses = [] := by rfl) : LifetimeBound src f p m := by
+  apply (component_bound src f safe path p m ref required).resolve_right
+  rintro ⟨_,_,⟨mem,_⟩,_⟩
+  simp [plain] at mem
+
+theorem result_lifetime (src : Source) (f : Function) (safe : Rust.BorrowSafe src f)
+    (path : Returns (src.accesses f) src.returnsAt 0)
+    (ref : (src.reference f.parameters.length).isSome)
+    (plain : src.resultAddresses = [] := by rfl) :
+    (∃ root, root < f.parameters.length ∧ src.outlivesResult root)
+      ∨ ∃ m, src.reference f.parameters.length = some m ∧ StaticRoute src f m := by
   obtain ⟨m,h⟩ := Option.isSome_iff_exists.mp ref
-  rcases component_lifetime src f safe path [] m h (by simp [Source.conditional]) with
+  rcases component_lifetime src f safe path [] m h (by simp [Source.conditional]) plain with
     ⟨root,bound,allowed,_⟩ | seen
   · exact .inl ⟨root.1,bound,allowed⟩
   · exact .inr ⟨m,h,seen⟩
 
 /-- Without input lifetimes, a mutable result requires a fresh source.
     A shared result can also come from an immutable promotion. -/
-theorem no_input_reference
-    : ∀ (src : Source) (f : Function),
-        f.parameters.length = 0
-        → Returns (src.accesses f) src.returnsAt 0
-        → (src.reference 0).isSome
-        → Rust.BorrowSafe src f
-        → ∃ m, src.reference 0 = some m ∧ StaticRoute src f m := by
-  intro src f arity path ref safe
-  have h := result_lifetime src f safe path (by rw [arity]; exact ref)
+theorem no_input_reference (src : Source) (f : Function) (arity : f.parameters.length = 0)
+    (path : Returns (src.accesses f) src.returnsAt 0)
+    (ref : (src.reference 0).isSome) (safe : Rust.BorrowSafe src f)
+    (plain : src.resultAddresses = [] := by rfl) :
+    ∃ m, src.reference 0 = some m ∧ StaticRoute src f m := by
+  have h := result_lifetime src f safe path (by rw [arity]; exact ref) plain
   rw [arity] at h
   exact h.resolve_left fun ⟨i,lt,_⟩ => Nat.not_lt_zero i lt
 

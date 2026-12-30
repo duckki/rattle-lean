@@ -1,7 +1,7 @@
 -- Local: Source offsets recover exactly the checked transfers under arbitrary loan ends.
 module
 
-public import Rust.Typing.References.Actions
+public import Rust.Logic.Typing.References.Actions
 
 @[expose] public section
 namespace Rust.References

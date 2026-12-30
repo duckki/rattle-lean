@@ -56,22 +56,35 @@ open Rattle.Assertions Rattle.Triples.State Rust.References
 
 open Rust.Instructions
 
-theorem load_from {C : Type} {m : RunClaims} {L : Logic (space C)}
+/-- A load temporarily exposes a decodable interval and restores the
+    same assertion. The share and the frame may depend on the bytes. -/
+def Exposes {C : Type} (D : Declarations) (c : Concrete) (accept : Value → Prop)
+    (p : Pointer) (P : Pred C) : Prop :=
+  ∀ view r, P.holds view r → ∃ q bytes, ∃ carry : Pred C,
+    p.address % (layout_for D c).align = 0 ∧ DecodesAs D c accept bytes ∧
+    (bytes_at C q p (layout_for D c).size bytes ∗ carry).holds view r ∧
+    Entails (bytes_at C q p (layout_for D c).size bytes ∗ carry) P
+
+theorem exposes {C : Type} {D : Declarations} {c : Concrete} {accept : Value → Prop}
+    {p : Pointer} {exclusive : Bool} {carry P : Pred C}
+    (eq : P = ReferentAs C D c accept exclusive (.ptr p) ∗ carry) :
+    Exposes D c accept p P := by
+  rw [eq]
+  rintro view r ⟨left,right,together,⟨other,q,bytes,⟨eq,aligned,decoded⟩,owns⟩,carried⟩
+  cases eq
+  refine ⟨if exclusive then .whole else q,bytes,carry,aligned,decoded,
+    ⟨left,right,together,owns,carried⟩,?_⟩
+  rintro u bank ⟨x,y,h,hx,hy⟩
+  exact ⟨x,y,h,⟨p,q,bytes,⟨rfl,aligned,decoded⟩,hx⟩,hy⟩
+
+theorem load_into {target : Concrete} {C : Type} {m : RunClaims} {L : Logic (space C)}
     {D : Declarations} {F : Frame D} {l : Locals} {j : Local} {p : Pointer}
     {place : Place} {c : Concrete} {P : Pred C} {claim : Claim}
-    {accept : Value → Prop} (typed : ∀ v, accept v → HasType D c v)
+    {accept : Value → Prop} (typed : ∀ v, accept v → HasType D target v)
     (machine : L.machine_state = machine_state C m)
     (atPlace : Located F l place p c)
-    (shape : HasLayout D c) (dest : local_type F j = some c)
-    (split
-      : ∀ view r,
-          P.holds view r
-          → ∃ q bytes,
-            ∃ carry : Pred C,
-              p.address % (layout_for D c).align = 0
-              ∧ DecodesAs D c accept bytes
-              ∧ (bytes_at C q p (layout_for D c).size bytes ∗ carry).holds view r
-              ∧ Entails (bytes_at C q p (layout_for D c).size bytes ∗ carry) P)
+    (shape : HasLayout D c) (dest : local_type F j = some target)
+    (split : Exposes D c accept p P)
     : Effects L claim P
         (run_statement (context_for F) F.locals (.assign j (.load place)) l)
         (fun flow =>
@@ -95,6 +108,20 @@ theorem load_from {C : Type} {m : RunClaims} {L : Logic (space C)}
   intro u bank h
   exact ⟨_,(eq_pure ret).symm,⟨answer,valid,rfl⟩,back u bank h⟩
 
+theorem load_from {C : Type} {m : RunClaims} {L : Logic (space C)}
+    {D : Declarations} {F : Frame D} {l : Locals} {j : Local} {p : Pointer}
+    {place : Place} {c : Concrete} {P : Pred C} {claim : Claim}
+    {accept : Value → Prop} (typed : ∀ v, accept v → HasType D c v)
+    (machine : L.machine_state = machine_state C m)
+    (atPlace : Located F l place p c)
+    (shape : HasLayout D c) (dest : local_type F j = some c)
+    (split : Exposes D c accept p P)
+    : Effects L claim P
+        (run_statement (context_for F) F.locals (.assign j (.load place)) l)
+        (fun flow =>
+          given (∃ x, accept x ∧ flow = .normally (Denotation.update l j x)) P) :=
+  load_into typed machine atPlace shape dest split
+
 theorem load_as {C : Type} {m : RunClaims} {L : Logic (space C)}
     {D : Declarations} {F : Frame D} {l : Locals} {j : Local} {p : Pointer}
     {place : Place} {c : Concrete} {exclusive : Bool} {carry : Pred C} {claim : Claim}
@@ -109,12 +136,7 @@ theorem load_as {C : Type} {m : RunClaims} {L : Logic (space C)}
           given (∃ x, accept x ∧ flow = .normally (Denotation.update l j x)) P) := by
   intro P
   apply load_from typed machine atPlace shape dest
-  rintro view r ⟨left,right,together,⟨other,q,bytes,⟨eq,aligned,decoded⟩,owns⟩,carried⟩
-  cases eq
-  refine ⟨if exclusive then .whole else q,bytes,carry,aligned,decoded,
-    ⟨left,right,together,owns,carried⟩,?_⟩
-  rintro u bank ⟨x,y,h,hx,hy⟩
-  exact ⟨x,y,h,⟨p,q,bytes,⟨rfl,aligned,decoded⟩,hx⟩,hy⟩
+  exact exposes rfl
 
 theorem load_effects {C : Type} {m : RunClaims} {L : Logic (space C)}
     {D : Declarations} {F : Frame D} {l : Locals} {j : Local} {p : Pointer}

@@ -68,7 +68,7 @@ private def alignment : List Step :=
   [
     .inspect 0 header,
     bindLocal 6,
-    read 6,
+    .header 6 [],
     bindLocal 7,
     read 7,
     bindLocal 8,
@@ -83,7 +83,7 @@ private def alignment : List Step :=
 
 private def nullCheck : List Step :=
   [
-    read 6,
+    .header 6 [],
     bindLocal 12,
     read 12,
     bindLocal 13,
@@ -161,7 +161,7 @@ example : (src false).fields 2 = [(fieldPath,true),(viewedNext.2,true)] := by
 private def old (s : Slot) : Origin := ⟨some (.input s),[],true⟩
 private def entry (long : Bool) := initialAt (src long) 1
 private def node (long : Bool) := issue (entry long) nodeLoan false
-private def selected (long : Bool) := consume (node long) (3,[])
+private def selected (long : Bool) := destroyAt (node long) (3,[])
 private def chosen (long : Bool) := issue (selected long) fieldLoan false
 private def nodeOrigin : Origin := ⟨some (.input owner),[16],true⟩
 private def fieldOrigin : Origin := ⟨some (.input owner),[9,16],true⟩
@@ -189,15 +189,24 @@ theorem next_family (suffix : Path)
     : Family.Owns (node false) viewedNext suffix (Family.member sourceNext suffix)
       ∧ ∀ exclusive,
           ¬ Through (src false) (expire (node false) 16) 2 exclusive [] viewedNext.2 := by
+  have kind : (src false).kind sourceNext = some true := by decide +kernel
+  have lookup : (entry false).lookup sourceNext = some (old sourceNext) := by
+    simp [entry,initialAt,show sourceNext.1 = 0 from rfl,kind,old]
   have oldFamily : Family.Owns (entry false) sourceNext suffix (Family.member sourceNext suffix) :=
-    ⟨rfl,old sourceNext,sourceNext,by with_unfolding_all rfl,⟨rfl,by simp [old]⟩,rfl,rfl⟩
-  obtain ⟨kept,closed⟩ := family_borrow _ _ _ nextPath suffix _ openNode oldFamily
-  exact ⟨kept,closed 16 (.head _)⟩
+    ⟨rfl,old sourceNext,sourceNext,lookup,⟨rfl,by simp [old]⟩,rfl,rfl⟩
+  obtain ⟨kept,closed⟩ := family_borrow (src false) (entry false) nodeLoan nextPath suffix
+    (Family.member sourceNext suffix) openNode oldFamily
+  have key : 16 ∈ (originOf (entry false) nodeLoan).keys := by
+    change 16 ∈ 16 :: (parents (entry false) nodeLoan.owner [] nodeLoan.path).flatMap Origin.keys
+    exact .head _
+  refine ⟨kept,?_⟩
+  intro exclusive
+  exact closed 16 key exclusive
 
 theorem selected_origins
     : (chosen false).lookup (4,[]) = some fieldOrigin
       ∧ (chosen false).lookup (4,[.behind]) = some (old sourceField) := by
-  with_unfolding_all exact ⟨rfl,rfl⟩
+  constructor <;> decide +kernel
 
 private theorem nodeReady : Ready (node false) nodeOrigin :=
   ⟨rfl,fun _k h => (List.mem_singleton.mp h).symm ▸ ⟨nodeLoan,rfl⟩⟩
@@ -225,12 +234,13 @@ private theorem checkSplit : Follows (src false) lowered (entry false) split := 
   refine (ite_eq_left (by decide +kernel : (src false).contains 2 [.behind] = true)).mpr
     ⟨⟨viaNode false,trivial⟩,?_⟩
   intro item h
+  change item ∈ (src false).components (2,[.behind]) at h
   rw [show (src false).components (2,[.behind]) = [((2,fieldPath),true),(viewedNext,true)] by decide +kernel] at h
   simp only [List.mem_cons,List.not_mem_nil,or_false] at h
   rcases h with rfl|rfl
-  · exact ⟨⟨old sourceField,true,by with_unfolding_all rfl,⟨rfl,by simp [old]⟩,by decide +kernel,fun h => by contradiction⟩,
+  · exact ⟨⟨old sourceField,true,by decide +kernel,⟨rfl,by simp [old]⟩,by decide +kernel,fun h => by contradiction⟩,
       fun h => by contradiction⟩
-  · exact ⟨⟨old sourceNext,true,by with_unfolding_all rfl,⟨rfl,by simp [old]⟩,by decide +kernel,fun h => by contradiction⟩,
+  · exact ⟨⟨old sourceNext,true,by decide +kernel,⟨rfl,by simp [old]⟩,by decide +kernel,fun h => by contradiction⟩,
       fun h => by contradiction⟩
 
 private def result := (1,someField)
@@ -278,16 +288,8 @@ private theorem makeSome : CanRoute (src false) (chosen false) someRoute := by
   ⟩
   · intro a mem
     obtain rfl := List.mem_singleton.mp mem
-    apply (ite_eq_left (by decide +kernel : (src false).contains 4 [] = true)).mpr
-    refine ⟨trivial,?_⟩
-    intro item hit
-    rw [show (src false).components (4,[]) = [((4,[]),true),((4,[.behind]),true)] by decide +kernel] at hit
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at hit
-    rcases hit with rfl|rfl
-    · exact ⟨⟨fieldOrigin,true,selected_origins.1,fieldReady,by decide +kernel,fun _ => rfl⟩,
-        fun h => by contradiction⟩
-    · exact ⟨⟨old sourceField,true,selected_origins.2,storedReady,by decide +kernel,fun _ => rfl⟩,
-        fun h => by contradiction⟩
+    exact ((Rust.Coverage.Origins.moving (src false) (chosen false) ⟨(4,[]),true⟩
+      someRoute.unread).get (by decide +kernel)).down
   · intro item h
     change item ∈ (src false).components (1,[]) at h
     rw [resultFields] at h
@@ -300,10 +302,15 @@ private theorem makeSome : CanRoute (src false) (chosen false) someRoute := by
     rcases hit with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
     · exact ⟨⟨⟨(4,[]),true⟩,.head _,by decide⟩,by decide,
         fieldOrigin,true,selected_origins.1,fieldReady,by decide +kernel,rfl,⟨0,rfl,shorter⟩,by decide⟩
-    · refine ⟨⟨⟨(4,[]),true⟩,.head _,by decide⟩,by decide,
-        old sourceField,true,selected_origins.2,storedReady,by decide +kernel,rfl,⟨1,rfl,.refl _⟩,?_⟩
-      intro _
-      exact ⟨by simp [Route.outputs,someRoute],fun _ => .inl ⟨result,.head _,rfl⟩⟩
+    · have active : (chosen false).inactive (4,[.behind]) = false := by decide +kernel
+      simp only [active,Bool.false_eq_true,↓reduceIte]
+      refine ⟨⟨⟨(4,[]),true⟩,.head _,by decide⟩,by decide,
+        old sourceField,true,selected_origins.2,storedReady,by decide +kernel,rfl,?_,?_⟩
+      · unfold WithinRegion
+        rw [show (chosen false).lenders (4,[.behind]) (src false).kind = [] by decide +kernel]
+        exact ⟨1,rfl,.refl _⟩
+      · intro _
+        exact .inl ⟨by simp [Route.outputs,someRoute],fun _ => .inl ⟨result,.head _,rfl⟩⟩
 
 private theorem resultKind {p : Path} {m : Bool} (h : (src false).kind (1,p) = some m)
     : (p = someField ∨ p = someField ++ [.behind]) ∧ m = true := by
@@ -338,8 +345,13 @@ private theorem returnSome
   refine ⟨rfl,?_⟩
   intro p m h
   obtain ⟨(rfl|rfl),rfl⟩ := resultKind h
-  · exact ⟨fieldOrigin,.input owner,by with_unfolding_all rfl,fieldReady,rfl,by decide,rfl,⟨0,rfl,shorter⟩⟩
-  · exact ⟨old sourceField,.input sourceField,by with_unfolding_all rfl,storedReady,rfl,by decide,rfl,⟨1,rfl,.refl _⟩⟩
+  · exact ⟨fieldOrigin,.input owner,by decide +kernel,fieldReady,rfl,by decide,rfl,⟨0,rfl,shorter⟩⟩
+  · refine (ite_eq_right (by decide +kernel)).mpr
+      ⟨old sourceField,.input sourceField,by decide +kernel,storedReady,rfl,by decide,rfl,?_⟩
+    unfold WithinRegion
+    rw [show (Flow.update (chosen false) (.route someRoute)).lenders
+      (1,someField ++ [.behind]) (src false).kind = [] by decide +kernel]
+    exact ⟨1,rfl,.refl _⟩
 
 private def miss := alignment ++ (nullCheck ++ (split ++ (nextArm ++ ret)))
 private def hit := alignment ++ (nullCheck ++ (split ++ (leafArm ++ ret)))

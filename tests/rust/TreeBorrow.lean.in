@@ -4,8 +4,10 @@ open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Cover
 set_option maxHeartbeats 5000000
 
 def crate := #[RustMir.source[0]]
+private def modes : Modes := fun _ _ => (false,false)
+
 def facts (regions : Regions) (_ : Nat) : BorrowEvidence where
-  permissions _ _ := ⟨False,False⟩
+  permissions := Rust.Coverage.permissions modes
   outlives i := i = 0
   -- rustc prints its last use of the tree as Copy.
   info := {moved := fun b n => b == 0 && n == 0, regions := regions}
@@ -13,110 +15,35 @@ def facts (regions : Regions) (_ : Nat) : BorrowEvidence where
 private def shared : Regions where
   region _ := some 0
 
-private def src := (facts shared 0).source crate 0
 private def fn :=
-  {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.generic 3]}
+  {(linkedFunction crate 0).get (by decide +kernel) with parameters := [.generic 2]}
 private def payload : Slot := (1,field 1)
 private def leaf : Slot := (0,field 0)
 private def child (i : Nat) : Slot := (0,.right :: field i ++ field 1)
 private def allSlots := [leaf,child 0,child 1]
 private def pack : Route := ⟨[⟨(0,[]),true⟩],(1,[]),allSlots.map (fun s => (s,payload)),[],[],[],none⟩
-private def graph : Graph Step
-  | 0 => some ([.route pack],[1])
-  | 1 => some ([.giveBack 1],[])
-  | _ => none
-
-private theorem matched : Matches src fn graph := by
-  refine ⟨fun b => b = 0 ∨ b = 1,.inl rfl,?_⟩
-  rintro _ (rfl|rfl)
-  · refine ⟨[.route pack],[1],rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,by simp⟩
-    intro i u mem
-    simp [Step.events,pack,Route.events,Input.event] at mem
-    rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
-  · refine ⟨[.giveBack 1],[],rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,fun _ _ => rfl⟩
-    intro i u mem
-    simp [Step.events] at mem
-    obtain ⟨rfl,_⟩ := mem
-    decide +kernel
-
-private def env := Flow.initial src fn
-private def origin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
-private theorem ready (e : Environment) (s) : Ready e (origin s) := ⟨rfl,by simp [origin]⟩
-deriving instance DecidableEq for Origin
-
-private theorem member {s : Slot} (hs : s ∈ allSlots) :
-    s.1 = 0 ∧ src.kind s = some false ∧ env.lookup s = some (origin s) := by
-  simp [allSlots] at hs
-  rcases hs with rfl|rfl|rfl <;> decide +kernel
-
-private theorem link (s d) : (s,d) ∈ pack.links ↔ s ∈ allSlots ∧ d = payload := by
-  simp only [pack,List.mem_map,Prod.mk.injEq]
-  constructor
-  · rintro ⟨a,ha,rfl,rfl⟩; exact ⟨ha,rfl⟩
-  · rintro ⟨hs,rfl⟩; exact ⟨s,hs,rfl,rfl⟩
-
-private theorem canPack : CanRoute src env pack := by
-  refine ⟨?_,.inl (by decide),.inr ?_,?_,?_,by simp [pack]⟩
-  · intro a h
-    obtain rfl := List.mem_singleton.mp h
-    rw [OperandOk,ite_eq_left (by decide +kernel)]
-    refine ⟨trivial,?_⟩
-    intro item mem
-    have components : src.components (0,[]) = allSlots.map (fun s => (s,false)) := by decide +kernel
-    rw [components] at mem
-    obtain ⟨s,hs,rfl⟩ := List.mem_map.mp mem
-    obtain ⟨_,k,look⟩ := member hs
-    exact ⟨⟨origin s,false,look,ready _ _,k,id⟩,fun _ _ => rfl⟩
-  · intro s t d hs ht _
-    obtain ⟨es,ks,ls⟩ := member ((link _ _).mp hs).1
-    obtain ⟨et,_,lt⟩ := member ((link _ _).mp ht).1
-    exact ⟨ks,rfl,origin s,origin t,ls,lt,rfl,congrArg (fun x => some (Root.input (x,[]))) (es.trans et.symm),rfl,rfl⟩
-  · intro item h
-    rw [show src.components pack.dest = [(payload,false)] by decide +kernel] at h
-    obtain rfl := List.mem_singleton.mp h
-    exact ⟨_,.head _⟩
-  · intro s d h
-    obtain ⟨hs,rfl⟩ := (link _ _).mp h
-    obtain ⟨es,ks,ls⟩ := member hs
-    exact ⟨⟨_,.head _,es.symm,by simp⟩,by decide,origin s,false,ls,ready _ _,
-      ks,by change src.kind payload = some false; decide +kernel,⟨0,rfl,.refl _⟩,by simp⟩
 
 theorem covered : LinkedCrateCoverage crate (facts shared) := by
   refine ⟨by decide +kernel,?_⟩
   intro i hi
   obtain rfl : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
-  refine ⟨fn,by decide +kernel,graph,
-    linear_checks (xs := [.route pack,.giveBack 1]) matched ?_ ?_ ?_⟩
-  · refine ⟨canPack,⟨rfl,?_⟩,trivial⟩
-    intro p m h
-    cases p with
-    | nil => contradiction
-    | cons a l =>
-        change (src.fields 1).lookup (a :: l) = some m at h
-        rw [show src.fields 1 = [(field 1,false)] by decide +kernel] at h
-        simp [List.lookup] at h
-        split at h <;> try contradiction
-        rename_i eq
-        have eq := eq_of_beq eq
-        rw [eq,ite_eq_right (by decide +kernel)]
-        exact ⟨origin leaf,.input leaf,by decide +kernel,ready _ _,rfl,by decide,rfl,0,rfl,.refl _⟩
-  · intro j _
-    match j with
-    | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
-    | _ + 2 => trivial
-  · intro xs path
-    cases path with
-    | stop row sub => cases row; exact sub.trans ⟨_,rfl⟩
-    | edge row step rest =>
-        cases row
-        obtain rfl := List.mem_singleton.mp step
-        apply (List.prefix_append_right_inj _).mpr
-        cases rest with
-        | stop row sub => cases row; exact sub
-        | edge row step => cases row; contradiction
+  refine ⟨fn,by decide +kernel,Tests.Rust.Bounds.checkedBody modes rfl [0,0,0] (by decide +kernel) ?_⟩
+  intro i mem
+  change i = 0
+  simpa using mem
 
--- Changing the region of the last possible source invalidates the
--- whole transfer even though the representative is the first source.
+-- The recursive children remain distinct possible sources of the packed
+-- reference, even when all three components have the same named region.
+private def resultRoot (r : Route) : Option Root := do
+  let start := Flow.initial ((facts shared 0).source crate 0) fn
+  (← (route start r).lookup payload).root
+
+example : resultRoot pack = some (.choices leaf [child 0,child 1]) := by decide +kernel
+example : resultRoot {pack with links := pack.links.reverse} = resultRoot pack := by decide +kernel
+
+private def origin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
+
+-- Changing the region of the last possible source invalidates the transfer.
 private def distinct : Regions where
   region s := if s = child 1 then some 1 else some 0
 
@@ -128,8 +55,9 @@ theorem conflicting_regions : ¬ LinkedCrateCoverage crate (facts distinct) := b
   have ok := first_route ((facts distinct 0).source crate 0) fn safe [(0,pack)]
     (by decide +kernel) pack (.head _)
   have uniform := ok.2.2.1.resolve_left (by decide +kernel)
-  obtain ⟨_,_,a,b,la,lb,_,_,eq,_⟩ :=
-    uniform leaf (child 1) payload (.head _) (.tail _ (.tail _ (.head _))) (by decide)
+  have pair := uniform leaf (child 1) payload (.head _) (.tail _ (.tail _ (.head _))) (by decide)
+  obtain ⟨_,a,la,other⟩ := pair.2.2.resolve_left (by decide +kernel)
+  obtain ⟨b,lb,agree⟩ := other.resolve_left (by decide +kernel)
   have left : (Flow.initial ((facts distinct 0).source crate 0) fn).lookup leaf =
       some (origin leaf) := by decide +kernel
   have right : (Flow.initial ((facts distinct 0).source crate 0) fn).lookup (child 1) =
@@ -137,6 +65,6 @@ theorem conflicting_regions : ¬ LinkedCrateCoverage crate (facts distinct) := b
   cases Option.some.inj (left.symm.trans la)
   cases Option.some.inj (right.symm.trans lb)
   exact (by decide +kernel : ¬ (origin leaf).root.bind distinct.ofRoot =
-    (origin (child 1)).root.bind distinct.ofRoot) eq
+    (origin (child 1)).root.bind distinct.ofRoot) (agree rfl)
 
 end TreeBorrow

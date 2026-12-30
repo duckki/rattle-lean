@@ -187,7 +187,7 @@ private theorem forward_typed
     simp [homes] at mem
     simp at h
     grind
-  refine ⟨rfl,fun _ => ptr,?_,⟨by simp [signature],?_,?_⟩,?_⟩
+  refine ⟨rfl,fun _ => ptr,?_,⟨rfl,by simp [signature],?_,?_⟩,?_⟩
   · refine ⟨?_,fun _ _ => rfl,fun _ _ => Write.non_null_storable⟩
     intro i h
     rw [show (frameAt 0 fwd).locals = 2 by decide +kernel] at h
@@ -198,7 +198,9 @@ private theorem forward_typed
     rw [slot]; rfl
   · intro i h
     obtain rfl : i = 0 := List.mem_singleton.mp h
-    exact ⟨by rw [arity]; decide,addr 0 (by decide),by change forwardSrc.reference 0 = some true; decide +kernel⟩
+    refine ⟨by rw [arity]; decide,addr 0 (by decide),.inl ?_⟩
+    change forwardSrc.reference 0 = some true
+    decide +kernel
   · intro i hi _
     rw [arity] at hi
     obtain rfl : i = 0 := by omega
@@ -264,9 +266,9 @@ theorem pair_safe {P : Local → Value → Pred C}
     grind
   apply imported_entry (i := 1) (b := both) (f := pair) (inputs := .registers RegisterTypes.empty)
     view checked embedded (by exact (Array.getElem?_eq_getElem _))
-    (by decide +kernel) pairBody _ (.registers input) ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩
+    (by decide +kernel) pairBody _ (.registers input) ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩
     (progress_of_order [0] (by decide +kernel))
-  refine ⟨rfl,fun _ => two,?_,⟨by simp [RegisterTypes.empty],?_,?_⟩,?_⟩
+  refine ⟨rfl,fun _ => two,?_,⟨rfl,by simp [RegisterTypes.empty],?_,?_⟩,?_⟩
   · refine ⟨?_,fun _ _ => layout,fun _ _ => store⟩
     intro i h
     rw [show (frameAt 1 both).locals = 2 by decide +kernel] at h
@@ -353,7 +355,7 @@ theorem forward_x86
   have uses : Rust.Boundary.Uses api (.registers (signature base.typing.frame.result)) := by
     change base.typing.frame.result = _ at eq
     rw [eq]
-    refine ⟨fun _ _ _ h => False.elim h,?_⟩
+    refine ⟨fun _ _ _ h => False.elim h,rfl,?_⟩
     intro site mem
     obtain rfl := List.mem_singleton.mp mem
     exact ⟨some ptr,⟨rfl,rfl⟩,rfl⟩

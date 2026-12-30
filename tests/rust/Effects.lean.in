@@ -2,6 +2,7 @@
 import Rust.Tools.Import
 import Rust.Translation.Projection.Borrow
 import Rust.Proofs.BorrowSafety.Alternatives
+import Rust.Proofs.BorrowSafety.Routes
 import Checks.RustBounds
 
 namespace BorrowEffects
@@ -16,8 +17,10 @@ private def old (s : Slot) : Origin := ⟨some (.input s),[],true⟩
 private def moves (n : Nat) : List Input := (List.range n).map fun i => ⟨param i,true⟩
 private def atField (n i : Nat) : Slot := (n,field i)
 
+private def modes : Rust.Coverage.Modes := fun _ _ => (false,false)
+
 private def facts (callee moved : Nat) (c : CallSummary) : BorrowEvidence where
-  permissions _ _ := ⟨False,False⟩
+  permissions := Rust.Coverage.permissions modes
   outlives _ := True
   info :=
     {
@@ -25,23 +28,6 @@ private def facts (callee moved : Nat) (c : CallSummary) : BorrowEvidence where
       moved := fun b n => b == 0 && n < moved
       regions := {region := fun _ => some 0}
     }
-
-private theorem parameter {s : Source} {n i : Nat} {mv : Bool}
-    (components
-      : ∀ x ∈ s.components (param i),
-          x.1.1 < n
-          ∧ s.kind x.1 = some x.2
-          ∧ (mv = false → Rattle.Typing.Side.behind ∉ x.1.2 → x.2 = false))
-    : OperandOk s (initialAt s n) ⟨param i,mv⟩ := by
-  unfold OperandOk
-  split
-  · refine ⟨trivial,?_⟩
-    intro item mem
-    obtain ⟨lt,kind,mode⟩ := components _ mem
-    rw [ite_eq_right (by simp [initialAt])]
-    exact ⟨⟨old item.1,item.2,by simp [initialAt,lt,kind,old],⟨rfl,by simp [old]⟩,kind,by simp⟩,mode⟩
-  · rename_i plain
-    exact ⟨Bool.eq_false_iff.mpr plain,trivial⟩
 
 namespace Panel
 private def summary (second : Path) : CallSummary where
@@ -63,83 +49,9 @@ private def f := (linkedFunction crate 0).get (by decide +kernel)
 private def env := initialAt src 1
 private def r := fan (field 1)
 
-private theorem split_ok : CanView src env r (param 0) (view (field 1)) := by
-  refine ⟨
-    rfl,
-    rfl,
-    rfl,
-    by decide,
-    by decide,
-    by decide,
-    by decide +kernel,?_,
-    .inr (.inl (.inl ⟨_,.head _,rfl,by decide,by decide⟩)),
-    trivial
-  ⟩
-  unfold Reborrows.Separated
-  decide +kernel
-
-private theorem legal : CanRoute src env r := by
-  have ready : Ready env (old (param 0)) := ⟨rfl,by simp [old]⟩
-  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [r,fan],?_⟩
-  · intro a h
-    obtain rfl := List.mem_singleton.mp h
-    rw [OperandOk,ite_eq_left (by decide +kernel)]
-    refine ⟨trivial,?_⟩
-    intro v mem
-    rw [show src.components (param 0) = [(param 0,true)] by decide +kernel] at mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact ⟨⟨_,true,rfl,ready,rfl,by simp⟩,by simp⟩
-  · intro v mem
-    change v ∈ src.components r.dest at mem
-    rw [show src.components r.dest = [(atField 1 0,true),(atField 1 1,false)]
-      by decide +kernel] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl | rfl
-    · exact ⟨_,.head _⟩
-    · exact ⟨_,.tail _ (.head _)⟩
-  · intro a d h
-    simp [r,fan] at h
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    all_goals exact ⟨⟨_,.head _,by decide⟩,by decide,_,true,rfl,ready,rfl,rfl,⟨0,rfl,.refl _⟩,trivial⟩
-  · intro a req h
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
-    exact ⟨⟨_,.head _,by decide⟩,split_ok⟩
-
 theorem borrow : Rust.BorrowSafe src f := by
-  have arity : f.parameters.length = 1 := by decide +kernel
-  refine indexed
-    (xs := [.route r])
-    (ys := [.giveBack 1])
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by simp)
-    (by simp)
-    (by rw [arity]; simp)
-    ?_ ?_
-  · rw [Flow.initial,arity]
-    refine ⟨legal,⟨arity.symm,?_⟩,trivial⟩
-    intro p m has
-    have h : (p = field 0 ∧ m = true) ∨ (p = field 1 ∧ m = false) := by
-      have fs : src.fields 1 = [(field 0,true),(field 1,false)] := by decide +kernel
-      have no : src.reference 1 = none := by decide +kernel
-      have nonempty : p ≠ [] := by rintro rfl; simp [Source.kind,no] at has
-      have get : (src.fields 1).lookup p = some m := by simpa [Source.kind,nonempty] using has
-      obtain ⟨a,b,h,_⟩ := List.lookup_eq_some_iff.mp get
-      have mem : (p,m) ∈ src.fields 1 := by rw [h]; simp
-      simpa [fs] using mem
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    all_goals
-      rw [ite_eq_right (by decide +kernel)]
-      exact ⟨old (param 0),.input (param 0),rfl,⟨rfl,by simp [old]⟩,rfl,by rw [arity]; decide,
-        trivial,⟨0,rfl,.refl _⟩⟩
-  · intro i _
-    rw [arity]
-    match i with
-    | 0 | 1 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
-    | _ + 2 => trivial
+  exact checkedPlan modes rfl [(0,[.route r]),(1,[.giveBack 1])] [0,0]
+    (by decide +kernel) (fun _ _ => trivial)
 
 -- The mutability change is allowed. Borrowing the exclusive field and
 -- its ancestor, or the very same field twice, would violate separation.
@@ -193,55 +105,14 @@ example (w : Bool)
       ∧ (route (before w) (step w)).lookup (dest w) = some (old (param 1)) := by
   cases w <;> exact ⟨by decide +kernel,rfl⟩
 
-theorem retained (w : Bool) : CanView (src w) (before w) (step w) (param 1) (view w) := by
-  refine ⟨
-    by cases w <;> rfl,
-    by cases w <;> rfl,
-    rfl,
-    by cases w <;> decide,
-    by cases w <;> decide,
-    by cases w <;> decide,
-    by cases w <;> decide +kernel,
-    by unfold Reborrows.Separated; cases w <;> decide +kernel,
-    .inr (.inl (.inl ⟨_,.tail _ (.head _),rfl,by decide,by decide⟩)),
-    rfl,
-    by cases w <;> rfl,
-    ⟨param 0,by cases w <;> rfl⟩,?_
-  ⟩
-  cases w
-  · change ∀ d ∈ [param 2], WithinReceiver (src false) (cell 0) d
-    rintro _ h
-    obtain rfl := List.mem_singleton.mp h
-    exact ⟨0,0,rfl,rfl,.refl _⟩
-  · rintro _ h
-    obtain rfl := List.mem_singleton.mp h
-    exact ⟨rfl,rfl,param 2,.head _,rfl⟩
+theorem retained (w : Bool) : CanView (src w) (before w) (step w) (param 1) (view w) :=
+  ((Rust.Coverage.Origins.view (src w) (before w) (step w) (param 1) (view w)).get
+    (by cases w <;> decide +kernel)).down
 
-theorem installed (w : Bool)
-    : CanInstall (src w) (before w) (step w) (param 1) (cell 0) := by
-  refine ⟨
-    by decide,
-    .head _,?_,
-    ⟨by decide,by intro o h; cases w <;> contradiction⟩,
-    ⟨
-      ⟨old (param 0),true,by cases w <;> rfl,⟨rfl,by simp [old]⟩,by cases w <;> rfl,id⟩,
-      trivial
-    ⟩,
-    .inl ⟨param 0,by cases w <;> rfl⟩,
-    true,
-    1,
-    .input (param 1),
-    by cases w <;> rfl,
-    by cases w <;> rfl,
-    rfl,
-    ⟨[],by cases w <;> rfl,rfl⟩,
-    ⟨1,rfl,.refl _⟩,
-    by simp [step],?_,
-    by cases w <;> trivial
-  ⟩
-  · cases w <;> simp [step,Route.views,view,param,cell,dest,holder]
-  · rw [show (src w).components (cell 0) = [(cell 0,true)] by cases w <;> decide +kernel]
-    exact fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨_,.head _⟩
+theorem installed (w : Bool) :
+    CanInstall (src w) (before w) (step w) (param 1) (cell 0) :=
+  ((Rust.Coverage.Origins.install (src w) (before w) (step w) (param 1) (cell 0)).get
+    (by cases w <;> decide +kernel)).down
 
 theorem legal (w : Bool) : CanRoute (src w) (before w) (step w) := by
   refine ⟨
@@ -254,7 +125,9 @@ theorem legal (w : Bool) : CanRoute (src w) (before w) (step w) := by
     change i ∈ [⟨param 0,true⟩,⟨param 1,true⟩] at mem
     simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
     rcases mem with rfl|rfl
-    all_goals apply parameter; cases w <;> decide +kernel
+    all_goals
+      exact ((Rust.Coverage.Origins.moving (src w) (before w) _ (step w).unread).get
+        (by cases w <;> decide +kernel)).down
   · intro d mem
     cases w
     · change d ∈ (src false).components (step false).dest at mem
@@ -302,7 +175,8 @@ theorem borrow (w : Bool) : Rust.BorrowSafe (src w) (code w) := by
     (by rw [arity]; simp)
     ?_ ?_
   · rw [Flow.initial,arity]
-    refine ⟨legal w,⟨arity.symm,?_⟩,trivial⟩
+    refine ⟨joint_of_open rfl (legal w) CompatibleStorage.idle,
+      joint_of_open rfl ⟨arity.symm,?_⟩ CompatibleStorage.idle,trivial⟩
     intro p m kind
     cases w
     · cases p with
@@ -317,7 +191,7 @@ theorem borrow (w : Bool) : Rust.BorrowSafe (src w) (code w) := by
             rfl,
             by rw [arity]; decide,
             trivial,
-            ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,by decide,
+            ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,Or.inl rfl,
               fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
           ⟩
     · have shape : p = [] ∨ p = [.behind] := by
@@ -384,7 +258,8 @@ private def stale : Route := {step true with links := [(param 0,param 2),(cell 0
 example : ¬ CanRoute (src true) (before true) stale := by
   intro ok
   have swapped : CanInstall _ _ _ (param 1) (cell 0) := (ok.2.2.2.2.2.2 _ _ (.head _)).2
-  have hit : (param 1,cell 2) ∈ stale.links := swapped.2.2.1 (param 2) (.head _)
+  have input := swapped.input_of_exclusive_receiver (by decide +kernel)
+  have hit : (param 1,cell 2) ∈ stale.links := input.2.2.1 (param 2) (.head _)
   exact (by decide : (param 1,cell 2) ∉ stale.links) hit
 end Renewal
 
@@ -408,22 +283,13 @@ private def row : Route :=
 example : src.routes 0 = some [(0,row)] := by decide +kernel
 
 example : CanView src (initialAt src 3) row (param 2) view := by
-  refine ⟨
-    rfl,
-    rfl,
-    rfl,
-    by decide,
-    by decide,
-    by decide,
-    by decide +kernel,?_,
-    .inr (.inl (.inl ⟨_,.tail _ (.tail _ (.head _)),rfl,by decide,by decide⟩)),
-    trivial
-  ⟩
-  unfold Reborrows.Separated
-  decide +kernel
+  have ok : CanRoute src (initialAt src 3) row := checkedTransfer (by decide +kernel)
+  exact (ok.2.2.2.2.2.2 _ _ (.tail _ (.tail _ (.head _)))).2
+
+private def sinkModes : Rust.Coverage.Modes := fun i _ => (false,decide (i < 3))
 
 private def live : BorrowEvidence where
-  permissions i _ := ⟨False,i < 3⟩
+  permissions := Rust.Coverage.permissions sinkModes
   outlives _ := False
   info :=
     {
@@ -449,73 +315,10 @@ private def start (i : Nat) :=
 private def during (i : Nat) := issue (start i) (loan i) false
 private def sent (i : Nat) : Origin := ⟨some (.input (param 2)),[1 + 2 * i],true⟩
 
-private theorem writes (i : Nat) (h : i = 0 ∨ i = 1)
-    : CanRoute sink (during i) (store i) := by
-  have incoming : (during i).lookup (param (4+i)) = some (sent i) := by
-    rcases h with rfl|rfl <;> rfl
-  have ready : Ready (during i) (sent i) := by
-    refine ⟨rfl,?_⟩
-    intro k mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact ⟨loan i,by rcases h with rfl|rfl <;> rfl⟩
-  have root : (during i).lookup (param i) = some (old (param i)) := by
-    rcases h with rfl|rfl <;> rfl
-  have input : sink.kind (param (4+i)) = some true := by rcases h with rfl|rfl <;> rfl
-  have target : sink.kind (cell i) = some true := by rcases h with rfl|rfl <;> rfl
-  have permanent : (sent i).keys.all sink.regions.lasting.contains = true := by
-    rcases h with rfl|rfl <;> rfl
-  refine ⟨
-    ?_,
-    .inr
-      ⟨
-        ⟨⟨_,true,root,⟨rfl,by simp [old]⟩,by rcases h with rfl|rfl <;> rfl,id⟩, trivial⟩,?
-                                                                                          _
-      ⟩,
-    .inl (by simp [store]),?_,?_,
-    by simp [store],
-    by simp [store]
-  ⟩
-  · rintro a mem
-    obtain rfl := List.mem_singleton.mp mem
-    rw [OperandOk,ite_eq_left (by rcases h with rfl|rfl <;> decide +kernel)]
-    refine ⟨trivial,?_⟩
-    intro v m
-    have one : sink.components (param (4+i)) = [(param (4+i),true)] := by
-      rcases h with rfl|rfl <;> decide +kernel
-    rw [one] at m
-    obtain rfl := List.mem_singleton.mp m
-    rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-    exact ⟨⟨_,_,incoming,ready,input,by simp⟩,by simp⟩
-  · intro _
-    constructor
-    · intro o m
-      change o ∈ [param i].filterMap (during i).lookup at m
-      simp only [List.filterMap_cons,root,List.filterMap_nil] at m
-      obtain rfl := List.mem_singleton.mp m
-      exact .inl ⟨rfl,rfl⟩
-    · intro a b mem _
-      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-      exact ⟨rfl,_,incoming,permanent⟩
-  · intro v mem
-    change v ∈ sink.components (store i).dest at mem
-    rw [show sink.components (store i).dest = [(cell i,true)] by
-      rcases h with rfl|rfl <;> decide +kernel] at mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact ⟨_,.head _⟩
-  · intro a b mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    refine ⟨⟨_,.head _,by simp [Under]⟩,by simp [Under,store],?_⟩
-    rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-    exact ⟨_,true,incoming,ready,input,target,by rcases h with rfl|rfl <;> exact ⟨0,rfl,.refl _⟩,by rcases h with rfl|rfl <;> decide⟩
-
 theorem publishes : Follows sink code (initialAt sink 3) (publish 0 ++ publish 1) := by
-  rw [follows_append]
-  have step (i : Nat) (h : i = 0 ∨ i = 1) : Follows sink code (start i) (publish i) := by
-    refine ⟨?_,writes i h,trivial⟩
-    rcases h with rfl|rfl
-    all_goals exact ⟨rfl,by decide,rfl,
-      ⟨⟨old (param 2),true,rfl,⟨rfl,by simp [old]⟩,rfl,id⟩,trivial⟩,⟨0,rfl,.refl _⟩⟩
-  exact ⟨step 0 (.inl rfl),step 1 (.inr rfl)⟩
+  have arity : code.parameters.length = 3 := by decide +kernel
+  rw [← arity]
+  exact Rust.Coverage.Origins.follows_initial (by decide +kernel)
 
 example
     : sink.accesses code 0 = some ((publish 0 ++ publish 1).flatMap Step.source,[])
@@ -525,32 +328,7 @@ example (env xs) (flow : Follows sink code env xs) : Step.finish 2 1 ∉ xs :=
   no_early_finish (.head _) flow 2
 
 theorem borrow : Rust.BorrowSafe sink code := by
-  have arity : code.parameters.length = 3 := by decide +kernel
-  let xs := publish 0 ++ publish 1
-  refine ⟨single xs,single_checks ?_ (by rw [Flow.initial,arity]; exact publishes) ?_⟩
-  · refine ⟨(· = 0),rfl,?_⟩
-    rintro _ rfl
-    refine ⟨xs,[],rfl,by decide +kernel,by simp,?_,by simp [xs,publish],by decide +kernel,?_⟩
-    · intro j u mem
-      have small : (xs.flatMap Step.events).all (fun e => e.1 < (Rattle.Language.local_types code).length) := by decide +kernel
-      exact of_decide_eq_true (List.all_eq_true.mp small (j,u) mem)
-    · rw [arity]
-      exact fun _ h => False.elim ((by decide +kernel : ¬ sink.contains 3 []) h)
-  · intro i _
-    rw [arity]
-    match i with
-    | 0 => exact ⟨⟨show 0 < 3 by decide,by decide⟩,initial_allowed _,trivial⟩
-    | 1 => exact ⟨⟨show 1 < 3 by decide,by decide⟩,initial_allowed _,trivial⟩
-    | 2 =>
-        exact ⟨
-          ⟨show 2 < 3 by decide,by decide⟩,
-          initial_allowed _,
-          ⟨show 2 < 3 by decide,by decide⟩,
-          allowed_apart _ _ (by decide) (by decide),
-          trivial
-        ⟩
-    | 3 | _ + 6 => trivial
-    | 4 | 5 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
+  exact checkedPlan sinkModes rfl [(0,publish 0 ++ publish 1)] [] (by decide +kernel) (by simp)
 
 -- The same field loan can be passed to a setter. The call and direct
 -- store require exactly the same evidence for the escaping loan.
@@ -558,31 +336,15 @@ private def setter : Route :=
   ⟨[⟨param 0,true⟩,⟨param 4,true⟩],param 3,[],[(param 4,.install (cell 0))],[],[],none⟩
 
 example : CanInstall sink (during 0) setter (param 4) (cell 0) := by
-  refine ⟨
-    by decide,
-    .head _,
-    by simp [setter],
-    ⟨by decide,by intro o h; contradiction⟩,
-    ⟨⟨old (param 0),true,rfl,⟨rfl,by simp [old]⟩,rfl,id⟩,trivial⟩,
-    .inl ⟨param 0,rfl⟩,
-    true,
-    0,
-    .input (param 2),
-    rfl,
-    rfl,
-    rfl,
-    ⟨[1],rfl,rfl⟩,
-    ⟨0,rfl,.refl _⟩,
-    by simp [setter],?_,?_
-  ⟩
-  · rw [show sink.components (cell 0) = [(cell 0,true)] by decide +kernel]
-    exact fun _ g => (List.mem_singleton.mp g).symm ▸ ⟨_,.head _⟩
-  · exact fun _ => ⟨.inl ⟨_,.tail _ (.head _),rfl,by decide,by decide⟩,by simp [setter],by simp [setter]⟩
+  have ok : CanRoute sink (during 0) setter := checkedTransfer (by decide +kernel)
+  exact (ok.2.2.2.2.2.2 _ _ (.head _)).2
 
 example
     : ¬ CanInstall {sink with regions := {sink.regions with lasting := []}}
           (during 0) setter (param 4) (cell 0) := by
-  rintro ⟨_,_,_,_,_,_,_,_,root,_,_,_,⟨ks,look,lasting⟩,_⟩
+  intro install
+  obtain ⟨_,_,_,_,_,_,_,_,root,_,_,_,⟨ks,look,lasting⟩,_⟩ :=
+    install.input_of_exclusive_receiver (by decide +kernel)
   change some (sent 0) = some ⟨some root,ks,true⟩ at look
   cases look
   contradiction
@@ -593,8 +355,11 @@ private def either (a b : Nat) : CallSummary where
   returns := [(param b,[])]
   installs := [(param a,cell 0)]
 
+private def choiceModes : Rust.Coverage.Modes :=
+  fun i _ => (decide (0 < i ∧ i < 4),false)
+
 private def e : BorrowEvidence :=
-  {facts 9 1 (either 1 2) with permissions := fun i _ => ⟨0 < i ∧ i < 4,False⟩}
+  {facts 9 1 (either 1 2) with permissions := Rust.Coverage.permissions choiceModes}
 
 private def p := e.projectCalls crate 8 [(facts 9 1 (either 2 1)).info.call]
 
@@ -615,127 +380,15 @@ private def f := (linkedFunction crate 8).get (by decide +kernel)
 private def src := p.bind (some f)
 private def env := initialAt src 4
 
-theorem both (a b : Nat) (h : a = 1 ∧ b = 2 ∨ a = 2 ∧ b = 1)
-    : CanRoute src env (branch a b) := by
-  refine ⟨
-    ?_,
-    .inl (by simp [branch,param]),
-    .inl (by simp [branch]),?_,?_,
-    by simp [branch],?_
-  ⟩
-  · intro i mem
-    simp [branch] at mem
-    rcases mem with rfl|rfl|rfl|rfl
-    all_goals apply parameter; decide +kernel
-  · intro d mem
-    change d ∈ src.components (branch a b).dest at mem
-    rw [show src.components (branch a b).dest = [(param 4,false)]
-      by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide +kernel] at mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact ⟨_,.head _⟩
-  · intro i j mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    · exact ⟨⟨_,.tail _ (.tail _ (.head _)),by decide⟩,by decide,old (param 2),false,
-        rfl,⟨rfl,by simp [old]⟩,rfl,rfl,⟨0,rfl,.refl _⟩,by simp [branch]⟩
-    · exact ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,old (param 1),false,
-        rfl,⟨rfl,by simp [old]⟩,rfl,rfl,⟨0,rfl,.refl _⟩,by simp [branch]⟩
-  · intro i req mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    refine ⟨?_,by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide,.head _,
-      by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> simp [branch,holder,cell,param],⟨by decide,by intro o m; contradiction⟩,
-      ⟨⟨old (param 0),true,rfl,⟨rfl,by simp [old]⟩,rfl,id⟩,trivial⟩,.inl ⟨param 0,rfl⟩,
-      false,0,.input (param a),rfl,by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> rfl,rfl,
-      ⟨[],by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> rfl,rfl⟩,
-      ⟨0,rfl,.refl _⟩,by simp [branch],?_,by simp [branch]⟩
-    · rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-      · exact ⟨_,.tail _ (.head _),by decide⟩
-      · exact ⟨_,.tail _ (.tail _ (.head _)),by decide⟩
-    · rw [show src.components (cell 0) = [(cell 0,false)] by decide +kernel]
-      exact fun _ g => (List.mem_singleton.mp g).symm ▸ ⟨_,.head _⟩
+theorem both (a b : Nat) (h : a = 1 ∧ b = 2 ∨ a = 2 ∧ b = 1) :
+    CanRoute src env (branch a b) :=
+  checkedTransfer (by rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;> decide +kernel)
 
-private def graph : Graph Step
-  | 0 => some ([],[6,12])
-  | 6 => some ([.route (branch 1 2)],[1])
-  | 12 => some ([.route (branch 2 1)],[1])
-  | 1 => some ([],[7])
-  | 7 => some ([.giveBack 4],[])
-  | _ => none
-
-private def path (a b : Nat) : List Step := [.route (branch a b),.giveBack 4]
-
-private theorem covers {xs} (h : PrefixOf graph 0 xs)
-    : xs <+: path 1 2 ∨ xs <+: path 2 1 := by
-  have tail {ys} (q : PrefixOf graph 1 ys) : ys <+: [Step.giveBack 4] := by
-    cases q with
-    | stop row sub => cases row; exact sub.trans (by simp)
-    | edge row mem more =>
-        cases row
-        obtain rfl := List.mem_singleton.mp mem
-        cases more with
-        | stop row sub => cases row; exact sub
-        | edge row mem => cases row; contradiction
-  cases h with
-  | stop row sub => cases row; exact .inl (sub.trans (by simp))
-  | edge row mem more =>
-      cases row
-      simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-      rcases mem with rfl|rfl
-      · left
-        cases more with
-        | stop row sub =>
-            cases row; exact sub.trans (List.prefix_append _ [Step.giveBack 4])
-        | edge row mem next =>
-            cases row
-            obtain rfl := List.mem_singleton.mp mem
-            simp only [List.nil_append]
-            exact (List.prefix_append_right_inj _).mpr (tail next)
-      · right
-        cases more with
-        | stop row sub =>
-            cases row; exact sub.trans (List.prefix_append _ [Step.giveBack 4])
-        | edge row mem next =>
-            cases row
-            obtain rfl := List.mem_singleton.mp mem
-            simp only [List.nil_append]
-            exact (List.prefix_append_right_inj _).mpr (tail next)
-
+-- Replaying the two alternatives checks both correlated call outcomes.
 theorem borrow : Rust.BorrowSafe src f := by
-  have arity : f.parameters.length = 4 := by decide +kernel
-  refine ⟨graph,paths_checks ?_ ?_⟩
-  · refine ⟨fun i => i = 0 ∨ i = 6 ∨ i = 12 ∨ i = 1 ∨ i = 7,.inl rfl,?_⟩
-    rintro _ (rfl|rfl|rfl|rfl|rfl)
-    all_goals
-      refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp,by decide +kernel,?_⟩
-      · intro i u h
-        have size : 5 ≤ (Rattle.Language.local_types f).length := by decide +kernel
-        simp [Step.events,Route.events,Input.event,branch,param] at h <;> grind
-      · simp [arity]
-  · intro xs h
-    obtain ⟨a,b,sub,which⟩ : ∃ a b, xs <+: path a b ∧ (a = 1 ∧ b = 2 ∨ a = 2 ∧ b = 1) := by
-      rcases covers h with l|r
-      · exact ⟨1,2,l,.inl ⟨rfl,rfl⟩⟩
-      · exact ⟨2,1,r,.inr ⟨rfl,rfl⟩⟩
-    refine ⟨_,sub,?_,?_⟩
-    · rw [Flow.initial,arity]
-      refine ⟨both a b which,⟨arity.symm,?_⟩,trivial⟩
-      intro s m kind
-      cases s with
-      | cons => contradiction
-      | nil =>
-          rcases which with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-          · exact ⟨old (param 2),.input (param 2),rfl,⟨rfl,by simp [old]⟩,rfl,
-              by rw [arity]; decide,trivial,⟨0,rfl,.refl _⟩⟩
-          · exact ⟨old (param 1),.input (param 1),rfl,⟨rfl,by simp [old]⟩,rfl,
-              by rw [arity]; decide,trivial,⟨0,rfl,.refl _⟩⟩
-    · intro i _
-      rw [arity]
-      match i with
-      | 0 | 4 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
-      | 1 => exact ⟨⟨show 0 < 1 ∧ 1 < 4 by decide,by decide⟩,initial_allowed _,trivial⟩
-      | 2 => exact ⟨⟨show 0 < 2 ∧ 2 < 4 by decide,by decide⟩,initial_allowed _,trivial⟩
-      | 3 => exact ⟨⟨show 0 < 3 ∧ 3 < 4 by decide,by decide⟩,initial_allowed _,trivial⟩
-      | _ + 5 => trivial
+  exact checkedPlan choiceModes rfl
+    [(0,[]),(6,[.route (branch 1 2)]),(12,[.route (branch 2 1)]),(1,[]),(7,[.giveBack 4])]
+    [1,2] (by decide +kernel) (fun _ _ => trivial)
 
 end Choice
 
@@ -746,8 +399,10 @@ private def info : BorrowInfo where
   callReborrows := [(0,0),(1,0)]
   regions := {region := fun _ => some 0}
 
+private def visitModes : Rust.Coverage.Modes := fun i _ => (false,decide (i = 0))
+
 private def e : BorrowEvidence where
-  permissions i _ := ⟨False,i = 0⟩
+  permissions := Rust.Coverage.permissions visitModes
   outlives i := i = 1
   info := info
 
@@ -798,134 +453,9 @@ example
         ∧ after.lookup (param 2) = some (old (param 1)) :=
   ⟨rfl,rfl,rfl⟩
 
-private def choice (b : Nat) := if b = 0 then param 1 else cell 0
-private def previous (b : Nat) := if b = 0 then cell 0 else param 1
-private def tied (b : Nat) : Origin := ⟨some (.input (param 0)),[b + 1],true⟩
-
-private theorem legal (b : Nat) (h : b = 0 ∨ b = 1) : CanRoute src (during b) (r b) := by
-  have ready (s : Slot) : Ready (during b) (old s) := ⟨rfl,by simp [old]⟩
-  have child : ViaSlot src (during b) (param (4+b)) true :=
-    ⟨tied b,true,by rcases h with rfl|rfl <;> rfl,
-      ⟨rfl,fun k mem => by obtain rfl := List.mem_singleton.mp mem; exact ⟨a b,by rcases h with rfl|rfl <;> rfl⟩⟩,
-      by rcases h with rfl|rfl <;> rfl,id⟩
-  have incoming : (during b).lookup (param (arg b)) = some (old (choice b)) := by
-    rcases h with rfl|rfl <;> rfl
-  have stored : (during b).lookup (cell (4+b)) = some (old (previous b)) := by
-    rcases h with rfl|rfl <;> rfl
-  have ty : src.kind (cell (4+b)) = some true := by rcases h with rfl|rfl <;> rfl
-  have mode : src.kind (param (arg b)) = some true := by rcases h with rfl|rfl <;> rfl
-  refine ⟨?_,.inl (by simp [param,r]),.inl (by simp [r]),?_,?_,by simp [r],?_⟩
-  · intro input mem
-    simp [r] at mem
-    rcases mem with rfl|rfl
-    · rw [OperandOk,ite_eq_left (by rcases h with rfl|rfl <;> decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item hit
-      rw [show src.components (param (4+b)) = [(param (4+b),true),(cell (4+b),true)]
-        by rcases h with rfl|rfl <;> decide +kernel] at hit
-      simp only [List.mem_cons,List.not_mem_nil,or_false] at hit
-      rcases hit with rfl|rfl
-      · rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-        obtain ⟨o,m,get,ok,k,_⟩ := child
-        exact ⟨⟨o,m,get,ok,k,by simp⟩,by simp⟩
-      · rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-        exact ⟨⟨_,_,stored,ready _,ty,by simp⟩,by simp⟩
-    · rw [OperandOk,ite_eq_left (by rcases h with rfl|rfl <;> decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item hit
-      rw [show src.components (param (arg b)) = [(param (arg b),true)]
-        by rcases h with rfl|rfl <;> decide +kernel] at hit
-      obtain rfl := List.mem_singleton.mp hit
-      rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-      exact ⟨⟨_,_,incoming,ready _,mode,by simp⟩,by simp⟩
-  · intro item hit
-    change item ∈ src.components (r b).dest at hit
-    rw [show src.components (r b).dest = [(param (dst b),true)]
-      by rcases h with rfl|rfl <;> decide +kernel] at hit
-    obtain rfl := List.mem_singleton.mp hit
-    exact ⟨_,.head _⟩
-  · intro i j mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    refine ⟨⟨_,.head _,by simp [Under,cell,param]⟩,by simp [r,Under],?_⟩
-    rw [ite_eq_right (by rcases h with rfl|rfl <;> decide +kernel)]
-    exact ⟨_,_,stored,ready _,ty,by rcases h with rfl|rfl <;> rfl,
-      by rcases h with rfl|rfl <;> exact ⟨0,rfl,.refl _⟩,
-      by rcases h with rfl|rfl <;> decide⟩
-  · intro i req mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    refine ⟨⟨_,.tail _ (.head _),by simp [Under]⟩,by rcases h with rfl|rfl <;> decide,
-      .head _,by simp [r,holder,cell,param],⟨by simp [cell],by intro o m; rcases h with rfl|rfl <;> contradiction⟩,
-      ⟨child,trivial⟩,.inr ⟨rfl,?_⟩,true,0,.input (choice b),
-      by rcases h with rfl|rfl <;> rfl,mode,rfl,⟨[],incoming,rfl⟩,
-      by rcases h with rfl|rfl <;> exact ⟨0,rfl,.refl _⟩,
-      by simp [r],?_,?_⟩
-    · exact ⟨0,[.behind],b+1,param 0,by rcases h with rfl|rfl <;> rfl,by rcases h with rfl|rfl <;> rfl,
-        by rcases h with rfl|rfl <;> rfl,
-        ⟨⟨old (param 0),true,by rcases h with rfl|rfl <;> rfl,ready _,rfl,id⟩,trivial⟩,
-        rfl,by rcases h with rfl|rfl <;> decide,by rcases h with rfl|rfl <;> decide,
-        by rcases h with rfl|rfl <;> rfl,rfl,by rcases h with rfl|rfl <;> rfl⟩
-    · rw [show src.components (cell (4+b)) = [(cell (4+b),true)]
-        by rcases h with rfl|rfl <;> decide +kernel]
-      exact fun _ g => (List.mem_singleton.mp g).symm ▸ ⟨_,.head _⟩
-    · exact fun _ => ⟨.inl ⟨_,.tail _ (.head _),rfl,by simp [Under],by simp [param]⟩,
-        by simp [r,cell,param],by simp [r]⟩
-
 theorem borrow : Rust.BorrowSafe src f := by
-  have arity : f.parameters.length = 2 := by decide +kernel
-  refine line (a := row 0) (b := row 1) (c := last) (js := [1]) (ks := [2])
-    (by simp) (by simp) ?_ ?_ ?_
-  · refine ⟨fun i => i = 0 ∨ i = 1 ∨ i = 2,.inl rfl,?_⟩
-    rintro _ (rfl|rfl|rfl)
-    all_goals
-      refine ⟨_,_,rfl,by decide +kernel,by simp,?_,by simp [row,last],by decide +kernel,?_⟩
-      · intro j u h
-        have size : 6 ≤ (Rattle.Language.local_types f).length := by decide +kernel
-        simp [row,last,Step.events,Route.events,Input.event,a,r,cell,param,arg,dst,
-          Loan.bindChild,Loan.issue] at h
-        grind
-      · simp [arity,last]
-  · have step (b : Nat) (h : b = 0 ∨ b = 1) : Follows src f (start b) (row b) := by
-      refine ⟨?_,legal b h,?_,trivial⟩
-      · rcases h with rfl|rfl
-        all_goals exact ⟨rfl,by decide,rfl,
-          ⟨⟨old (param 0),true,rfl,⟨rfl,by simp [old]⟩,rfl,id⟩,trivial⟩,⟨0,rfl,.refl _⟩⟩
-      · exact ⟨a b,false,by rcases h with rfl|rfl <;> rfl,rfl⟩
-    rw [Flow.initial,arity,follows_append]
-    refine ⟨step 0 (.inl rfl),?_⟩
-    rw [follows_append]
-    refine ⟨step 1 (.inr rfl),⟨arity.symm,?_⟩,trivial⟩
-    intro p m k
-    cases p with
-    | cons => contradiction
-    | nil =>
-        rw [ite_eq_right (by decide +kernel)]
-        exact ⟨
-          old (param 1),
-          .input (param 1),
-          rfl,
-          ⟨rfl,by simp [old]⟩,
-          rfl,
-          by rw [arity]; decide,
-          rfl,
-          ⟨0,rfl,.refl _⟩
-        ⟩
-  · intro i _
-    rw [arity]
-    match i with
-    | 0 =>
-        have reset : advance (advance (fun _ => available) (a 0).issue.2) (release 1) =
-            fun _ => available := by
-          funext p
-          by_cases pre : [Rattle.Typing.Side.behind] <+: p
-          · by_cases same : p = [.behind]
-            · subst p; rfl
-            · simp [advance,a,Loan.issue,release,available,pre,same]
-          · simp [advance,a,Loan.issue,release,available,pre]
-        refine ⟨⟨rfl,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,?_⟩
-        rw [reset]
-        exact ⟨⟨rfl,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,trivial⟩
-    | 1 | 2 | 3 | 4 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
-    | _ + 6 => trivial
+  exact checkedPlan visitModes rfl [(0,row 0),(1,row 1),(2,last)] [1]
+    (by decide +kernel) (fun _ h => List.mem_singleton.mp h)
 
 end Revisit
 end BorrowEffects

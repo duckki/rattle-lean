@@ -147,7 +147,7 @@ def signature (original : Rust.MIR.Function) (info : BorrowInfo) (p : PendingCal
     : Option Signature := do
   let (f,activations) ← phasePlan original.calls info p.block
   let b ← f.body.basicBlocks[p.block]?
-  let visit := visitPlace f info.indices
+  let visit := visitWithMetadata f info.indices info.wideTail
   let (groups,_) ← Projection.statementEvents true f visit original.body p.block b false
   let (callee,ops,dst,target,unwind,indirectReads) ←
     match b.terminator.kind with
@@ -164,7 +164,8 @@ def signature (original : Rust.MIR.Function) (info : BorrowInfo) (p : PendingCal
     | _ => none
   let operands ← ops.mapM fun op => do pure (op,← Projection.callOperandType f op)
   let destination ← Projection.callOperandType f (.Copy dst)
-  let start := (groups.map List.length).sum + activations.length + indirectReads
+  let start := productOffset (← productSites original info p.block) (groups.map List.length).sum +
+    activations.length + indirectReads
   let shape := p.shape
   guard (shape.inputs.length == shape.arguments.length)
   let mut reads := []

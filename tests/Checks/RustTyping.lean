@@ -79,7 +79,7 @@ theorem borrow : Rust.BorrowSafe src target := by
     · intro _ h; contradiction
   · refine ⟨⟨rfl,rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,
       ⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨rfl,rfl,?_,trivial⟩,
-      ⟨rfl,trivial⟩,⟨rfl,?_,trivial⟩,⟨loan,false,rfl,rfl⟩,
+      ⟨rfl,trivial⟩,⟨rfl,?_,trivial⟩,⟨loan,false,rfl,rfl,by decide⟩,
       ⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
     · exact ⟨⟨some (.input (1,[])),[],true⟩,true,rfl,⟨rfl,by simp⟩,rfl,id⟩
     · exact ⟨⟨some (.input (0,[])),[],true⟩,false,rfl,⟨rfl,by simp⟩,rfl,id⟩
@@ -114,7 +114,7 @@ private theorem typed (locals : F.locals = local_types target)
     rw [local_type,locals]; rcases hi with rfl|rfl|rfl <;> rfl
   have flag (i) (hi : i = 2 ∨ i = 4 ∨ i = 5) : local_type F i = some (.scalar .bool) := by
     rw [local_type,locals]; rcases hi with rfl|rfl|rfl <;> rfl
-  refine .direct (events := raw) ⟨by decide,?_,?_⟩ rfl rfl ?_
+  refine .direct (events := raw) ⟨rfl,by decide,?_,?_,rfl⟩ rfl rfl ?_
   · intro i hi
     change i ∈ [0,1] at hi
     simp at hi
@@ -127,7 +127,7 @@ private theorem typed (locals : F.locals = local_types target)
     (ptr 1 (by decide)) (.head _) rfl (ptr 3 (by decide)) ?_
   refine .load (.base (ty := .bool) (c := .scalar .bool) rfl)
     (ptr 0 (by decide)) (.head _) rfl (flag 5 (by decide)) (flag 4 (by decide)) rfl rfl ?_
-  refine .activate ?_
+  refine .activate rfl ?_
   have read : TypedOperand F target (.scalar .bool) (.copy 4) [(4,⟨[],.copy⟩)] :=
     .register (move := false) (by decide) (flag 4 (by decide))
   refine .store (reads := [(4,⟨[],.copy⟩)]) (.base (ty := .bool) (c := .scalar .bool) rfl)
@@ -170,7 +170,10 @@ private theorem echoCalls (A : Pred C) (fold : Z.typing.fold = caller)
       intro v
       erw [row.post]
       rintro _ _ ⟨a,d,j,⟨rfl,_⟩,p⟩
-      exact ⟨⟨⟨rfl,_,rfl⟩,trivial⟩,A.mono (fun _ => id) ((space C).comm j) p⟩
+      refine ⟨⟨⟨rfl,_,rfl⟩,trivial⟩,?_⟩
+      change (emp ∗ A).holds _ _
+      rw [emp_sep]
+      exact A.mono (fun _ => id) ((space C).comm j) p
 
 -- Removing the echo row cannot be repaired by choosing a different loan schedule.
 theorem missing_contract {other : Contracts C}
@@ -200,8 +203,8 @@ theorem safe (entry : FrameMatches Z s around target)
         (.about .to_go_on (.before_body target.body .in_function)) := by
   refine Rust.Compatibility.type_soundness _ _ _
     (typed entry.locals (Option.some.inj entry.result.symm))
-    (.registers (P := own C D) ⟨⟨entry,?_,fun _ _ => .whole⟩,result⟩)
-    ⟨echoCalls _ fold, fun _ h => nomatch h⟩ borrow (by intro _ _ h; cases h)
+    (.registers (P := own C D) ⟨⟨entry,?_,fun _ _ => .whole,rfl,by simp [NestedCells,args]⟩,result⟩)
+    ⟨echoCalls _ fold, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩ borrow (by intro _ _ h; cases h)
   intro i hi
   change i ∈ [0,1] at hi
   simp at hi
@@ -224,7 +227,7 @@ theorem memory_safe
         (.about .to_go_on (.before_body target.body .in_function)) := by
   refine Rust.Compatibility.memory_type_soundness
     (typed entry.locals (Option.some.inj entry.result.symm)) borrow
-    (.registers (P := own C D) ⟨entry,?_,fun _ _ => .whole⟩) ?_
+    (.registers (P := own C D) ⟨entry,?_,fun _ _ => .whole,rfl,by simp [NestedCells,args]⟩) ?_
   · intro i hi
     change i ∈ [0,1] at hi
     simp at hi
@@ -297,8 +300,8 @@ theorem typed (locals : F.locals = local_types target) (result : F.result = ptr)
   have b : local_type F 1 = some ptr := by rw [local_type,locals]; rfl
   have pc : local_type F 2 = some (.scalar (.int .u32)) := by rw [local_type,locals]; rfl
   refine .dispatch (pc := 2) (arms := arms) (count := 2)
-    (offsets := fun j => Eq (offsets j)) ⟨by decide,?_,?_⟩ rfl (by decide) rfl rfl pc rfl
-    ?_
+    (offsets := fun j => Eq (offsets j)) ⟨rfl,by decide,?_,?_,rfl⟩ rfl (by decide) rfl rfl
+    pc rfl ?_
   · intro i h
     obtain rfl : i = 0 := List.mem_singleton.mp h
     exact ⟨by decide,a,rfl⟩

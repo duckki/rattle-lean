@@ -1,5 +1,6 @@
 -- Local: Check construction, projection and dereference of a tuple of two shared roots in rustc MIR.
 import Rust.Tools.Import
+import Rust.Proofs.Coverage.LoanSteps
 import Rust.Proofs.Compatibility.Storage.Products
 import Rust.Proofs.Coverage.Owned
 import Rust.Proofs.Compatibility.RuntimeEntry
@@ -87,66 +88,7 @@ theorem checked : SourceChecked c facts := by
     have absent : projection.metadata.contains fn.parameters.length [] = false := by decide +kernel
     rw [absent] at h
     contradiction
-  · let o := fun i => Flow.Origin.mk (some (.input (i,[]))) [] true
-    have a : (initialAt projection.metadata fn.parameters.length).lookup (0,[]) = some (o 0) := by
-      simp [initialAt,arity,o,show projection.metadata.kind (0,[]) = some false by decide +kernel]
-    have b : (initialAt projection.metadata fn.parameters.length).lookup (1,[]) = some (o 1) := by
-      simp [initialAt,arity,o,show projection.metadata.kind (1,[]) = some false by decide +kernel]
-    change Follows src fn _ _
-    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack],by simp [pack]⟩,
-      ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pick],by simp [pick]⟩,
-      ?_,?_,?_,trivial⟩
-    · intro op mem
-      simp [pack] at mem
-      rcases mem with rfl | rfl
-      · rw [OperandOk,ite_eq_left (by decide +kernel)]
-        refine ⟨trivial,?_⟩
-        intro item h
-        rw [show src.components (0,[]) = [((0,[]),false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        exact ⟨⟨o 0,false,a,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
-      · rw [OperandOk,ite_eq_left (by decide +kernel)]
-        refine ⟨trivial,?_⟩
-        intro item h
-        rw [show src.components (1,[]) = [((1,[]),false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        exact ⟨⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
-    · intro item h
-      change item ∈ src.components pack.dest at h
-      rw [show src.components pack.dest = [((3,field 0),false),((3,field 1),false)] by decide +kernel] at h
-      simp only [List.mem_cons,List.not_mem_nil,or_false] at h
-      rcases h with rfl | rfl
-      · exact ⟨(0,[]),.head _⟩
-      · exact ⟨(1,[]),.tail _ (.head _)⟩
-    · intro s dst h
-      simp [pack] at h
-      rcases h with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
-      · exact ⟨⟨_,.head _,by decide⟩,by decide,o 0,false,a,⟨rfl,by simp [o]⟩,
-          by decide +kernel,by decide +kernel,trivial,by simp⟩
-      · exact ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,o 1,false,b,⟨rfl,by simp [o]⟩,
-          by decide +kernel,by decide +kernel,trivial,by simp⟩
-    · intro op mem
-      obtain rfl := List.mem_singleton.mp mem
-      rw [OperandOk,ite_eq_left (by decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item h
-      rw [show src.components (3,field 1) = [((3,field 1),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
-    · intro item h
-      rw [show src.components pick.dest = [((4,[]),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨_,.head _⟩
-    · intro s dst h
-      simp [pick] at h
-      obtain ⟨rfl,rfl⟩ := h
-      exact ⟨⟨_,.head _,by decide⟩,by decide,o 1,false,b,⟨rfl,by simp [o]⟩,
-        by decide +kernel,by decide +kernel,trivial,by simp⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,⟨o 1,false,b,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,trivial⟩
-    · exact ⟨by decide +kernel,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,trivial⟩
+  · exact Origins.follows_initial (s := src) (f := fn) (xs := steps) (by decide +kernel)
   · intro i hi
     rw [arity]
     obtain rfl | rfl | rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
@@ -224,7 +166,7 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
   have reg (i : Nat) (c : Concrete)
       (h : (local_types fn)[i]?.bind (concrete_type decls.target inst) = some c) :
       local_type F i = some c := by rw [local_type,locals,env]; exact h
-  refine ⟨rfl,types,?_,⟨by simp [args],?_,?_⟩,?_⟩
+  refine ⟨rfl,types,?_,⟨rfl,by simp [args],?_,?_⟩,?_⟩
   · have size : frame.locals = 5 := by decide +kernel
     have count : frame.arity = 2 := by decide +kernel
     constructor
@@ -319,7 +261,7 @@ theorem packed_safe {C : Type} {interpret : C → Pred C}
     (inputs := .registers args) view checked (Option.some_get _).symm
     (Array.getElem?_eq_getElem _) (by decide +kernel) body
     (typed input.frame.locals same result) (.registers input)
-    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ ?_
+    ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩ ?_
   exact progress_of_order [0] (by decide +kernel)
 
 -- The same projected read now starts from an aggregate argument.
@@ -379,34 +321,7 @@ theorem checked : SourceChecked c facts := by
     have absent : projection.metadata.contains fn.parameters.length [] = false := by decide +kernel
     rw [absent] at h
     contradiction
-  · let o : Flow.Origin := ⟨some (.input (0,field 1)),[],true⟩
-    have input : (initialAt projection.metadata fn.parameters.length).lookup (0,field 1) = some o := by
-      simp [initialAt,arity,o,show projection.metadata.kind (0,field 1) = some false by decide +kernel]
-    change Follows src fn _ _
-    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pick],by simp [pick]⟩,
-      ?_,?_,?_,trivial⟩
-    · intro op mem
-      obtain rfl := List.mem_singleton.mp mem
-      rw [OperandOk,ite_eq_left (by decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item h
-      rw [show src.components (0,field 1) = [((0,field 1),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨⟨o,false,input,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,fun _ _ => rfl⟩
-    · intro item h
-      rw [show src.components pick.dest = [((2,[]),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨_,.head _⟩
-    · intro s dst h
-      simp [pick] at h
-      obtain ⟨rfl,rfl⟩ := h
-      exact ⟨⟨_,.head _,by decide⟩,by decide,o,false,input,⟨rfl,by simp [o]⟩,
-        by decide +kernel,by decide +kernel,trivial,by simp⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,⟨o,false,input,⟨rfl,by simp [o]⟩,by decide +kernel,by simp⟩,trivial⟩
-    · exact ⟨by decide +kernel,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,trivial⟩
+  · exact Origins.follows_initial (s := src) (f := fn) (xs := steps) (by decide +kernel)
   · intro i hi
     rw [arity]
     obtain rfl | rfl | rfl : i = 0 ∨ i = 1 ∨ i = 2 := by omega
@@ -472,7 +387,8 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
       rw [show frame.arity = 1 by decide +kernel] at h
       obtain rfl : i = 0 := by omega
       exact pair_roundtrip.storable
-  · refine ⟨by decide,by decide +kernel,by decide,by decide,?_,?_,?_,?_⟩
+  · refine ⟨by decide,by decide +kernel,by decide,by decide,by decide,
+      by simp [params,args],?_,?_,?_,?_⟩
     · intro r h
       simp [params,args] at h
       rcases h with rfl | rfl <;> decide +kernel
@@ -554,8 +470,8 @@ theorem unpacked_safe {C : Type} {interpret : C → Pred C}
     (environment : instantiate decls fn.generics [] = some Z.typing.frame.environment) :
     Rust.BorrowSafe src fn ∧
     Safe laws s around goal (.about .to_go_on (.before_body fn.body .in_function)) := by
-  have input : ParameterInput Z s around fn params (fun _ => tupleOwn P) P := by
-    refine ⟨⟨frameOk,fun _ => rfl,?_,?_,fun _ => own⟩,fun _ => post⟩
+  have input : ParameterInput Z s around fn params (fun _ => tupleOwn P) (fun _ => P) := by
+    refine ⟨⟨frameOk,fun _ => rfl,?_,?_⟩,fun _ _ => post⟩
     · intro i h
       obtain rfl := List.mem_singleton.mp h
       exact holder
@@ -564,7 +480,7 @@ theorem unpacked_safe {C : Type} {interpret : C → Pred C}
     rw [sep_emp]
     rintro view bank ⟨x,y,⟨value,hx,hy⟩,cells⟩
     let base : Local → Pointer := fun i => if i = 0 then x else y
-    refine ⟨(),base,?_,?_⟩
+    refine ⟨(),base,P,⟨?_,own,by simp [params,args],⟨own,?_,?_,?_⟩,?_⟩,?_⟩
     · intro i h
       obtain rfl := List.mem_singleton.mp h
       refine ⟨[.ptr x,.ptr y],value,.cons hx (.cons hy .nil),?_⟩
@@ -573,7 +489,11 @@ theorem unpacked_safe {C : Type} {interpret : C → Pred C}
       | 0 => cases get; exact ⟨.ptr x,rfl,rfl⟩
       | 1 => cases get; exact ⟨.ptr y,rfl,rfl⟩
       | _+2 => contradiction
-    · simpa [params,args,bundle,base,sep_emp] using cells
+    · simp [params,args,NestedCells]
+    · simp [params,args]
+    · simp [params,args]
+    · simp [params,args,Rust.Storage.variantFields,variantSlots,emp_sep]
+    · simpa [params,args,bundle,base,Parameters.inputFields,variantSlots,emp_sep,sep_emp] using cells
   have same : Z.typing.frame.environment = inst :=
     Option.some.inj (environment.symm.trans (by decide +kernel))
   have ret := input.frame.result
@@ -583,7 +503,7 @@ theorem unpacked_safe {C : Type} {interpret : C → Pred C}
     (inputs := .structured params) view checked (Option.some_get _).symm
     (Array.getElem?_eq_getElem _) (by decide +kernel) body
     (typed input.frame.locals same result) (.structured input)
-    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ ?_
+    ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩ ?_
   exact progress_of_order [0] (by decide +kernel)
 
 end Parameter

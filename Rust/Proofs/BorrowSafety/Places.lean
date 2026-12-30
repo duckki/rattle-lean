@@ -1,15 +1,19 @@
 -- Local: Lean proofs for the Rust adaptation of Rattle.
 module
 
-public import Rust.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Places
 public import Rust.Proofs.BorrowSafety.WholeLocal
 
 @[expose] public section
 namespace Rust.Borrow.Places
 open Rattle.Language (Local local_types)
 open Rust.Coverage
-
 open Rattle.Typing
+
+@[simp] theorem movable_iff (p : Permissions) (path : Path) :
+    Movable p path ↔ Side.behind ∉ path ∨ (p.mutation.take = true ∧ p.mutable) := by
+  by_cases h : Side.behind ∈ path <;> simp [Movable,h]
 
 private theorem focus_append (p q : Path) (L : Loans)
     : focus (p ++ q) L = focus q (focus p L) := by
@@ -85,7 +89,7 @@ private theorem preserved {L : Loans} {s : State} (h : Models L s) (u : Use)
   obtain ⟨path, action⟩ := u
   obtain ⟨intact, eq⟩ := h q
   cases action with
-  | copy | inspect => exact h q
+  | copy | inspect | header => exact h q
   | endLoan k =>
       simp only [update, advance, focus_end, ← eq]
       clear eq
@@ -146,6 +150,13 @@ private theorem guards {L : Loans} {s : State} (h : Models L s) (u : Use)
     intro q
     rw [root_marks, ← (part q).2]
     simp [sees_deep, Lacks, (part q).1, CanRead, facts, has, and_comm]
+  have header : HeaderReadable (focus path L) ↔
+      ∀ q, Side.behind ∉ q → CanRead (s (path ++ q)) := by
+    rw [HeaderReadable, without_iff]
+    apply forall_congr'
+    intro q
+    rw [root_marks, ← (part q).2]
+    simp [sees_shallow, Lacks, (part q).1, CanRead, facts, has, and_comm]
   have free
       : IsFree (focus path L)
         ↔ ∀ q, (s (path ++ q)).initialized = true ∧ CanWrite (s (path ++ q)) := by
@@ -162,7 +173,7 @@ private theorem guards {L : Loans} {s : State} (h : Models L s) (u : Use)
     intro q
     rw [root_marks, ← (part q).2]
     simp [sees_shallow, Lacks, CanWrite, facts, has]
-  cases action <;> simp only [Guard, Allowed, reach, read, free, write]
+  cases action <;> simp only [Guard, Allowed, reach, read, header, free, write]
 
 private theorem traces {L : Loans} {s : State} {p : Path → Permissions} {xs : List Use}
     (h : Models L s)
@@ -189,6 +200,11 @@ private theorem absent (a : Side) (path : Path) : ¬ Reach moved_out (a :: path)
   contradiction
 
 private theorem cannot_read : ¬ IsReadable moved_out := by
+  intro h
+  have bad : true = false := (without_here h).2.1
+  contradiction
+
+private theorem cannot_observe : ¬ HeaderReadable moved_out := by
   intro h
   have bad : true = false := (without_here h).2.1
   contradiction
@@ -224,7 +240,7 @@ private theorem empty_trace (xs : List Use)
           | cons => simp [Admits, afterInitialization, Guard, absent]
       | _ =>
           cases path <;> simp [Admits, afterInitialization, Guard, absent, focus,
-            cannot_read, cannot_take]
+            cannot_read, cannot_observe, cannot_take]
 
 private theorem entry_trace (p : Path → Permissions) (ready : Bool) (xs : List Use)
     : AcceptsFrom p ready xs
@@ -338,6 +354,7 @@ theorem split_borrow
     have bad := (above x xy ne).2
     simp [advance] at bad
   · rintro ⟨xy, yx⟩
-    exact ⟨⟨mx, by simp⟩, initial_allowed _, ⟨my, by simp⟩, allowed_apart _ _ xy yx, trivial⟩
+    exact ⟨⟨(p x).mutation.of_reassign k mx, by simp⟩, initial_allowed _,
+      ⟨(p y).mutation.of_reassign j my, by simp⟩, allowed_apart _ _ xy yx, trivial⟩
 
 end Rust.Borrow.Places

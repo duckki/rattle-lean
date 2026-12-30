@@ -2,7 +2,8 @@
 module
 
 public import Rust.Proofs.Embedding.Lowering
-public import Rust.Typing.Function
+public import Rust.Logic.Typing.Function
+public import Rust.Proofs.Typing.Function
 
 @[expose] public section
 namespace Rust.Storage

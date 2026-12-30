@@ -1,5 +1,6 @@
 -- Local: Dereference a reported reference in the next rustc block under an alias contract.
 import Rust.Tools.Import
+import Rust.Proofs.Coverage.LoanSteps
 import Rust.Proofs.Compatibility.References.Products
 import Rust.Proofs.Coverage.Owned
 import Rust.Proofs.Compatibility.RuntimeEntry
@@ -81,36 +82,7 @@ private theorem borrow : Rust.BorrowSafe src fn := by
       have absent : src.contains fn.parameters.length [] = false := by decide +kernel
       rw [absent] at h
       contradiction
-  · let o : Flow.Origin := ⟨some (.input (0,[])),[],true⟩
-    have orig : (initialAt src 1).lookup (0,[]) = some o := by
-      simp [initialAt,o,show src.kind (0,[]) = some false by decide +kernel]
-    unfold Flow.initial
-    rw [arity]
-    refine ⟨⟨?_,.inl (by decide),.inl (by decide),?_,?_,?_,?_⟩,?_,?_,?_,trivial⟩
-    · intro op mem
-      obtain rfl := List.mem_singleton.mp mem
-      rw [OperandOk,ite_eq_left (by decide +kernel)]
-      refine ⟨trivial,?_⟩
-      intro item h
-      rw [show src.components (0,[]) = [((0,[]),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨⟨o,false,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun h => h⟩,fun _ _ => rfl⟩
-    · intro item h
-      rw [show src.components pass.dest = [((2,[]),false)] by decide +kernel] at h
-      obtain rfl := List.mem_singleton.mp h
-      exact ⟨_,.head _⟩
-    · intro s dst h
-      simp [pass,direct] at h
-      obtain ⟨rfl,rfl⟩ := h
-      exact ⟨⟨_,.head _,by decide⟩,by decide,o,false,orig,⟨rfl,by simp [o]⟩,by decide +kernel,by decide +kernel,
-        trivial,by simp⟩
-    · simp [pass,direct]
-    · simp [pass,direct]
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,⟨o,false,orig,⟨rfl,by simp [o]⟩,by decide +kernel,fun h => h⟩,trivial⟩
-    · exact ⟨by decide +kernel,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,trivial⟩
+  · exact Origins.follows_initial (by decide +kernel)
   · intro i _
     rw [arity]
     match i with
@@ -186,7 +158,7 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
       local_type F i = some c := by
     rw [local_type,locals,env]
     exact h
-  refine ⟨rfl,types,?_,⟨by simp [args],?_,?_⟩,?_⟩
+  refine ⟨rfl,types,?_,⟨rfl,by simp [args],?_,?_⟩,?_⟩
   · have size : frame.locals = 3 := by decide +kernel
     have count : frame.arity = 1 := by decide +kernel
     constructor
@@ -211,7 +183,7 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
   · intro i h _
     rw [arity] at h
     obtain rfl : i = 0 := by omega
-    exact .head _
+    exact .inl (.head _)
   rw [show mir.body.basicBlocks.toList.length = 2 by decide +kernel,
     show bindings frame types = homes by decide +kernel,show frame.pc = 1 by decide +kernel]
   have result : concrete (context_for F) (.generic 4) = some F.result := by

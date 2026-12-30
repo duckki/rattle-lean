@@ -1,5 +1,6 @@
 -- Local: Whole-function borrow safety for Rust 1.100.1 dynamic indexing of shared references.
 import Rust.Proofs.Coverage.Rebinding
+import Rust.Proofs.Coverage.LoanSteps
 import Rust.Proofs.BorrowSafety.Alternatives
 
 namespace Tests.Rust.Index
@@ -82,43 +83,16 @@ private def original (n : Nat) : Origin := ⟨some (.input (elem n)),[],true⟩
 private theorem ready (e : Environment) (n : Nat) : Ready e (original n) :=
   ⟨rfl,by simp [original]⟩
 
-private theorem canTake : CanRoute src env get := by
-  refine ⟨?_,.inl (by decide),.inr ?_,?_,?_,by simp [get]⟩
-  · intro op h
-    simp [get] at h
-    rcases h with rfl|rfl
-    · exact ⟨rfl,trivial⟩
-    refine ⟨trivial,?_⟩
-    intro pair hp
-    change pair ∈ [(elem 0,false),(elem 1,false)] at hp
-    simp at hp
-    rcases hp with rfl|rfl
-    · exact ⟨⟨original 0,false,rfl,ready _ _,rfl,id⟩,fun _ _ => rfl⟩
-    · exact ⟨⟨original 1,false,rfl,ready _ _,rfl,id⟩,fun _ _ => rfl⟩
-  · intro s t d hs ht _
-    simp [get] at hs ht
-    rcases hs with ⟨rfl,_⟩|⟨rfl,_⟩ <;> rcases ht with ⟨rfl,_⟩|⟨rfl,_⟩
-    · exact ⟨rfl,rfl,original 0,original 0,rfl,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 0,original 1,rfl,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 1,original 0,rfl,rfl,rfl,rfl,rfl,rfl⟩
-    · exact ⟨rfl,rfl,original 1,original 1,rfl,rfl,rfl,rfl,rfl,rfl⟩
-  · intro pair hp
-    change pair ∈ [(result,false)] at hp
-    obtain rfl := List.mem_singleton.mp hp
-    exact ⟨_,.head _⟩
-  · intro s d h
-    simp [get] at h
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    · exact ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,original 0,false,rfl,ready _ _,
-        rfl,rfl,⟨0,rfl,.refl _⟩,by simp⟩
-    · exact ⟨⟨_,.tail _ (.head _),by decide⟩,by decide,original 1,false,rfl,ready _ _,
-        rfl,rfl,⟨0,rfl,.refl _⟩,by simp⟩
+private theorem canTake : CanRoute src env get :=
+  ((Origins.transfer src env get).get (by decide +kernel)).down
+
+private def escapeCheck :=
+  (Origins.resultSlot src fn.parameters.length (route env get) result.1 result).get (by decide +kernel)
 
 private theorem escapes : Escapes src fn (route env get) result :=
-  ⟨original 0,.input (elem 0),rfl,ready _ _,rfl,by decide +kernel,rfl,0,rfl,.refl _⟩
+  escapeCheck.proof (show ∀ i ∈ escapeCheck.inputs, i = 0 by decide +kernel)
 
--- The representative is the first element. The theorem must also
--- justify the second element, which is never selected by List.find?.
+-- The result must justify even the element that comes second in the links.
 example
     : ∃ o root,
         env.lookup (elem 1) = some o
@@ -127,22 +101,22 @@ example
         ∧ Root.InScope fn root
         ∧ Root.MayReturn src result root
         ∧ src.regions.Satisfies (some root) (src.regions.region result) :=
-  alternative_escape src fn env get canTake _ _ (.tail _ (.head _)) escapes
+  (alternative_escape src fn env get canTake _ _ (.tail _ (.head _)) escapes).resolve_left
+    (by decide +kernel)
 
 -- Altering the lifetime of only the second element prevents the
--- projection from using the first as a representative.
+-- uniform projection from combining the two regions.
 private def distinct : Regions where
   region s := if s = elem 1 then some 1 else some 0
 
 example : ¬ CanRoute {src with regions := distinct} env get := by
   intro ok
   have uniform := ok.2.2.1.resolve_left (by decide)
-  obtain ⟨_,_,a,b,ha,hb,_,_,same,_⟩ :=
+  have agree :=
     uniform (elem 0) (elem 1) result (.head _) (.tail _ (.head _)) (by decide)
   have e0 : env.lookup (elem 0) = some (original 0) := rfl
   have e1 : env.lookup (elem 1) = some (original 1) := rfl
-  cases Option.some.inj (e0.symm.trans ha)
-  cases Option.some.inj (e1.symm.trans hb)
+  have same := agree.regions e0 e1 rfl
   contradiction
 
 theorem covered : LinkedCrateCoverage #[mir] facts := by
@@ -261,6 +235,7 @@ private theorem exitOk (i : Nat) (hi : i = 0 ∨ i = 1)
       exact ⟨_,.head _⟩
     · intro s d h
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
+      rw [Environment.inactive_of_lookup look]
       refine ⟨⟨_,.tail _ (.head _),?_⟩,by change Under result result; decide,original i,false,look,ready _ _,?_,rfl,fits,by simp⟩
       · rcases hi with rfl|rfl <;> decide
       · rcases hi with rfl|rfl <;> rfl
@@ -268,7 +243,7 @@ private theorem exitOk (i : Nat) (hi : i = 0 ∨ i = 1)
   · intro p m kind
     cases p
     case cons => contradiction
-    refine ⟨original i,.input (elem i),?_,ready _ _,rfl,?_,rfl,fits⟩
+    refine ⟨original i,.input (elem i),?_,ready _ _,rfl,?_,rfl,by rcases hi with rfl|rfl <;> exact fits⟩
     · rcases hi with rfl|rfl <;> rfl
     · change 0 < fn.parameters.length
       decide +kernel
@@ -361,9 +336,9 @@ theorem short_alternative : ¬ LinkedCrateCoverage #[mir] (distinctFacts False) 
     simp [before,Step.source,Step.events] at h
     rcases h with rfl|rfl|rfl <;> decide)
   have checked := (ok.2.2.2.2.1 (elem 1) result (.head _)).2.2
-  rw [untouched.2,ite_eq_right (by decide : ¬ false = true)] at checked
-  obtain ⟨o,_,lookup,_,_,_,fits,_⟩ := checked
   have start : (Flow.initial graph fn).lookup (elem 1) = some (original 1) := rfl
+  rw [Environment.inactive_of_lookup (untouched.1.trans start),untouched.2,ite_eq_right (by decide : ¬ false = true)] at checked
+  obtain ⟨o,_,lookup,_,_,_,fits,_⟩ := checked
   cases Option.some.inj (lookup.symm.trans (untouched.1.trans start))
   have fits := fits.primary
   change ∃ a, some 1 = some a ∧ Outlives graph.regions a 0 at fits

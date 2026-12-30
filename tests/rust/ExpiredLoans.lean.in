@@ -1,0 +1,32 @@
+-- Local: Replay the ordinary proposed loan schedule for selected negative controls.
+import Rust.Tools.RattleImport
+import Rust.Proofs.Coverage.Expired
+
+open Rust Rust.Coverage Rust.Translation Rust.Translation.Import Rust.Borrow.Flow
+
+set_option maxRecDepth 65536
+set_option maxHeartbeats 10000000
+
+/-- Use the same explicit effect assumptions as the caller scan. Recompute
+    the source and default schedule from the candidate in the kernel. -/
+def withSchedule {α : Sort _} (item : OpenItem) (base : Caller) (m : Rust.MIR.Function)
+    (visit : Source → Rattle.Language.Function → Rust.Borrow.Places.Graph Step → Nat → α) :=
+  let c := base.conditional.caller
+  let p := linkedModes c.root item m
+  let fuel := 3 * (m.body.basicBlocks.size + 1)
+  let src := (Scan.source false c.root p (fun _ => False)).bind (some c.target)
+  let plan := LoanPaths.propose src c.target fuel 0 [] []
+  visit src c.target (LoanPaths.graph plan src c.target) fuel
+
+def checkExpired (b : Rust.Tools.Import.Candidate) (idx : Nat) : Bool :=
+  (b.caller idx).any fun c => c.root.crate[0]?.any fun m =>
+    withSchedule b.item c m LoanPaths.rejects
+
+def Rejected (b : Rust.Tools.Import.Candidate) (idx : Nat) :=
+  ∃ (c : Caller) (m : Rust.MIR.Function), b.caller idx = some c ∧ c.root.crate[0]? = some m ∧
+    withSchedule b.item c m (fun s f g _ => ¬ Checks s f g)
+
+theorem rejected {b idx} (ok : checkExpired b idx) : Rejected b idx := by
+  simp only [checkExpired,Option.any_eq_true] at ok
+  obtain ⟨c,caller,m,mir,bad⟩ := ok
+  exact ⟨c,m,caller,mir,LoanPaths.rejects_sound bad⟩

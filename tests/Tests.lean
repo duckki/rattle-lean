@@ -26,6 +26,7 @@ import Checks.RustFresh
 import Checks.RustFlags
 import Checks.RustExclusiveTree
 import Checks.RustStoreLoop
+import Checks.RustEnclosures
 import Checks.RustIndex
 import Checks.RustExecution
 import Checks.RustTranslation

@@ -2,6 +2,7 @@
 module
 
 public import Rust.Proofs.Compatibility.References.Write
+public import Rust.Proofs.Compatibility.References.Octets
 public import Rust.Proofs.Compatibility.References.Load
 
 @[expose] public section
@@ -66,6 +67,38 @@ private theorem store_input {nans : Nat} {ys : Bytes}
   rw [eq]
   exact ⟨_,rfl,rfl⟩
 
+/-- The byte range of a store can be a subobject. Its owner supplies
+    a frame for the remaining bytes and a way to restore the enclosing
+    assertion after every valid encoding of the new value. -/
+theorem store_into {accept : Value → Prop} {pre post : Pred C}
+    (machine : L.machine_state = machine_state C m) (atPlace : Located F l place p c)
+    (shape : HasLayout D c)
+    (valid : ∀ nans, ∃ xs, (layout_for D c).encode nans x = some xs ∧ DecodesAs D c accept xs)
+    (source : Denotation.read (context_for F) l src = some x)
+    (split : ∀ view r, pre.holds view r → ∃ bytes, ∃ rest : Pred C,
+      p.address % (layout_for D c).align = 0 ∧
+      (bytes_at C .whole p (layout_for D c).size bytes ∗ rest).holds view r ∧
+      ∀ ys, Octets.Valid ys → DecodesAs D c accept ys →
+        Entails (bytes_at C .whole p (layout_for D c).size ys ∗ rest) post) :
+    Effects L claim pre (run_statement (context_for F) F.locals (.store place src) l)
+      (fun flow => given (flow = .normally l) post) := by
+  rw [run_statement]
+  apply Effects.bind (choices pre _)
+  intro nans
+  obtain ⟨ys,encoded,decodes⟩ := valid nans
+  apply Effects.request (.inl (.on_world (.plain (.store p (layout_for D c).size (layout_for D c).align ys))))
+  intro view r before
+  obtain ⟨bytes,rest,aligned,held,restore⟩ := split view r before
+  have step := store_input atPlace shape source encoded
+  obtain ⟨next,head,ret⟩ := step.bind (k := fun _ => Trees.pure (Flow.normally l))
+    (b := Flow.normally l) rfl
+  refine ⟨next,head,trivial,?_⟩
+  let done := fun flow => given (flow = Flow.normally l) post
+  apply store (K := fun a => at_return done (next a)) (claim := claim)
+    (xs := bytes) (ys := ys) (F := rest) machine aligned _ view r held
+  intro u bank written
+  exact ⟨_,(eq_pure ret).symm,rfl,restore ys (Octets.encoded shape encoded) decodes u bank written⟩
+
 /-- A full write establishes a valid representation, even when the
     previous bytes were uninitialized. -/
 theorem initialize_as {accept : Value → Prop} {pre : Pred C}
@@ -80,23 +113,12 @@ theorem initialize_as {accept : Value → Prop} {pre : Pred C}
         (fun flow =>
           given (flow = .normally l)
             (ReferentAs C D c accept true (.ptr p) ∗ carry)) := by
-  rw [run_statement]
-  apply Effects.bind (choices (pre ∗ carry) _)
-  intro nans
-  obtain ⟨ys,encoded,decodes⟩ := valid nans
-  apply Effects.request (.inl (.on_world (.plain (.store p (layout_for D c).size (layout_for D c).align ys))))
+  apply store_into machine atPlace shape valid source
   rintro view r ⟨left,right,together,before,carried⟩
   obtain ⟨aligned,bytes,owns⟩ := storage view left before
-  have step := store_input atPlace shape source encoded
-  obtain ⟨next,head,ret⟩ := step.bind (k := fun _ => Trees.pure (Flow.normally l))
-    (b := Flow.normally l) rfl
-  refine ⟨next,head,trivial,?_⟩
-  let post := fun flow => given (flow = Flow.normally l) (ReferentAs C D c accept true (.ptr p) ∗ carry)
-  apply store (K := fun a => at_return post (next a)) (claim := claim)
-    (xs := bytes) (ys := ys) (F := carry) machine aligned _ view r
-    ⟨left,right,together,owns,carried⟩
-  rintro u bank ⟨a,b,j,stored,rest⟩
-  exact ⟨_,(eq_pure ret).symm,rfl,a,b,j,⟨p,.whole,ys,⟨rfl,aligned,decodes⟩,stored⟩,rest⟩
+  refine ⟨bytes,carry,aligned,⟨left,right,together,owns,carried⟩,?_⟩
+  rintro ys _ decodes u bank ⟨a,b,j,stored,rest⟩
+  exact ⟨a,b,j,⟨p,.whole,ys,⟨rfl,aligned,decodes⟩,stored⟩,rest⟩
 
 theorem initialize_effects {pre : Pred C} (machine : L.machine_state = machine_state C m)
     (atPlace : Located F l place p c)
@@ -117,6 +139,59 @@ theorem initialize_slot {pre : Pred C} (machine : L.machine_state = machine_stat
         (run_statement (context_for F) F.locals (.store place src) l)
         (fun flow => given (flow = .normally l) (Writable C D c (.ptr p) ∗ carry)) := by
   exact (initialize_effects machine atPlace shape valid source typed storage).sound
+
+/-- Replacing bytes only needs aligned writable storage. A later read
+    would require a separate proof of the contents and their type. -/
+theorem store_storage (machine : L.machine_state = machine_state C m)
+    (atPlace : Located F l place p c) (shape : HasLayout D c) (valid : Storable D c)
+    (source : Denotation.read (context_for F) l src = some x) (typed : HasType D c x) :
+    let P := StorageFor C D c p ∗ carry
+    Triple L claim P (run_statement (context_for F) F.locals (.store place src) l)
+      (fun flow => given (flow = .normally l) P) := by
+  apply Effects.sound
+  apply store_into machine atPlace shape (valid x typed) source
+  rintro view r ⟨left,right,together,⟨aligned,bytes,owns⟩,carried⟩
+  refine ⟨bytes,carry,aligned,⟨left,right,together,owns,carried⟩,?_⟩
+  rintro ys _ _ u bank ⟨a,b,j,stored,rest⟩
+  exact ⟨a,b,j,⟨aligned,ys,stored⟩,rest⟩
+
+private theorem bytes_fit (size : Nat) {xs : Bytes} (h : Octets.Valid xs) :
+    (to_list size xs).length = size ∧ Language.all is_byte (to_list size xs) = true := by
+  induction size generalizing xs with
+  | zero => exact ⟨rfl,rfl⟩
+  | succ n ih =>
+    obtain ⟨len,ok⟩ := ih (xs := fun i => xs i.succ) (fun i => h i.succ)
+    simp [to_list,len,Language.all,h 0,ok]
+
+/-- A whole payload store restores the enclosing byte view. Its old
+    bytes need never have represented a value of the payload type. -/
+theorem store_uninit (machine : L.machine_state = machine_state C m)
+    (atPlace : Located F l place p c)
+    (shape : HasLayout D c) (valid : Storable D c)
+    (wrapper : HasLayout D (.maybe_uninit_of c))
+    (layout : layout_for D (.maybe_uninit_of c) = maybe_uninit_layout c (layout_for D c))
+    (source : Denotation.read (context_for F) l src = some x) (typed : HasType D c x)
+    : let P := Writable C D (.maybe_uninit_of c) (.ptr p) ∗ carry
+      Triple L claim P (run_statement (context_for F) F.locals (.store place src) l)
+        (fun flow => given (flow = .normally l) P) := by
+  apply Effects.sound
+  apply store_into machine atPlace shape (valid x typed) source
+  rintro view r ⟨left,right,together,⟨b,q,bytes,⟨eq,aligned,_⟩,owns⟩,carried⟩
+  cases eq
+  change (bytes_at C .whole p (layout_for D (.maybe_uninit_of c)).size bytes).holds view left at owns
+  rw [layout] at aligned owns
+  refine ⟨bytes,carry,aligned,⟨left,right,together,owns,carried⟩,?_⟩
+  rintro ys legal _ u bank ⟨a,b,j,stored,rest⟩
+  refine ⟨a,b,j,⟨p,q,ys,⟨rfl,?_,?_⟩,?_⟩,rest⟩
+  · rw [layout]; exact aligned
+  · unfold DecodesAs
+    rw [layout]
+    refine ⟨_,rfl,wrapper,?_⟩
+    obtain ⟨len,ok⟩ := bytes_fit (layout_for D c).size
+      (Octets.patch (range 0 (layout_for D c).size) legal (ys := fun _ => .uninit) (fun _ => rfl))
+    simp [layout,maybe_uninit_layout,same_type,only_if,eqb,len,ok]
+  · change (bytes_at C .whole p (layout_for D (.maybe_uninit_of c)).size ys).holds u a
+    rw [layout]; exact stored
 
 theorem store_statement (machine : L.machine_state = machine_state C m)
     (atPlace : Located F l place p c)

@@ -167,6 +167,62 @@ theorem reference_safe_of_borrow_safe {C : Type} {D : Rattle.Language.Declaratio
   rw [entry.locals]
   exact function_initialization _ _ _ path safe
 
+private def visible (xs : Traces) : Traces := fun i => (xs i).filter actual
+
+private theorem visible_cons {i u} (xs : Traces) (h : actual u = true) :
+    visible (before (some (i,u)) xs) = before (some (i,u)) (visible xs) := by
+  funext j
+  by_cases same : j = i <;> simp [visible,Transfers.before,same,h]
+
+private theorem visible_input {D : Rattle.Language.Declarations}
+    {F : Rattle.Sep.Statements.Frame D} {c rv event}
+    (input : Input F c rv event) (xs : Traces) :
+    visible (before event xs) = before event (visible xs) := by
+  cases input with
+  | constant => rfl
+  | read _ mode | field _ _ mode =>
+    apply visible_cons
+    rcases mode with rfl | rfl <;> rfl
+
+private theorem visible_transfers {D : Rattle.Language.Declarations}
+    {F : Rattle.Sep.Statements.Frame D} {b xs}
+    (h : TypedTransfers F b xs) : TypedTransfers F b (visible xs) := by
+  induction h with
+  | ret input => rw [visible_input input]; exact .ret input
+  | assign ty input _ ih =>
+    rw [visible_input input,visible_cons _ rfl]
+    exact .assign ty input ih
+
+/-- Alias chains can contain explicit ends. Erase them on the proof
+    itself. A chain never creates a synthetic exclusive mark. -/
+private theorem visible_chain {D : Rattle.Language.Declarations}
+    {F : Rattle.Sep.Statements.Frame D} {fits part done refs b xs}
+    (h : References.AliasChain F fits part done refs b xs) :
+    References.AliasChain F fits part done refs b (visible xs) := by
+  induction h with
+  | finish body close => exact .finish (visible_transfers body) close
+  | returnRef mem mode ty close =>
+    rw [visible_cons _ (by rcases mode with rfl | rfl <;> rfl)]
+    exact .returnRef mem mode ty close
+  | assign ty input _ ih =>
+    rw [visible_input input,visible_cons _ rfl]
+    exact .assign ty input ih
+  | project mem mode proj fits ty _ ih =>
+    rw [visible_cons _ (by rcases mode with rfl | rfl <;> rfl),visible_cons _ rfl]
+    exact .project mem mode proj fits ty ih
+  | read mem proj part layout ty _ ih =>
+    rw [visible_cons _ rfl,visible_cons _ rfl]
+    exact .read mem proj part layout ty ih
+  | store mem proj part layout can input _ ih =>
+    rw [visible_input input,visible_cons _ rfl]
+    exact .store mem proj part layout can input ih
+  | @endLoan _ i k _ xs _ ih =>
+    have erased : visible (before (some (i,release k)) xs) = visible xs := by
+      funext j
+      by_cases same : j = i <;> simp [visible,Transfers.before,same,actual,release]
+    rw [erased]
+    exact ih
+
 /-- The proof may insert loan ends at any point in a chain of reference
     operations. Actual reads, writes and reborrows must match a source path. -/
 theorem analysis_references {C : Type} {D : Rattle.Language.Declarations}
@@ -183,10 +239,6 @@ theorem analysis_references {C : Type} {D : Rattle.Language.Declarations}
       → Safe laws s around goal
           (.about .to_go_on (.before_body f.body .in_function)) := by
   intro entry param ty ref body path ok
-  apply References.initialized_safety entry param ty ref body
-  rw [entry.locals]
-  intro j hj
-  rw [← same_first]
-  exact function_initialization _ _ _ path (analyzed_iff.mp ok) j hj
+  exact reference_safe_of_borrow_safe entry param ty ref (visible_chain body) path (analyzed_iff.mp ok)
 
 end Rust.Compatibility

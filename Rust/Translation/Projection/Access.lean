@@ -1,7 +1,7 @@
 -- Local: Project whole-local and place accesses from Rust MIR operands and statements.
 module
 
-public import Rust.BorrowSafety.Access
+public import Rust.Logic.BorrowSafety.Access
 public import Miri.MIR.Syntax
 
 @[expose] public section
@@ -22,12 +22,9 @@ def readOperand {α : Type} (visit : Visitor α) : Operand → Option (List α)
 def readValue {α : Type} (visit : Visitor α) (key : Key) : Rvalue → Option (List α)
   | .ThreadLocalRef _ => some []
   | .CopyForDeref p => visit p .copy
-  -- &raw const *p transports the pointer value without reading its pointee.
-  -- Dereferencing the resulting raw pointer requires independent evidence.
-  -- rustc only inspects the header here. Copying an exclusive Rust
-  -- reference would demand a Copy permission for the entire reference.
-  | .RawPtr .FakeForPtrMetadata ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .inspect
-  | .RawPtr .Const ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .copy
+  -- Forming an address observes the pointer without copying an
+  -- exclusive reference. A later dereference needs its own evidence.
+  | .RawPtr _ ⟨i,#[.Deref]⟩ => visit ⟨i,#[]⟩ .inspect
   | .WrapUnsafeBinder x _ | .Use x _ | .Repeat x _ | .UnaryOp _ x => readOperand visit x
   | .BinaryOp _ x y => do return (← readOperand visit x) ++ (← readOperand visit y)
   | .Cast (.PointerCoercion (.ReifyFnPointer _) _) (.Constant ⟨_,_,.Val .ZeroSized _⟩) _

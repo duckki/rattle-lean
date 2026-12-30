@@ -68,18 +68,18 @@ private theorem through_target (env : Environment) (i : Nat) (ex : Bool) (pre re
   | nil => rfl
   | cons side rest ih => cases side <;> simp only [Through,ih] <;> rfl
 
-private theorem store_target (env : Environment) (root : Option Root) (dest : Slot)
+private theorem store_target (env : Environment) (dest : Slot)
     (i : Nat) (ks : List Rattle.Typing.Key)
-    : StoreChain {src with accesses := a} env root dest i ks
-      = StoreChain src env root dest i ks := by
+    : StoreChain {src with accesses := a} env dest i ks
+      = StoreChain src env dest i ks := by
   induction ks generalizing i with
   | nil => rfl
-  | cons k ks ih => simp only [StoreChain,ih]; rfl
+  | cons k ks ih => simp only [StoreChain,through_target,ih]; rfl
 
 theorem allowed_target (arity : Nat) (env : Environment) (x : Step)
-    : AllowedAt {src with accesses := a} arity env x = AllowedAt src arity env x := by
-  cases x <;> simp only [AllowedAt,CanRoute,OperandOk,Reachable,CanIssue,CanIssueField,
-    StoreThrough,CanInstall,CanView,ProjectedReceiver,through_target,store_target,EscapesAt] <;> rfl
+    : JointStep {src with accesses := a} arity env x = JointStep src arity env x := by
+  cases x <;> simp only [JointStep,AllowedAt,CanRoute,Moving,OperandTransfer,OperandOk,Reachable,CanIssue,CanIssueField,
+    StoreThrough,LocalStore,StoreBound,ProjectedStore,CanInstall,InputInstall,LocalInstall,CanView,Reborrows.guarded,ProjectedReceiver,through_target,store_target,EscapesAt] <;> rfl
 
 private theorem follows_target (arity : h.parameters.length = f.parameters.length)
     (env : Environment) (xs : List Step)
@@ -161,7 +161,7 @@ private theorem bounded_step {n : Nat} {env : Environment} (s : Step)
     : Owners (update env s) n ∧ ∀ j u, (j,u) ∈ s.events → j < n := by
   cases s with
   | finish i k =>
-      obtain ⟨loan,r,atKey,ends⟩ := ok
+      obtain ⟨loan,r,atKey,ends,_⟩ := (jointStep_iff.mp ok).1
       split at ends
       · contradiction
       subst i
@@ -174,6 +174,12 @@ private theorem bounded_step {n : Nat} {env : Environment} (s : Step)
       · rintro j u mem
         obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
         exact bound _ _ atKey
+  | retain loan =>
+      have owner := bound _ _ (jointStep_iff.mp ok).1.1
+      refine ⟨bound,?_⟩
+      intro j u mem
+      simp [Step.events,Loan.finish] at mem
+      rcases mem with ⟨rfl,_⟩ | ⟨rfl,_⟩ <;> exact owner
   | activate loan =>
       have owner : loan.owner < n := raw _ _ (.head _)
       constructor
@@ -185,7 +191,16 @@ private theorem bounded_step {n : Nat} {env : Environment} (s : Step)
       · intro j u mem
         simp [Step.events,Loan.finish,Loan.issue] at mem
         rcases mem with ⟨rfl,_⟩ | ⟨rfl,_⟩ <;> exact owner
-  | borrow loan | borrowField loan _ _ | reserve loan =>
+  | route r =>
+      refine ⟨?_,raw⟩
+      intro k u hit
+      obtain ⟨v,prev,eq⟩ := transferActive.origin (active := env.active)
+        (recent := env.recent) (r := r) (k := k) (u := u) hit
+      rw [eq]
+      exact bound _ _ prev
+  | borrowParts loan _ _ =>
+      exact ⟨install bound (loan := loan) (raw _ _ (.head _)) false [],raw⟩
+  | borrow loan | borrowField loan _ _ | borrowProduct loan _ _ | reserve loan =>
       exact ⟨install bound (loan := loan) (raw _ _ (.head _)) _ _,raw⟩
   | read i p move => cases move <;> exact ⟨bound,raw⟩
   | _ => exact ⟨bound,raw⟩

@@ -102,7 +102,7 @@ private theorem update (c : Rust.MIR.Crate) (f : Language.Function) (path : Path
   refine ⟨f,linked,?_,?_,?_⟩
   · have via (m : Bool) : ViaSlot src (Flow.initial src f) (0,[]) m :=
       ⟨⟨some (.input (0,[])),[],true⟩,true,by simp [Flow.initial,initialAt,arity,Source.kind,k,src],
-        ⟨rfl,by simp⟩,k,fun _ => rfl⟩
+        ⟨rfl,by simp⟩,Source.accessKind_of_kind k,fun _ => rfl⟩
     have through (m : Bool) : Reachable src (Flow.initial src f) 0 (.behind :: path) m := by
       refine ⟨by simp [Source.contains,src,fields],?_⟩
       rcases kind with rfl|rfl <;> exact ⟨via m,trivial⟩
@@ -113,7 +113,10 @@ private theorem update (c : Rust.MIR.Crate) (f : Language.Function) (path : Path
     · simp [steps,Step.events]; constructor <;> exact Nat.lt_of_lt_of_le (by decide) size
     · have w := through true
       have r := through false
-      refine ⟨w,?_,⟨plain,trivial⟩,?_,trivial⟩
+      refine ⟨joint_of_open rfl w CompatibleStorage.idle,
+        joint_of_open rfl ?_ CompatibleStorage.idle,
+        joint_of_open rfl ⟨plain,trivial⟩ CompatibleStorage.idle,
+        joint_of_open rfl ?_ CompatibleStorage.idle,trivial⟩
       · change OperandOk src (Flow.initial src f) ⟨(0,.behind :: path),false⟩
         rw [OperandOk,ite_eq_right (by simp [r.1])]
         exact r
@@ -151,7 +154,7 @@ private theorem update (c : Rust.MIR.Crate) (f : Language.Function) (path : Path
       rcases hi with rfl|rfl|rfl <;> rfl
     have ptr : local_type F 0 = some pointer := by
       rw [local_type,types,← List.getElem?_take_of_lt (show 0 < 4 by decide),locals]; rfl
-    refine .direct (args := .one 0 true [(off,word)]) ⟨by simp [RegisterTypes.one],?_,?_⟩
+    refine .direct (args := .one 0 true [(off,word)]) ⟨rfl,by simp [RegisterTypes.one],?_,?_,rfl⟩
       row table ?_
     · intro i h; change i ∈ [0] at h; obtain rfl := List.mem_singleton.mp h; exact ⟨by rw [arity]; decide,ptr,k⟩
     · intro i h _; have : i = 0 := by omega
@@ -216,7 +219,7 @@ private theorem row : src.accesses fn 0 = some (steps.flatMap Step.source,[]) :=
 theorem borrow : Rust.BorrowSafe src fn := by
   refine oneBlock (xs := steps) row (by decide +kernel) (by decide +kernel)
     (by decide +kernel) rfl ?_ ?_
-  · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨loan,false,rfl,rfl⟩,
+  · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨loan,false,rfl,rfl,by decide +kernel⟩,
       ⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
     refine ⟨⟨none,[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
     intro k mem
@@ -226,7 +229,7 @@ theorem borrow : Rust.BorrowSafe src fn := by
     rw [show fn.parameters.length = 1 by decide +kernel]
     match i with
     | 0 =>
-        exact ⟨⟨trivial,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,trivial⟩
+        exact ⟨⟨trivial,by intro h; cases h⟩,initial_allowed _,⟨trivial,by intro h; cases h⟩,trivial,trivial⟩
     | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
     | 2 => exact ⟨⟨trivial,by simp [readMode]⟩,initial_allowed _,trivial⟩
     | _ + 3 => trivial
@@ -302,7 +305,7 @@ theorem borrow : Rust.BorrowSafe src fn := by
   refine oneBlock (xs := steps) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) rfl ?_ ?_
   · refine ⟨⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,
-      ⟨reader,false,rfl,rfl⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,
+      ⟨reader,false,rfl,rfl,by decide +kernel⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,
       ⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
     refine ⟨⟨none,[1],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
     intro k mem
@@ -313,17 +316,17 @@ theorem borrow : Rust.BorrowSafe src fn := by
     match i with
     | 0 =>
         refine ⟨
-          ⟨trivial,by decide⟩,
+          ⟨trivial,by intro h; cases h⟩,
           initial_allowed _,
-          ⟨trivial,by decide⟩,
+          ⟨trivial,by intro h; cases h⟩,
           trivial,
-          ⟨⟨rfl,rfl⟩,by decide⟩,?_,
-          ⟨trivial,by decide⟩,?_,
+          ⟨⟨rfl,rfl⟩,by simp⟩,?_,
+          ⟨trivial,by simp [readMode]⟩,?_,
           trivial
         ⟩
         · exact ⟨fun _ _ _ => ⟨rfl,rfl⟩,fun _ _ => ⟨rfl,rfl⟩⟩
         · exact ⟨fun _ _ _ => ⟨rfl,rfl⟩,fun _ => ⟨rfl,rfl⟩⟩
-    | 1 | 2 | 3 | 4 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 1 | 2 | 3 | 4 => exact ⟨⟨trivial,by simp [readMode]⟩,initial_allowed _,trivial⟩
     | _ + 5 => trivial
 
 -- Finishing at either adjacent wrong point fails for different reasons.
@@ -370,8 +373,8 @@ theorem borrow : Rust.BorrowSafe src fn := by
   refine oneBlock (xs := steps) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) rfl ?_ ?_
   · refine ⟨⟨rfl,trivial⟩,⟨rfl,trivial⟩,
-      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨first,false,rfl,rfl⟩,
-      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨second,false,rfl,rfl⟩,
+      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨first,false,rfl,rfl,by decide +kernel⟩,
+      ⟨rfl,by decide,rfl,trivial,trivial⟩,⟨rfl,?_,trivial⟩,⟨rfl,trivial⟩,⟨second,false,rfl,rfl,by decide +kernel⟩,
       ⟨rfl,trivial⟩,trivial⟩
     · refine ⟨⟨none,[2],true⟩,false,rfl,⟨rfl,?_⟩,rfl,id⟩
       intro k mem
@@ -384,9 +387,9 @@ theorem borrow : Rust.BorrowSafe src fn := by
   · intro i _
     rw [show fn.parameters.length = 1 by decide +kernel]
     match i with
-    | 0 | 1 | 4 | 5 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 0 | 1 | 4 | 5 => exact ⟨⟨trivial,by simp [readMode]⟩,initial_allowed _,trivial⟩
     | 2 | 3 =>
-        exact ⟨⟨trivial,by decide⟩,initial_allowed _,⟨trivial,by decide⟩,trivial,trivial⟩
+        exact ⟨⟨trivial,by intro h; cases h⟩,initial_allowed _,⟨trivial,by intro h; cases h⟩,trivial,trivial⟩
     | _ + 6 => trivial
 
 example : ¬ Via src ((steps.take 7).foldl Flow.update (Flow.initial src fn)) 4 false := by

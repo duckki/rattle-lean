@@ -3,7 +3,7 @@ module
 
 public import Rust.Correctness.Compatibility.Loans
 public import Rust.Proofs.Coverage.Traces
-public import Rust.Typing.Transfers
+public import Rust.Logic.Typing.Transfers
 
 @[expose] public section
 namespace Rust.Transfers

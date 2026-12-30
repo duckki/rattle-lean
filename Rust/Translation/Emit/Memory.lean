@@ -63,7 +63,8 @@ def newBox (p : Place) (e : TyId) (x : Rattle.Typed.Operand) : M Unit := do
   let size ← fresh (← term (.scalar .usize))
   for st in ← mappingSize e size do
     emit st
-  let ptr ← fresh (← ty t)
+  -- The mapping can be null. Only the successful branch produces a Box.
+  let ptr ← fresh (← term (.pointer true (← ty e)))
   mapStorage ptr size
   emit (.write (.deref (.variable ptr) (← ty e)) x)
   write p fun v => .assign v (.operand (.move ptr))
@@ -272,7 +273,7 @@ def storageMethod (p : Place) (method : String) (e : TyId) (ops : List Argument)
       let size ← fresh (← term (.scalar .usize))
       for st in ← mappingSize e size do
         emit st
-      let ptr ← fresh (← ty t)
+      let ptr ← fresh (← term (.pointer true (← ty inner)))
       mapStorage ptr size
       put (.move ptr)
   | "box_assume_init",[(a,u)] =>

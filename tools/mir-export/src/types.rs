@@ -416,8 +416,43 @@ impl<'tcx> Export<'_, 'tcx> {
                 )
             }
         }
-        let k = if let Some(repr) = d.repr().int {
-            let ty = repr.to_ty(tcx);
+        // Without an integer repr a fieldless enum can still have
+        // explicit discriminants. Reserve the ordinal wire form for
+        // indices. A scalar literal otherwise needs its actual tag width
+        // and signedness to recover the declared constructor.
+        let tag = if let Some(repr) = d.repr().int {
+            Some(repr.to_ty(tcx).to_string())
+        } else if d.is_enum()
+            && arities.len() > 1
+            && arities.iter().all(|&n| n == 0)
+            && d.discriminants(tcx)
+                .any(|(i, v)| v.val != i.as_usize() as u128)
+        {
+            use rustc_abi::{Primitive, TagEncoding, Variants};
+            let t = Ty::new_adt(tcx, d, a);
+            let layout = tcx
+                .layout_of(self.body.typing_env(tcx).as_query_input(t))
+                .map_err(|_| format!("unknown discriminant layout for {n}"))?;
+            let Variants::Multiple {
+                tag,
+                tag_encoding: TagEncoding::Direct,
+                ..
+            } = &layout.variants
+            else {
+                return Err(format!("expected direct discriminants for {n}"));
+            };
+            let Primitive::Int(size, signed) = tag.primitive() else {
+                return Err(format!("expected integer discriminants for {n}"));
+            };
+            Some(format!(
+                "{}{}",
+                if signed { 'i' } else { 'u' },
+                size.size().bits()
+            ))
+        } else {
+            None
+        };
+        let k = if let Some(tag) = tag {
             let values = d
                 .discriminants(tcx)
                 .map(|(_, v)| {
@@ -426,7 +461,7 @@ impl<'tcx> Export<'_, 'tcx> {
                         .map_err(|_| format!("invalid discriminant {v}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            json!({"tagged":{"name":n,"arities":arities,"tag":ty.to_string(),"values":values}})
+            json!({"tagged":{"name":n,"arities":arities,"tag":tag,"values":values}})
         } else {
             json!({"adt":{"name":n,"arities":arities}})
         };

@@ -13,7 +13,26 @@ open Rattle.Typing (Key Side)
 variable {src : Source} {f : Function} {env : Environment} {xs : List Step}
   {i j : Local} {k : Key} {p q : Path} {tail : List Event}
 
+private def Unprojected (env : Environment) :=
+  ∀ a, env.active a.key = some ⟨a,false⟩ → env.recent.any (narrowerThan a) ≠ true
+
+private theorem Unprojected.empty (idle : ∀ k, env.active k = none) : Unprojected env := by
+  intro a hit
+  rw [idle] at hit
+  contradiction
+
+private theorem unprojected_issue (e : Environment) (b : Loan) :
+    Unprojected (issue e b false) := by
+  intro a active
+  by_cases key : a.key = b.key
+  · simp only [issue,key,ite_true,Option.some.injEq,Active.mk.injEq] at active
+    have same : b = a := active.1
+    subst b
+    cases m : a.mutable <;> simp [issue,m,narrowerThan]
+  · cases m : b.mutable <;> simp [issue,m,narrowerThan,Ne.symm key]
+
 private theorem loan_or_finish (m : Bool) (ok : Follows src f env xs)
+    (clean : Unprojected env)
     (pending : ∀ key a, env.active key ≠ some ⟨a,true⟩)
     (shared : m = false → src.reference j = some false)
     (eq
@@ -24,13 +43,14 @@ private theorem loan_or_finish (m : Bool) (ok : Follows src f env xs)
   cases xs with
   | nil => contradiction
   | cons e xs =>
-      obtain ⟨h,_⟩ := ok
+      have h := ok.valid
       cases e with
       | finish _ _ => exact .inr ⟨_,_,_,rfl⟩
       | activate => exact False.elim (pending _ _ h.1)
+      | retain a => exact False.elim (clean a h.1 h.2.2)
       | read _ _ b =>
           cases m <;> cases b <;> simp [Step.source,Step.events,readMode] at eq
-      | borrowField a _ _ =>
+      | borrowParts a _ _ | borrowField a _ _ =>
           cases m <;> cases b : a.mutable <;> simp [Step.source,Step.events,Loan.issue,b] at eq
       | borrow a =>
           obtain ⟨owner,child,key,path,b⟩ := a
@@ -60,9 +80,9 @@ private theorem starts_loan (m : Bool) (ok : Follows src f env xs)
         = (i,⟨p,if m then .lend k else .share k⟩) :: (j,⟨[],.write⟩) :: tail)
     (empty : ∀ key, env.active key = none := by intro; rfl)
     : ∃ rest, xs = .borrow ⟨i,j,k,p,m⟩ :: rest ∧ rest.flatMap Step.source = tail := by
-  rcases loan_or_finish m ok (by simp [empty]) shared eq with found | ⟨_,key,_,rfl⟩
+  rcases loan_or_finish m ok (.empty empty) (by simp [empty]) shared eq with found | ⟨_,key,_,rfl⟩
   · exact found
-  · obtain ⟨_,_,bad,_⟩ := ok.1
+  · obtain ⟨_,_,bad,_⟩ := ok.valid
     rw [empty] at bad
     contradiction
 
@@ -73,7 +93,7 @@ theorem leading_exclusive (ok : Follows src f env xs)
     (empty : ∀ key, env.active key = none)
     : CanIssue src env ⟨i,j,k,p,true⟩ := by
   obtain ⟨_,rfl,_⟩ := starts_loan true ok (by simp) raw empty
-  exact ok.1
+  exact ok.valid
 
 /-- A leading exclusive borrow must meet its lifetime at issue.
     No placement of loan ends can change the initial origins. -/
@@ -113,9 +133,9 @@ theorem first_reborrow (ok : Rust.BorrowSafe src f) {next child key}
   have pending : ∀ n v, e.active n ≠ some ⟨v,true⟩ := by
     intro n v
     by_cases same : n = k <;> simp [e,issue,a,same,initial,initialAt]
-  rcases loan_or_finish true more pending (by simp) inside with ⟨_,rfl,_⟩ | ⟨_,n,_,rfl⟩
-  · exact more.1
-  obtain ⟨_,_,active,_⟩ := more.1
+  rcases loan_or_finish true more (unprojected_issue _ _) pending (by simp) inside with ⟨_,rfl,_⟩ | ⟨_,n,_,rfl⟩
+  · exact more.valid
+  obtain ⟨_,_,active,_⟩ := more.valid
   have same : n = k := by
     by_cases diff : n = k
     · exact diff
@@ -127,31 +147,35 @@ theorem first_reborrow (ok : Rust.BorrowSafe src f) {next child key}
   obtain ⟨_,rfl,_⟩ := starts_loan true more.2 (by simp) inside none
   exact False.elim
     (expiry src e j k (originOf (initial src f) a)
-      (by simp [e,Environment.origins,issue,a]) (.head _) true more.2.1.2.2.2.1.1)
+      (by simp [e,Environment.origins,issue,a]) (.head _) true more.2.valid.2.2.2.1.1)
 
 -- A nullary constructor (e.g. None) is also a write. With no
--- operands it cannot supply a reference to a different local.
-private theorem starts_write (ok : Follows src f env xs)
+-- operands or active loans it cannot supply a reference to a
+-- different local. A live borrower could update its parent.
+private theorem starts_write (ok : Follows src f env xs) (clean : Unprojected env)
     (eq : xs.flatMap Step.source = (i,⟨p,.write⟩) :: tail)
     : (∃ e rest,
         xs = e :: rest
         ∧ rest.flatMap Step.source = tail
         ∧ e.events = [(i,⟨p,.write⟩)]
         ∧ (update env e).active = env.active
-        ∧ ∀ j, i ≠ j → (update env e).origins j = env.origins j)
+        ∧ ∀ j, i ≠ j → (∀ k, env.active k = none) → (update env e).origins j = env.origins j)
       ∨ ∃ owner key rest, xs = .finish owner key :: rest := by
   cases xs with
   | nil => contradiction
   | cons e xs =>
       cases e with
       | finish => exact .inr ⟨_,_,_,rfl⟩
+      | retain a => exact False.elim (clean a ok.valid.1 ok.valid.2.2)
       | write =>
           simp [Step.source,Step.events] at eq
           obtain ⟨⟨rfl,rfl⟩,rest⟩ := eq
-          exact .inl ⟨_,xs,rfl,rest,rfl,rfl,fun _ _ => rfl⟩
+          refine .inl ⟨_,xs,rfl,rest,rfl,rfl,?_⟩
+          intro j diff _
+          simp [update,Environment.origins,renew,beq_iff_eq,Ne.symm diff]
       | read _ _ m =>
           cases m <;> simp [Step.source,Step.events,readMode] at eq
-      | borrow a | borrowField a _ _ | activate a =>
+      | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
           cases b : a.mutable <;> simp [Step.source,Step.events,Loan.issue,b] at eq
       | route r =>
           cases t : r.inputs with
@@ -163,13 +187,16 @@ private theorem starts_write (ok : Follows src f env xs)
                 cases g : r.links with
                 | nil => rfl
                 | cons pair _ =>
-                    obtain ⟨a,mem,_⟩ := (ok.1.2.2.2.2.1 pair.1 pair.2 (by rw [g]; exact .head _)).1
+                    obtain ⟨a,mem,_⟩ := (ok.valid.2.2.2.2.1 pair.1 pair.2 (by rw [g]; exact .head _)).1
                     simp [t] at mem
               refine .inl
-                ⟨_,xs,rfl,rest,by simp [Step.events,Route.events,t,writes],rfl,?_⟩
-              intro j diff
-              simp [update,Environment.origins,writeThrough,installedFrom,guard,failure,
-                view,route,empty,t,Under,diff,writes]
+                ⟨_,xs,rfl,rest,by simp [Step.events,Route.events,t,writes],
+                  by simp [update,writeThrough,transferActive,t],?_⟩
+              intro j diff idle
+              have retired : owners env r.dest.1 = [] := by
+                simp [owners,idle]
+              simp [update,Environment.origins,writeThrough,changedOwner.inactive idle,replacedKeys.inactive idle,installedFrom,guard,failure,
+                view,route,retiredBy,empty,t,Under,diff,writes,retired]
           | cons op _ =>
               cases g : op.move <;>
                 simp [Step.source,Step.events,Route.events,t,Input.event,readMode,g] at eq
@@ -186,8 +213,9 @@ private theorem starts_read (empty : ∀ key, env.active key = none)
   cases xs with
   | nil => contradiction
   | cons e xs =>
-      obtain ⟨h,_⟩ := ok
+      have h := ok.valid
       cases e with
+      | retain a => exact False.elim (Unprojected.empty empty a h.1 h.2.2)
       | finish =>
           obtain ⟨_,_,bad,_⟩ := h
           rw [empty] at bad
@@ -195,14 +223,16 @@ private theorem starts_read (empty : ∀ key, env.active key = none)
       | read _ _ m =>
           cases m <;> simp [Step.source,Step.events,readMode] at eq
           obtain ⟨⟨rfl,rfl⟩,_⟩ := eq
-          simp only [Allowed,AllowedAt,OperandOk] at h
+          simp only [AllowedAt] at h
+          have h := h.operand
+          unfold OperandOk at h
           split at h
           · exact h.1.1
           · exact deref h
       | route r =>
           obtain ⟨first,rest,t⟩ := List.exists_cons_of_ne_nil (show r.inputs ≠ [] from by
             intro t; simp [Step.source,Step.events,Route.events,t,Route.writes_of_inputs_nil t] at eq)
-          have ok := h.1 first (by rw [t]; exact .head _)
+          have ok := (h.1 first (by rw [t]; exact .head _)).operand
           simp only [Step.source,Step.events,Route.events,t,List.flatMap_cons,
             List.map_cons,List.cons_append,List.cons.injEq,Input.event,Prod.mk.injEq,
             Use.mk.injEq] at eq
@@ -211,9 +241,28 @@ private theorem starts_read (empty : ∀ key, env.active key = none)
           split at ok
           · exact ok.1.1
           · exact deref ok
-      | borrow a | borrowField a _ _ | activate a =>
+      | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
           cases b : a.mutable <;> simp [Step.source,Step.events,Loan.issue,b] at eq
       | _ => simp [Step.source,Step.events] at eq
+
+/-- Entry references and address contracts never grant the independent
+    protection of a program or thread constant. -/
+theorem initial_loan_key (s : Source) (f : Function) (a : Loan) :
+    a.key ∈ (originOf (initial s f) a).keys := by
+  by_cases direct : a.path = [.behind]
+  · let slot := (a.owner,([] : Path))
+    have atSlot : parents (initial s f) a.owner [] a.path =
+        ((initial s f).lookup slot).toList := by
+      simp only [direct,parents,dereferences,slot]
+      cases h : (initial s f).lookup (a.owner,[]) <;> simp [List.filterMap,h]
+    simp only [originOf,atSlot,loanKeys]
+    by_cases inArgs : slot.1 < f.parameters.length <;>
+      cases hs : s.kind slot <;> cases hb : s.addressOrigin f.parameters.length slot with
+      | none => simp [initial,initialAt,inArgs,hs,hb]
+      | some bound =>
+        cases bound <;> simp [initial,initialAt,inArgs,hs,hb,Source.bindingRoot] <;>
+          split <;> simp
+  · simp [originOf,loanKeys,direct]
 
 /-- A shared reborrow is still needed at the read. No placement of ends
     can authorize a write to that same owner place in between. -/
@@ -240,8 +289,8 @@ theorem write_before_read
   obtain ⟨rest,rfl,inside⟩ := starts_loan false (flow _ full) (fun _ => shared) eq.symm
   let a : Loan := ⟨owner,child,k,path,false⟩
   obtain ⟨issueOk,follows⟩ := flow _ full
-  have diff : owner ≠ child := issueOk.2.1
-  rcases starts_write follows inside with ⟨e,rest,rfl,_,events,_⟩ | ⟨i,key,rest,rfl⟩
+  have diff : owner ≠ child := (jointStep_iff.mp issueOk).1.2.1
+  rcases starts_write follows (unprojected_issue _ _) inside with ⟨e,rest,rfl,_,events,_⟩ | ⟨i,key,rest,rfl⟩
   · have take := access [.borrow a,e] (.stop found ⟨rest,rfl⟩)
       owner (bounds _ _ (.head _))
     have ownerUses : uses [.borrow a,e] owner =
@@ -251,33 +300,35 @@ theorem write_before_read
     rw [ownerUses,decide_eq_true param] at take
     have free := (take.2.2.2.1.2 [] (by simp)).2
     simp [advance,available] at free
-  · obtain ⟨⟨loan,reserved,active,_⟩,ok⟩ := follows
+  · obtain ⟨loan,reserved,active,_⟩ := follows.valid
+    have ok := follows.2
     by_cases keyEq : key = k
     case neg =>
       simp [update,issue,keyEq,initial,initialAt] at active
     subst key
     change rest.flatMap Step.source = _ at inside
-    rcases starts_write ok inside with ⟨e,rest,rfl,reads,_,active,same⟩ | ⟨_,_,rest,rfl⟩
-    · have none : ∀ key, (expire (issue (initial src f) a false) k).active key = Option.none := by
-        intro key
-        by_cases same : key = k <;> simp [expire,issue,a,initial,initialAt,same]
-      change (update (expire (issue (initial src f) a false) k) e).active = (expire (issue (initial src f) a false) k).active at active
+    have none : ∀ key, (expire (issue (initial src f) a false) k).active key = Option.none := by
+      intro key
+      by_cases same : key = k <;> simp [expire,issue,a,initial,initialAt,same]
+    rcases starts_write ok (.empty none) inside with ⟨e,rest,rfl,reads,_,active,same⟩ | ⟨_,_,rest,rfl⟩
+    · change (update (expire (issue (initial src f) a false) k) e).active = (expire (issue (initial src f) a false) k).active at active
       have via := starts_read (env := update (expire (issue (initial src f) a false) k) e)
         (by rw [active]; exact none) ok.2 reads
       have before : Via src (expire (issue (initial src f) a false) k) child false := by
         obtain ⟨o,b,get,ready,kind,mutable⟩ := via
-        refine ⟨o,b,(same child diff).symm.trans get,?_,kind,mutable⟩
+        refine ⟨o,b,(same child diff none).symm.trans get,?_,kind,mutable⟩
         exact ⟨ready.1,fun n h => by rw [← active]; exact ready.2 n h⟩
       apply expiry src (issue (initial src f) a false) child k
         (originOf (initial src f) a) (by simp [issue,Environment.origins,a]) _ false before
-      exact .head _
-    · obtain ⟨_,_,bad,_⟩ := ok.1
+      exact initial_loan_key src f a
+    · obtain ⟨_,_,bad,_⟩ := ok.valid
       simp [update,expire,issue,initial,initialAt] at bad
       exact bad.1 bad.2.1
 
 -- A transfer at position four cannot supply any of the first four
--- events. The only invisible step available there is a loan end.
+-- events. Before projection the only invisible step is a loan end.
 private theorem before_call {suffix : List Step} {r : Route} {more}
+    (ok : Follows src f env xs) (clean : Unprojected env)
     (plan : routing (xs ++ suffix) 2 = (4,r) :: more)
     (eq : xs.flatMap Step.source = (i,⟨p,.copy⟩) :: tail)
     : (∃ rest, xs = .read i p false :: rest ∧ rest.flatMap Step.source = tail)
@@ -291,8 +342,9 @@ private theorem before_call {suffix : List Step} {r : Route} {more}
           cases m <;> simp [Step.source,Step.events,readMode] at eq
           obtain ⟨⟨rfl,rfl⟩,rest⟩ := eq
           exact .inl ⟨_,rfl,rest⟩
+      | retain a => exact False.elim (clean a ok.valid.1 ok.valid.2.2)
       | route => simp [routing] at plan
-      | borrow a | borrowField a _ _ | activate a =>
+      | borrow a | borrowParts a _ _ | borrowField a _ _ | activate a =>
           cases b : a.mutable <;> simp [Step.source,Step.events,Loan.issue,b] at eq
       | _ => simp [Step.source,Step.events] at eq
 
@@ -303,8 +355,9 @@ private theorem no_steps (none : ∀ key, env.active key = Option.none)
   | nil => rfl
   | cons e xs =>
       cases e with
+      | retain a => exact False.elim (Unprojected.empty none a ok.valid.1 ok.valid.2.2)
       | finish =>
-          obtain ⟨_,_,bad,_⟩ := ok.1
+          obtain ⟨_,_,bad,_⟩ := ok.valid
           rw [none] at bad
           contradiction
       | route r =>
@@ -321,6 +374,7 @@ private theorem local_origin {s : Slot}
   | nil => exact localRef
   | cons e xs ih =>
       cases e with
+      | retain a => exact ih (env := update env (.retain a)) empty localRef
       | finish i k =>
           apply ih empty
           obtain ⟨o,found,root⟩ := localRef
@@ -394,9 +448,9 @@ theorem read_during_exclusive
   let a : Loan := ⟨owner,child,k,path,true⟩
   obtain ⟨pre,rfl,inside⟩ := starts_loan true follows.1 (by simp)
     (tail := [(owner,⟨path,.copy⟩),(tmp,⟨[],.write⟩)]) first
-  have distinct : owner ≠ child := follows.1.1.2.1
+  have distinct : owner ≠ child := follows.1.valid.2.1
   change routing (pre ++ Step.route r :: post) 2 = _ at schedule
-  rcases before_call schedule inside with ⟨xs,rfl,_⟩ | ⟨i,key,xs,rfl⟩
+  rcases before_call follows.1.2 (unprojected_issue _ _) schedule inside with ⟨xs,rfl,_⟩ | ⟨i,key,xs,rfl⟩
   · have take := access [.borrow a,.read owner path false]
       (.stop found ⟨xs ++ Step.route r :: post,rfl⟩) owner (bounds _ _ (.head _))
     have ownerUses
@@ -407,7 +461,8 @@ theorem read_during_exclusive
     rw [ownerUses,decide_eq_true param] at take
     have bad := (take.2.2.2.1.2 []).2
     simp [advance] at bad
-  · obtain ⟨⟨loan,reserved,active,_⟩,ok⟩ := follows.1.2
+  · obtain ⟨loan,reserved,active,_⟩ := follows.1.2.valid
+    have ok := follows.1.2.2
     by_cases keyEq : key = k
     case neg => simp [update,issue,keyEq,initial,initialAt] at active
     subst key
@@ -417,27 +472,28 @@ theorem read_during_exclusive
       by_cases same : key = k <;> simp [expired,expire,issue,a,initial,initialAt,same]
     change routing (xs ++ Step.route r :: post) 2 = _ at schedule
     change xs.flatMap Step.source = _ at inside
-    rcases before_call schedule inside with ⟨xs,rfl,write⟩ | ⟨_,key,xs,rfl⟩
+    rcases before_call ok (.empty none) schedule inside with ⟨xs,rfl,write⟩ | ⟨_,key,xs,rfl⟩
     case inr =>
-      obtain ⟨_,_,bad,_⟩ := ok.1
+      obtain ⟨_,_,bad,_⟩ := ok.valid
       cases (none key).symm.trans bad
-    rcases starts_write ok.2 write with ⟨e,xs,rfl,empty,_,active,same⟩ | ⟨_,key,xs,rfl⟩
+    rcases starts_write ok.2 (.empty none) write with ⟨e,xs,rfl,empty,_,active,same⟩ | ⟨_,key,xs,rfl⟩
     case inr =>
-      obtain ⟨_,_,bad,_⟩ := ok.2.1
+      obtain ⟨_,_,bad,_⟩ := ok.2.valid
       cases (none key).symm.trans bad
     obtain rfl := no_steps (fun key => by rw [active]; exact none key) ok.2.2 empty
-    have call : CanRoute src (update expired e) r := follows.2.1
-    have arg := call.1 _ moved
-    have mutableChild : src.reference child = some true := follows.1.1.2.2.1
+    have call : CanRoute src (update expired e) r := follows.2.valid
+    have arg := (call.1 _ moved).operand
+    have mutableChild : src.reference child = some true := follows.1.valid.2.2.1
     have contains : src.contains child [] = true := by simp [Source.contains,mutableChild]
     simp only [OperandOk,contains,ite_true] at arg
-    have present := (arg.2 ((child,[]),true) (by simp [Source.components,mutableChild,Under])).1
+    have present := (arg.2 ((child,[]),true) (by
+      cases r.unread <;> simp [Source.observed,Source.components,mutableChild,Under])).1
     split at present
     · simp [Source.conditional] at present
     obtain ⟨o,b,get,ready,kind,mutable⟩ := present
     change (update expired e).active = expired.active at active
     have before : Via src expired child false := by
-      refine ⟨o,b,(same child diff).symm.trans get,?_,kind,mutable⟩
+      refine ⟨o,b,(same child diff none).symm.trans get,?_,kind,mutable⟩
       exact ⟨ready.1,fun n h => by rw [← active]; exact ready.2 n h⟩
     apply expiry src (issue (initial src f) a false) child k
       (originOf (initial src f) a) (by simp [issue,Environment.origins,a]) _ false before

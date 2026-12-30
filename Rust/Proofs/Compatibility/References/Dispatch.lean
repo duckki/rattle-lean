@@ -1,9 +1,10 @@
 -- Local: Discharge Rattle safety and dispatch resources for checked reference operations.
 module
 
-public import Rust.Typing.Function
+public import Rust.Logic.Typing.Function
 public import Rust.Proofs.Compatibility.References.Arm
 public import Rust.Proofs.Compatibility.Function
+public import Rust.Proofs.Typing.References.Contracts
 
 @[expose] public section
 namespace Rust.References
@@ -54,7 +55,7 @@ private theorem start_views {l : Locals} {base : Local → Pointer}
     (arg : ReferenceParameters Z.typing.frame src f args)
     (value : ∀ i ∈ args.roots, l i = some (.ptr (base i)))
     : Views src (Borrow.Flow.initial src f) args.cap base initialLocations l := by
-  apply Views.initial
+  apply Views.initial arg.referencesOnly
   intro i m bound ty
   have mem := arg.complete i bound (by simp [ty])
   exact ⟨value i mem,Option.some.inj (ty.symm.trans (arg.parameter i mem).2.2)⟩
@@ -64,15 +65,16 @@ theorem _root_.Rust.ReferenceParameters.single {F : Frame D} {i : Local} {cap : 
     (slot : local_type F i = some (.scalar .non_null))
     (root : src.reference i = some cap)
     (unique : ∀ j, j < f.parameters.length → (src.reference j).isSome → j = i)
+    (plain : src.addressBindings = [])
     : ReferenceParameters F src f (.one i cap fields) := by
-  refine ⟨by simp [RegisterTypes.one],?_,?_⟩
+  refine ⟨rfl,by simp [RegisterTypes.one],?_,?_,plain⟩
   · simpa [RegisterTypes.one] using And.intro param (And.intro slot root)
   simpa [RegisterTypes.one] using unique
 
 theorem _root_.Rust.ValidInputs.reference {i : Local} {cap : Bool} {fields} {B}
     (input : ReferenceInput Z s around f i B cap fields)
     : ValidInputs laws s around goal f (.reference i cap fields) := by
-  refine .registers (P := fun _ => B) ⟨⟨input.frame,?_,?_⟩,?_⟩
+  refine .registers (P := fun _ => B) ⟨⟨input.frame,?_,?_,rfl,by simp [NestedCells,RegisterTypes.one]⟩,?_⟩
   · simpa [RegisterTypes.one] using input.holder
   · simpa [RegisterTypes.one] using input.own
   intro base w ty
@@ -80,7 +82,7 @@ theorem _root_.Rust.ValidInputs.reference {i : Local} {cap : Bool} {fields} {B}
 
 theorem _root_.Rust.SoundCalls.reference {i : Local} {cap : Bool} {fields}
     : SoundCalls Z (.reference i cap fields) :=
-  ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩
+  ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩
 
 /-- A checked straight-line function needs no per-instruction ownership
     witnesses. The source graph also supplies the result's initialization. -/

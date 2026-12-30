@@ -1,7 +1,7 @@
 -- Local: Inductive block invariants and reachable states for annotated borrow graphs.
 module
 
-public import Rust.BorrowSafety.Analysis.Reachability
+public import Rust.Logic.BorrowSafety.Analysis.Reachability
 public import Rust.Proofs.BorrowSafety.Function
 
 @[expose] public section

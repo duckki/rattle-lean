@@ -1,7 +1,7 @@
 -- Local: interpret instruction effects as Rattle resource transitions.
 module
 
-public import Rust.Typing.Instructions.Effects
+public import Rust.Logic.Typing.Instructions.Effects
 public import Rust.Proofs.Compatibility.Control.Loops
 public import Rattle.Logic.Triples.Monotone
 

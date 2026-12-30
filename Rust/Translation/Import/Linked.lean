@@ -139,6 +139,7 @@ def toFunction (size : Nat) (addTrait : Option Nat) : Result MIR.Function := do
           throw "invalid array length type"
     | .ref _ k
     | .raw _ k
+    | .nonNullRaw _ k
     | .boxed k
     | .array k _
     | .maybeUninit k

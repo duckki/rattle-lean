@@ -41,7 +41,7 @@ theorem on_write
     split <;> simp
   · simp [before, set, h]
 
-theorem on_observe {p : Path} {a : Access} (mode : ReadMode a ∨ a = .inspect)
+theorem on_observe {p : Path} {a : Access} (mode : ReadMode a ∨ a = .inspect ∨ a = .header)
     (bound : i < F.locals.length)
     : Initialized F init (before (some (i, ⟨p, a⟩)) xs)
       ↔ init i = true ∧ Initialized F init xs := by
@@ -50,7 +50,7 @@ theorem on_observe {p : Path} {a : Access} (mode : ReadMode a ∨ a = .inspect)
       simp only [Bool.false_eq_true, false_and, iff_false]
       intro h
       specialize h i bound
-      rcases mode with (rfl | rfl) | rfl <;> cases p <;>
+      rcases mode with (rfl | rfl) | rfl | rfl <;> cases p <;>
         simp [before, hi, fromEntry, afterInitialization] at h
   | true =>
       simp only [true_and]
@@ -102,7 +102,7 @@ theorem write_ok {v : Value} (ty : local_type F i = some c) (hv : HasType D c v)
   rw [layout, Language.bind, enc]
   rfl
 
-private theorem encoded_field {fields : List Field} {vs : Values} {bytes : Bytes}
+theorem encoded_field {fields : List Field} {vs : Values} {bytes : Bytes}
     {part : Field} (get : fields[i]? = some part)
     (enc : encode_fields 0 fields vs = some bytes)
     : ∃ v,
@@ -123,7 +123,7 @@ private theorem encoded_field {fields : List Field} {vs : Values} {bytes : Bytes
               exact ⟨v, rfl, data, by simpa using head⟩
           | succ j => exact ih (i := j) get body
 
-private theorem field_value {parent : Concrete} {v : Value}
+theorem field_value {parent : Concrete} {v : Value}
     (shape : FieldType D parent i c) (typed : HasType D parent v)
     : ∃ fields w,
         v = .aggregate parent 0 fields

@@ -28,14 +28,24 @@ root = "FmtLauncher"
 [[lean_lib]]
 name = "SemanticTests"
 srcDir = "tests"
-globs = ["Logic.Semantics.**", "Checks.**"]
+globs = ["Logic.Semantics.+", "Checks.+"]
 
 [[lean_lib]]
 name = "Miri"
 srcDir = "vendor/lean-miri"
-globs = ["Miri.MIR.**"]
+globs = ["Miri.MIR.+"]
 
 [[lean_exe]]
 name = "scanProjection"
 srcDir = "tools"
 root = "ScanProjection"
+
+[[lean_exe]]
+name = "scanCallers"
+srcDir = "tools"
+root = "ScanCallers"
+
+[[lean_exe]]
+name = "scanJudgments"
+srcDir = "tools"
+root = "ScanJudgments"

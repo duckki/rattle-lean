@@ -1,7 +1,7 @@
 -- Local: All possible sources are checked, independently on each visit.
 module
 
-public import Rust.BorrowSafety.Analysis.Alternatives
+public import Rust.Logic.BorrowSafety.Analysis.Alternatives
 public import Rust.Proofs.BorrowSafety.Routes
 
 @[expose] public section
@@ -163,26 +163,36 @@ theorem untouched_input
             ∧ (update env e).lookup s = env.lookup s := by
         cases e with
         | finish i k =>
-            obtain ⟨_,_,bad,_⟩ := ok.1
+            obtain ⟨_,_,bad,_⟩ := ok.valid
             rw [empty] at bad
             contradiction
-        | borrow a | activate a | borrowField a _ _ =>
+        | borrowProduct a pre dest =>
+            have bad := plain a.issue (List.mem_append_left _ (Step.product_issue a pre dest))
+            cases m : a.mutable <;> simp [Loan.issue,m] at bad
+        | borrow a | activate a | borrowParts a _ _ | borrowField a _ _ =>
             have bad := plain a.issue (.head _)
             cases h : a.mutable <;> simp [Loan.issue,h] at bad
-        | deinit i =>
+        | deinit i _ | destroy i _ =>
             have bad := plain _ (.head _)
             simp at bad
         | reserve a =>
             have bad := plain _ (.head _)
             simp at bad
+        | write i path =>
+            have diff : i ≠ s.1 := ((plain _ (.head _)).resolve_left (by intro h; contradiction)).1
+            have other : s ≠ (i,[]) := fun same => diff (congrArg Prod.fst same).symm
+            exact ⟨empty,present,by simp [update,renew,beq_iff_eq,other]⟩
         | read i path move =>
             cases move
             · exact ⟨empty,present,rfl⟩
             have diff : i ≠ s.1 := ((plain _ (.head _)).resolve_left (by intro h; contradiction)).1
+            have inactive : owners env i = [] := by
+              unfold owners
+              cases env.origins i <;> simp [empty]
             exact ⟨
               empty,
-              by simp [update,consume,Under,diff,present],
-              by simp [update,consume,Under,diff]
+              by simp [update,destroyAt,Under,diff,inactive,present],
+              by simp [update,destroyAt,Under,diff,inactive]
             ⟩
         | route r =>
             have away : ¬ r.underResult s := by
@@ -195,7 +205,7 @@ theorem untouched_input
             have miss : r.links.find? (fun pair => pair.2 == s) = none := by
               apply List.find?_eq_none.mpr
               rintro ⟨x,y⟩ h
-              have sub := (ok.1.2.2.2.2.1 x y h).2.1
+              have sub := (ok.valid.2.2.2.2.1 x y h).2.1
               exact fun eq => away (eq_of_beq eq ▸ sub)
             have keep : r.inputs.any (fun a => a.move && decide (Under a.slot s)) = false := by
               simp only [List.any_eq_false, Bool.and_eq_true,decide_eq_true_eq]
@@ -206,17 +216,25 @@ theorem untouched_input
               · simp
               simp [Input.event,readMode,m] at access
               simp [Under,access]
+            have notRetired : retiredBy env r s.1 = false := by
+              apply List.any_eq_false.mpr
+              intro a _
+              have inactive : owners env a.slot.1 = [] := by
+                unfold owners
+                cases env.origins a.slot.1 <;> simp [empty]
+              simp [inactive]
             have same : (if r.writesResult then view env r.dest else id) s = s := by
               have inactive : owners env r.dest.1 = [] := by
                 unfold owners
                 cases env.origins r.dest.1 <;> simp [empty]
               cases r.writesResult <;> simp [view,inactive]
             exact ⟨
-              empty,
+              transferActive.empty empty r,
               by
-                simp only [update,writeThrough,no_install_without_loan empty,same,route,miss,keep,ite_eq_right away,present]; rfl,
+                simp only [update,writeThrough,changedOwner.inactive empty,refresh.unchanged,replacedKeys.inactive empty,Origin.rebind_empty,no_install_without_loan empty,same,route,miss,keep,notRetired,ite_eq_right away,present]; rfl,
               by
-                simp only [update,writeThrough,no_install_without_loan empty,same,route,miss,keep,ite_eq_right away]; rfl
+                simp only [update,writeThrough,changedOwner.inactive empty,refresh.unchanged,replacedKeys.inactive empty,Origin.rebind_empty,no_install_without_loan empty,same,route,miss,keep,notRetired,ite_eq_right away]
+                simp
             ⟩
         | _ => exact ⟨empty,present,rfl⟩
       obtain ⟨look,still⟩ := ih _ preserve.1 preserve.2.1 ok.2 rest

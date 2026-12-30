@@ -3,7 +3,7 @@ module
 
 public import Rust.Proofs.Compatibility.References.Index
 public import Rust.Proofs.Compatibility.Control.Calls
-public import Rust.Typing.References.Dispatch
+public import Rust.Logic.Typing.References.Dispatch
 
 @[expose] public section
 namespace Rust.References
@@ -68,7 +68,7 @@ theorem Arm.run (arm : Arm F f src args count pc offsets next starts xs body)
       obtain ⟨vs,read,types,write⟩ := inputs.read passed
       obtain ⟨_,_,_,skip⟩ := inputs.read failed
       obtain ⟨z,rest,can,pre,ledger,after⟩ :=
-        calls.frame (B := bundle P base args.roots) _ _ _ declared vs types
+        (calls.frame (B := bundle P base args.roots) _ _ _ declared vs types).release
       let A := bundle P base args.roots ∗ carry
       apply call_report (after := fun r => given (HasType D status (outcome status r)) A)
         early (depth l) (resolve l) read dest disc keep value z can pre ledger

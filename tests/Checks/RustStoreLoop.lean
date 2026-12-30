@@ -2,6 +2,7 @@
 import Rust.Proofs.BorrowSafety.Origins
 import Rust.Proofs.BorrowSafety.Routes
 import Rust.Proofs.Coverage.LinkedCrate
+import Rust.Proofs.Coverage.OriginTransfers
 
 namespace Tests.Rust.StoreLoop
 open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage
@@ -76,7 +77,8 @@ private theorem matched : Matches src fn graph := by
     intro i u h
     simp [Step.events,store,copyRef,Route.events,Input.event,value,cell] at h
     rcases h with ⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
-  · refine ⟨[.route load,.giveBack 3],[],rfl,by decide +kernel,by simp,?_,by simp,rfl,fun _ _ => rfl⟩
+  · refine ⟨[.route load,.giveBack 3],[],rfl,by decide +kernel,by simp,?_,by simp,
+      by decide +kernel,fun _ _ => rfl⟩
     intro i u h
     simp [Step.events,load,copyRef,Route.events,Input.event,cell,result] at h
     rcases h with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> decide +kernel
@@ -94,6 +96,11 @@ private structure Inv (s : Point) : Prop where
   supplied : s.env.absent value = false
   cellBounds : s.env.lenders cell src.kind = []
   valueBounds : s.env.lenders value src.kind = []
+  running : s.env.scope.isSome = true
+
+private theorem running {env x} (open_ : env.scope.isSome = true)
+    (ok : AllowedAt src fn.parameters.length env x) : Flow.Allowed src fn env x :=
+  joint_of_open open_ ok (by intro k a _ group mem; cases mem)
 
 private theorem ready (e : Environment) (s : Slot) : Ready e (input s) :=
   ⟨rfl,by simp [input]⟩
@@ -115,9 +122,10 @@ private theorem store_ok {s : Point} (h : Inv s) : CanRoute src s.env store := b
     intro item hi
     change item ∈ [(value,false)] at hi
     obtain rfl := List.mem_singleton.mp hi
-    rw [h.supplied]
+    rw [Environment.inactive_of_lookup h.arg,h.supplied]
     exact ⟨⟨_,false,h.arg,ready _ _,rfl,id⟩,fun _ _ => rfl⟩
   · intro _
+    right; right
     constructor
     · intro o ho
       change o ∈ [(0,[])].filterMap s.env.lookup at ho
@@ -126,7 +134,7 @@ private theorem store_ok {s : Point} (h : Inv s) : CanRoute src s.env store := b
       exact .inl ⟨rfl,rfl⟩
     · intro a b link _
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
-      exact ⟨rfl,_,h.arg,rfl⟩
+      exact ⟨_,h.arg,.inl rfl,.inl rfl⟩
   · intro item hi
     change item ∈ [(cell,false)] at hi
     obtain rfl := List.mem_singleton.mp hi
@@ -134,7 +142,7 @@ private theorem store_ok {s : Point} (h : Inv s) : CanRoute src s.env store := b
   · intro a b link
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
     refine ⟨⟨_,.head _,by decide⟩,by decide,?_⟩
-    rw [h.supplied]
+    rw [Environment.inactive_of_lookup h.arg,h.supplied]
     exact ⟨_,false,h.arg,ready _ _,rfl,rfl,by rw [WithinRegion,h.valueBounds]; exact ⟨0,rfl,.refl _⟩,by simp⟩
 
 private theorem returned {s : Point} (h : Inv s)
@@ -142,8 +150,8 @@ private theorem returned {s : Point} (h : Inv s)
   obtain ⟨root,which,get⟩ := h.held
   have named : src.regions.region root = some 0 := by rcases which with rfl|rfl <;> rfl
   refine ⟨
-    ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [load,copyRef]⟩,
-    ⟨rfl,?_⟩,
+    running h.running ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [load,copyRef]⟩,
+    running h.running ⟨rfl,?_⟩,
     trivial
   ⟩
   · intro op mem
@@ -152,7 +160,7 @@ private theorem returned {s : Point} (h : Inv s)
     intro item hi
     change item ∈ [(cell,false)] at hi
     obtain rfl := List.mem_singleton.mp hi
-    rw [h.present]
+    rw [Environment.inactive_of_lookup get,h.present]
     exact ⟨⟨_,false,get,ready _ _,rfl,id⟩,fun _ _ => rfl⟩
   · intro item hi
     change item ∈ [(result,false)] at hi
@@ -161,12 +169,15 @@ private theorem returned {s : Point} (h : Inv s)
   · intro a b link
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
     refine ⟨⟨_,.head _,by decide⟩,by decide,?_⟩
-    rw [h.present]
+    rw [Environment.inactive_of_lookup get,h.present]
     exact ⟨_,false,get,ready _ _,rfl,rfl,by rw [WithinRegion,h.cellBounds]; exact ⟨0,named,.refl _⟩,by simp⟩
   · intro p m kind
     cases p
     case cons => contradiction
-    refine ⟨_,.input root,get,ready _ _,rfl,?_,?_,?_⟩
+    refine ⟨input root,.input root,?_,ready _ _,rfl,?_,?_,?_⟩
+    · change (joinedOrigin s.env load cell result).map id = _
+      rw [joinedOrigin,get]
+      rfl
     · rcases which with rfl|rfl <;> decide
     · rcases which with rfl|rfl
       · exact .inl rfl
@@ -176,15 +187,34 @@ private theorem returned {s : Point} (h : Inv s)
       exact ⟨0,named,.refl _⟩
 
 private theorem back {s : Point} (h : Inv s) : Inv (s.after [.route store]) := by
+  have unchanged : view s.env store.dest value = value := by
+    have noParents : owners s.env 0 = [] := by simp [owners,Environment.origins,h.ptr,input]
+    simp [view,store,copyRef,cell,noParents]
   refine ⟨
     ?_,
-    h.ptr,
-    h.arg,
-    ⟨value,.inr rfl,h.arg⟩,
-    h.supplied,
-    h.supplied,
+    by
+      change (s.env.lookup (0,[])).map id = _
+      rw [h.ptr]
+      rfl,
+    by
+      change ((route s.env store).lookup (view s.env store.dest value)).map id = _
+      rw [unchanged, Option.map_id]
+      exact h.arg,
+    ⟨value,.inr rfl,by
+      change (joinedOrigin s.env store value cell).map id = _
+      rw [joinedOrigin,h.arg]
+      rfl⟩,
+    (Environment.inactive_of_lookup h.arg).trans h.supplied,
+    by
+      change (route s.env store).absent (view s.env store.dest value) = _
+      rw [unchanged]
+      exact h.supplied,
     h.valueBounds,
-    h.valueBounds
+    by
+      change (route s.env store).lenders (view s.env store.dest value) src.kind = _
+      rw [unchanged]
+      exact h.valueBounds,
+    h.running
   ⟩
   simp only [Point.after,h.locals]
   funext i
@@ -197,14 +227,14 @@ private theorem back {s : Point} (h : Inv s) : Inv (s.after [.route store]) := b
   | 1 | 2 | _ + 3 => rfl
 
 private theorem branch {s : Point} (h : Inv s) : Inv (s.after [.read 1 [] false]) := by
-  refine ⟨?_,h.ptr,h.arg,h.held,h.present,h.supplied,h.cellBounds,h.valueBounds⟩
+  refine ⟨?_,h.ptr,h.arg,h.held,h.present,h.supplied,h.cellBounds,h.valueBounds,h.running⟩
   simp only [Point.after,h.locals]
   funext i
   match i with
   | 0 | 1 | _ + 2 => rfl
 
 private theorem blocks : InductiveBlocks src fn graph (fun b s => b < 4 ∧ Inv s) := by
-  refine ⟨⟨by decide,rfl,rfl,rfl,⟨cell,.inl rfl,rfl⟩,rfl,rfl,rfl,rfl⟩,?_⟩
+  refine ⟨⟨by decide,rfl,rfl,rfl,⟨cell,.inl rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl⟩,?_⟩
   rintro b s ⟨hb,h⟩
   have cases4 : b = 0 ∨ b = 1 ∨ b = 2 ∨ b = 3 := by omega
   rcases cases4 with rfl|rfl|rfl|rfl
@@ -216,7 +246,7 @@ private theorem blocks : InductiveBlocks src fn graph (fun b s => b < 4 ∧ Inv 
     · intro j hj
       obtain rfl := List.mem_singleton.mp hj
       exact ⟨by decide,h⟩
-  · refine ⟨[.read 1 [] false],[3,2],rfl,⟨⟨⟨rfl,trivial⟩,trivial⟩,?_⟩,?_⟩
+  · refine ⟨[.read 1 [] false],[3,2],rfl,⟨⟨running h.running ⟨rfl,trivial⟩,trivial⟩,?_⟩,?_⟩
     · intro i _
       rw [h.locals]
       match i with
@@ -226,7 +256,7 @@ private theorem blocks : InductiveBlocks src fn graph (fun b s => b < 4 ∧ Inv 
       refine ⟨?_,branch h⟩
       simp at hj
       omega
-  · refine ⟨[.route store],[1],rfl,⟨⟨store_ok h,trivial⟩,?_⟩,?_⟩
+  · refine ⟨[.route store],[1],rfl,⟨⟨running h.running (store_ok h),trivial⟩,?_⟩,?_⟩
     · intro i _
       rw [h.locals]
       match i with
@@ -274,14 +304,16 @@ private theorem required {region : Option Nat}
     rw [prefixEq]
     simp)
   rw [same] at ok
-  obtain ⟨o,b,get,_,dest,origin⟩ :=
-    store_lifetime source _ store ok (by decide) rfl value cell (.head _) rfl
+  rcases store_lifetime source _ store ok (by decide) rfl value cell (.head _) rfl with
+    ⟨k,_,receiver,_⟩ | enclosed | ⟨o,get,_,origin⟩
+  · cases receiver
+  · exact False.elim (List.not_mem_nil enclosed.1)
   have supplied : (Flow.initial source fn).lookup value = some (input value) := rfl
   cases Option.some.inj (supplied.symm.trans get)
-  rcases origin with bad|bad|⟨root,a,fromRoot,name,bound⟩
-  · contradiction
-  · contradiction
-  obtain rfl : value = root := Root.input.inj (Option.some.inj fromRoot)
+  obtain ⟨root,fromRoot,_,lifetime⟩ := origin
+  obtain rfl : Root.input value = root := Option.some.inj fromRoot
+  rcases lifetime value ⟨rfl,List.Subset.refl _⟩ with ⟨impossible,_⟩ | ⟨a,b,name,dest,bound⟩
+  · exact False.elim (List.not_mem_nil impossible)
   have noBounds : ∀ {x y}, Outlives source.regions x y → x = y := by
     intro x y rel
     induction rel with
@@ -366,9 +398,9 @@ example : ¬ Via description released 5 true :=
     (.tail _ (.head _)) true
 
 private theorem chain
-    : StoreChain description child (some (.input (0,[]))) lastCell 5 [2,1] := by
-  exact ⟨4,rfl,rfl,rfl,fun _ _ => ⟨rfl,rfl⟩,
-          0,rfl,rfl,rfl,fun _ _ => ⟨rfl,rfl⟩,rfl⟩
+    : ProjectedStore description child lastCell ⟨some (.input (0,[])),[2,1],true⟩ :=
+  ((Origins.projectedStore description child lastCell ⟨some (.input (0,[])),[2,1],true⟩).get
+    (by decide +kernel)).down
 
 private theorem canReplace : CanRoute description child replace := by
   refine ⟨?_,.inr ⟨⟨?_,trivial⟩,?_⟩,.inl (by decide),?_,?_,by simp [replace,copyRef]⟩
@@ -386,6 +418,7 @@ private theorem canReplace : CanRoute description child replace := by
     · exact ⟨second,rfl⟩
     · exact ⟨first,rfl⟩
   · intro _
+    right; right
     constructor
     · intro o ho
       change o ∈ [⟨some (.input (0,[])),[2,1],true⟩] at ho
@@ -393,7 +426,7 @@ private theorem canReplace : CanRoute description child replace := by
       exact .inr ⟨rfl,by decide,chain⟩
     · intro a b link _
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
-      exact ⟨rfl,input value,rfl,rfl⟩
+      exact ⟨input value,rfl,.inl rfl,.inl rfl⟩
   · intro item hi
     change item ∈ [(lastCell,false)] at hi
     obtain rfl := List.mem_singleton.mp hi
@@ -444,7 +477,8 @@ theorem nested_safe : Rust.BorrowSafe description function := by
     · simp [path]
   · refine ⟨⟨rfl,by decide,rfl,⟨?_,trivial⟩,⟨0,rfl,.refl _⟩⟩,
         ⟨rfl,by decide,rfl,⟨?_,trivial⟩,⟨0,rfl,.refl _⟩⟩,
-        canReplace,⟨second,false,rfl,rfl⟩,⟨first,false,rfl,rfl⟩,canReadBack,⟨rfl,?_⟩,trivial⟩
+        canReplace,⟨second,false,rfl,rfl,by decide +kernel⟩,
+        ⟨first,false,rfl,rfl,by decide +kernel⟩,canReadBack,⟨rfl,?_⟩,trivial⟩
     · exact ⟨input (0,[]),true,rfl,ready _ _,rfl,id⟩
     · refine ⟨⟨some (.input (0,[])),[1],true⟩,true,rfl,⟨rfl,?_⟩,rfl,id⟩
       intro k hk

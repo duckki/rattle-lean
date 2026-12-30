@@ -1,7 +1,7 @@
 -- Local: Recover spilled parameter pointers and frame the caller's cells around stack operations.
 module
 
-public import Rust.Typing.Storage.Arguments
+public import Rust.Logic.Typing.Storage.Arguments
 public import Rust.Proofs.Compatibility.Storage.Components
 public import Rust.Proofs.Compatibility.References.Operations
 
@@ -62,7 +62,7 @@ theorem Through.nonempty
   clear ref
   cases proj with
   | base => simp
-  | fieldOf => simp [Borrow.Places.field]
+  | member => simp [Borrow.Places.field]
 
 theorem Through.written
     (ref : Through F args homes sources r i cursor address pre place path c)
@@ -154,7 +154,7 @@ theorem invocations (calls : CallContracts D L claim args carry)
   obtain ⟨P,frame,own,eq⟩ := cells sources init
   rw [eq]
   cases site with
-  | plain declared => exact (calls _ _ _ declared vs typed).frame.frame
+  | plain declared => exact (calls _ _ _ declared vs typed).release.forget.frame.frame
   | @cell site mem distinct fromSlot =>
       have sub : site.loans.map Prod.snd ⊆ args.roots := by
         intro i h

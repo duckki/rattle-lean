@@ -1,7 +1,7 @@
 -- Local: Derive dispatch and storage resources for a typed frame of Rust stack homes.
 module
 
-public import Rust.Proofs.Compatibility.Storage.Operations
+public import Rust.Proofs.Compatibility.Storage.Control
 
 @[expose] public section
 namespace Rust.Storage
@@ -65,7 +65,7 @@ private theorem StackProgram.setup {initial : Sources} {args : RegisterTypes}
           (layout_for D c).size ∗ slots initial init := by simp [more,extend,contents,empty]
       dsimp only
       rw [← start]
-      refine ih (slots := more) core ?_ ?_ ?_ (inv.stack constant fresh keep hp) ?_ ?_
+      refine ih (slots := more) core ?_ ?_ ?_ (inv.stack (List.Subset.refl _) constant fresh keep hp) ?_ ?_
       · intro j t get param
         have lt : j < f.parameters.length := of_decide_eq_true param
         simpa [Denotation.update,eqb,show j ≠ a by omega] using ready j t get param
@@ -116,7 +116,7 @@ private theorem StackProgram.setup {initial : Sources} {args : RegisterTypes}
       refine ops.run (L := S.logic) (m := claims) rfl cells ?_ reg keep installed
         (checked_reads locals valid) ?_ ?_
       · intro _ u
-        exact invocations calls.1 calls.2 cells
+        exact invocations calls.1 calls.2.1 cells
       · have resume {k stop out} (ok : incoming (src.arm k) out) (dest : Destination src.arm g count next (point.after xs) k stop) :
             Jump D base homes slots pc
               (fun r => Sum.elim
@@ -158,7 +158,7 @@ theorem StackProgram.resources {laws : HolderLaws Z} {s : Checker.State} {around
   apply typed.setup
     (base := fun _ => ⟨0,.no_provenance⟩)
     (slots := fun _ _ => initial)
-    entry.locals ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ checked control rfl
+    entry.locals ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h),.empty rfl (fun _ => rfl)⟩ checked control rfl
     (at_entry entry.toFrameMatches hw knows)
     (fun _ _ _ _ _ store _ => ⟨store,trivial⟩)
     (by
@@ -223,7 +223,7 @@ theorem StackProgram.safe {laws : HolderLaws Z} {s : Checker.State} {around : Ar
     (typed
       : StackProgram Z.typing.frame args f src count (entrySources args) []
           (fun _ => false) f.body)
-    (params : ReferenceParameters Z.typing.frame src f args)
+    (params : HolderParameters Z.typing.frame src f args)
     (input : RegisterInput Z s around f args P)
     (calls : SoundCalls Z (.registers args))
     (checked : Checks src f g) (control : DispatchProgress Z src f)
@@ -253,15 +253,14 @@ theorem StackProgram.safe {laws : HolderLaws Z} {s : Checker.State} {around : Ar
 theorem structured_cases {laws : HolderLaws Z} {s : Checker.State}
     {around : Around} {goal : Ends → Models → Prop}
     {I : Type} [Nonempty I] {params : I → Parameters} {taken : List Local}
-    {Q : Local → Value → Pred C} {P : I → Local → Value → Pred C}
+    {Q : Local → Value → Pred C} {P : I → (Local → Value) → Local → Value → Pred C}
     (typed : ∀ a, WellTyped Z.typing.frame src f (.structured (params a)))
     (input : ParameterFamily Z s around f taken params Q P)
     (calls : ∀ a, SoundCalls Z (.structured (params a)))
     (checked : Checks src f g) (control : DispatchProgress Z src f)
     : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)) := by
   have matchesAll (a : I) : (params a).Matches Z.typing.frame src f := by
-    cases typed a with
-    | stack h _ => exact h
+    exact (typed a).entry
   obtain ⟨a⟩ := ‹Nonempty I›
   have distinct := (matchesAll a).distinct
   have bound := (matchesAll a).bound
@@ -274,30 +273,60 @@ theorem structured_cases {laws : HolderLaws Z} {s : Checker.State}
   let post := post_of (activation S Z.typing) .in_function
   refine bind_triple (Q := post) ?_ (fun _ => Triple.ret (entails_refl _))
   have split : Entails (supplied Q values taken ∗ Z.typing.carried)
-      (someA fun j => someA fun base =>
-        given (∀ i ∈ taken, ((params j).sources i).Holds base (values i))
-          (bundle (P j) base (params j).args.roots ∗ Z.typing.carried)) := by
+      (someA fun j => someA fun base => someA fun R =>
+        given ((params j).Opened Z.typing.frame values base (P j values) R Z.typing.carried)
+          (((params j).inputFields C D base (bundle R base (params j).args.roots ∗ Z.typing.carried) ∗
+            bundle R base (params j).args.roots) ∗ Z.typing.carried)) := by
     rintro view bank ⟨left,right,join,holders,carry⟩
-    obtain ⟨j,base,facts,bundle⟩ := input.split values view left holders
-    exact ⟨j,base,facts,left,right,join,bundle,carry⟩
+    obtain ⟨j,base,R,facts,bundle⟩ := input.split values view left holders
+    exact ⟨j,base,R,facts,left,right,join,bundle,carry⟩
   apply consequence split _ (fun _ => entails_refl _)
   apply Rust.Proofs.unpack
   intro j
   apply Rust.Proofs.unpack
   intro base
+  apply Rust.Proofs.unpack
+  intro R
   apply Rust.Proofs.with_fact
-  intro origins
-  cases typed j with
-  | stack paramsOk program =>
-      simp only [Inputs.Matches,Inputs.args,Inputs.sources] at paramsOk program
+  intro opened
+  have paramsOk := matchesAll j
+  cases (typed j).program with
+  | linear kind _ _ => cases kind
+  | dispatcher kind program =>
+      cases kind with
+      | components entry =>
+          have stable := opened.supplies
+          have result := input.result j values base
+          rw [opened.split,sep_assoc] at result
+          rw [sep_assoc]
+          refine Linear.Dispatcher.fromComponents program paramsOk entry
+            (at_entry input.frame hw knows) ?_ opened.bounds stable.own stable.nested
+            stable.views ?_ result (calls j)
+            checked control
+          · intro i mem
+            have take : i ∈ taken := input.fixed j ▸ mem
+            exact ⟨present i take,opened.origins i mem⟩
+          · intro i mem r member
+            have take : i ∈ taken := input.fixed j ▸ mem
+            rw [present i take]
+            exact stable.indexed i mem r member
+  | stack _ program =>
+      simp only [Inputs.args,Inputs.sources] at program
+      have restore : Entails ((params j).inputFields C D base (bundle R base (params j).args.roots ∗ Z.typing.carried) ∗
+            bundle R base (params j).args.roots)
+          (bundle (P j values) base (params j).args.roots) := by
+        rw [opened.split]
+        apply Assertions.frame _ (entails_refl _)
+        exact variantFields_weaken fun _ _ => ⟨id,fun _ _ _ => trivial⟩
+      apply consequence (Assertions.frame restore (entails_refl _)) _ (fun _ => entails_refl _)
       refine program.fromBundle input.frame.locals (at_entry input.frame hw knows) ?_
-        (input.own j) (input.result j base) (calls j) checked control
+        opened.own (input.result j values base) (calls j) checked control
       intro i c v _ ty store read
       by_cases mem : i ∈ (params j).taken
       · have take : i ∈ taken := input.fixed j ▸ mem
         have eq := Option.some.inj (read.symm.trans (present i take))
         subst v
-        exact ⟨paramsOk.spill i mem c ty,origins i take⟩
+        exact ⟨paramsOk.spill i mem c ty,opened.origins i mem⟩
       · rw [paramsOk.plain i mem]
         exact ⟨store,trivial⟩
 
@@ -305,7 +334,7 @@ theorem structured_cases {laws : HolderLaws Z} {s : Checker.State}
     The product split is applied at the actual parameter values. -/
 theorem StackProgram.structured {laws : HolderLaws Z} {s : Checker.State}
     {around : Around} {goal : Ends → Models → Prop} {p : Parameters}
-    {Q P : Local → Value → Pred C}
+    {Q : Local → Value → Pred C} {P : (Local → Value) → Local → Value → Pred C}
     (typed
       : StackProgram Z.typing.frame p.args f src count p.sources [] (fun _ => false)
           f.body)

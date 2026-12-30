@@ -3,6 +3,7 @@ module
 
 public import Rust.Proofs.Compatibility.References.Routes
 public import Rust.Proofs.Compatibility.Control.Calls
+public import Rust.Proofs.Typing.References.Operations
 
 @[expose] public section
 namespace Rust.References
@@ -154,10 +155,102 @@ theorem CallAt.frame {A B : Pred C} {rule callee vs result}
     : CallAt D L claim rule (B ∗ A) callee vs result :=
   TransferAt.frame call
 
-theorem CallContracts.frame {A B : Pred C} (calls : CallContracts D L claim args A)
-    : CallContracts D L claim args (B ∗ A) :=
-  fun callee params result declared vs typed =>
-    (calls callee params result declared vs typed).frame
+theorem CallContracts.frame {A B reserve : Pred C} (calls : CallContracts D L claim args A reserve)
+    : CallContracts D L claim args (B ∗ A) reserve := by
+  intro callee params result declared vs typed
+  have eq : (fun w => (args.returns callee).resources C D w ∗ B ∗ A) =
+      fun w => B ∗ (args.returns callee).resources C D w ∗ A := by
+    funext w
+    ac_rfl
+  rw [eq]
+  exact (calls callee params result declared vs typed).frame
+
+theorem TransferAt.release {A : Pred C} {extra : Value → Pred C} {rule callee vs result}
+    (call : TransferAt D L claim rule A callee vs result (fun v => extra v ∗ A)) :
+    CallAt D L claim rule A callee vs result := by
+  obtain ⟨z,rest,measure,pre,ledger,post⟩ := call
+  refine ⟨z,rest,measure,pre,ledger,?_⟩
+  intro v view bank h
+  obtain ⟨ok,more⟩ := post v view bank h
+  change (extra v ∗ A).holds view bank at more
+  rw [sep_comm] at more
+  exact ⟨ok,discard view bank more⟩
+
+/-- Backing a call with concrete resources preserves its value contract. -/
+theorem ResultRule.of_backed {rule : ResultRule} {reserve : Pred C} {c vs v}
+    (result : (rule.backed D reserve).Holds D c vs v) : rule.Holds D c vs v := by
+  cases rule <;> try exact result
+  case indexed => trivial
+  case guarded =>
+    intro matchesTags
+    obtain ⟨p,eq,_⟩ := result matchesTags
+    exact ⟨p,eq⟩
+  case readable =>
+    obtain ⟨p,_,eq,_⟩ := result
+    exact ⟨p,eq⟩
+  case views =>
+    intro path t cap mem w hit
+    obtain ⟨p,_,eq,_⟩ := result path t cap mem w hit
+    exact ⟨p,eq⟩
+  case indirect =>
+    intro w hit
+    obtain ⟨p,_,eq,_⟩ := result w hit
+    exact ⟨p,eq⟩
+  case graph =>
+    intro w hit
+    obtain ⟨_,closed,reachable,_⟩ := result w hit
+    obtain ⟨_,_,p,_,_,eq,_⟩ := closed _ _ reachable
+    exact ⟨p,eq⟩
+  case pointer =>
+    intro w hit
+    obtain ⟨p,_,eq,_⟩ := (result w hit).1
+    exact ⟨p,eq⟩
+  case slots | alternatives =>
+    intro w hit
+    obtain ⟨p,eq,_⟩ := result w hit
+    exact ⟨p,eq⟩
+
+/-- Code that only uses the ordinary return rule may forget the
+    additional read permission. -/
+theorem CallAt.forget {A reserve : Pred C} {rule callee vs result}
+    (call : CallAt D L claim (ResultRule.backed D reserve rule) A callee vs result) :
+    CallAt D L claim rule A callee vs result := by
+  obtain ⟨z,rest,measure,pre,ledger,post⟩ := call
+  refine ⟨z,rest,measure,pre,ledger,?_⟩
+  intro v view bank h
+  obtain ⟨⟨ty,held⟩,kept⟩ := post v view bank h
+  exact ⟨⟨ty,ResultRule.of_backed held⟩,kept⟩
+
+theorem invoke_transfer {after : Value → Pred C} {callee name res operands vs dst tail}
+    (call : TransferAt D L claim (args.returns callee) carry callee vs res after)
+    (early : if_late name = none) (depth : callee_too_deep (context_for F) l name = false)
+    (resolve : read_callee (context_for F) l name = some callee)
+    (read : Language.traverse (Denotation.read (context_for F) l) operands = some vs)
+    (dest : local_type F dst = some res)
+    (done
+      : ∀ v,
+          HasType D res v
+          → (args.returns callee).Holds D res vs v
+          → Triple L claim (after v)
+              (run_body (context_for F) F.locals tail (Denotation.update l dst v)) post)
+    : Triple L claim carry
+        (run_body (context_for F) F.locals (.call dst name operands ⨾ tail) l) post := by
+  obtain ⟨z,rest,can,pre,ledger,returned⟩ := call
+  rw [run_body]
+  have early' : late_method (.call dst name operands) = none := early
+  simp only [early',is_some,reserving]
+  let Q := fun r => someA fun v => given (HasType D res v ∧ (args.returns callee).Holds D res vs v
+      ∧ r = Flow.normally (Denotation.update l dst v)) (after v)
+  apply bind_triple (call_statement (T := Q) depth resolve read dest z can pre ledger ?_)
+  · intro flow
+    apply Rust.Proofs.unpack
+    intro v
+    apply with_fact
+    rintro ⟨hv,rule,rfl⟩
+    exact done v hv rule
+  · intro v view bank h
+    obtain ⟨⟨hv,rule⟩,kept⟩ := returned v view bank h
+    exact ⟨hv,v,⟨hv,rule,rfl⟩,kept⟩
 
 theorem invoke_at {callee name res operands vs dst tail}
     (call : CallAt D L claim (args.returns callee) carry callee vs res)
@@ -172,24 +265,12 @@ theorem invoke_at {callee name res operands vs dst tail}
           → Triple L claim carry
               (run_body (context_for F) F.locals tail (Denotation.update l dst v)) post)
     : Triple L claim carry
-        (run_body (context_for F) F.locals (.call dst name operands ⨾ tail) l) post := by
-  obtain ⟨z,rest,can,pre,ledger,after⟩ := call
-  rw [run_body]
-  have early' : late_method (.call dst name operands) = none := early
-  simp only [early',is_some,reserving]
-  let Q := fun r => given (∃ v, HasType D res v ∧ (args.returns callee).Holds D res vs v
-      ∧ r = Flow.normally (Denotation.update l dst v)) carry
-  apply bind_triple (call_statement (T := Q) depth resolve read dest z can pre ledger ?_)
-  · intro flow
-    apply with_fact
-    rintro ⟨v,hv,rule,rfl⟩
-    exact done v hv rule
-  · intro v view bank h
-    obtain ⟨⟨hv,rule⟩,kept⟩ := after v view bank h
-    exact ⟨hv,⟨v,hv,rule,rfl⟩,kept⟩
+        (run_body (context_for F) F.locals (.call dst name operands ⨾ tail) l) post :=
+  invoke_transfer (args := args) (after := fun _ => carry)
+    call early depth resolve read dest done
 
-theorem invoke_declared {callee name params res operands vs dst tail}
-    (calls : CallContracts D L claim args carry)
+theorem invoke_declared {reserve : Pred C} {callee name params res operands vs dst tail}
+    (calls : CallContracts D L claim args carry reserve)
     (early : if_late name = none) (depth : callee_too_deep (context_for F) l name = false)
     (resolve : read_callee (context_for F) l name = some callee)
     (declared : args.calls callee params res)
@@ -203,7 +284,7 @@ theorem invoke_declared {callee name params res operands vs dst tail}
               (run_body (context_for F) F.locals tail (Denotation.update l dst v)) post)
     : Triple L claim carry
         (run_body (context_for F) F.locals (.call dst name operands ⨾ tail) l) post := by
-  exact invoke_at (args := args) (calls _ _ _ declared _ typed) early depth resolve read dest done
+  exact invoke_at (args := args) (calls _ _ _ declared _ typed).release.forget early depth resolve read dest done
 
 /-- Check ownership once at entry. Every access gets its address from a live
     origin and its separation frame from the product, including repeated
@@ -231,13 +312,15 @@ theorem Operations.run (ops : Operations F f src args edge starts xs body)
       rw [run_body]
       simp only [late_method,is_some,reserving,bind_return run,and_then]
       exact ih (next dest fits)
-  | activate tail ih => exact ih (pending.activate tail)
-  | @assign j c arg reads starts xs tail input dest plain _ ih =>
-      obtain ⟨v,value,hv,write⟩ := input.read pending
-      have assign := assign_value (l := l) (rv := .operand arg) dest hv
-        (by simp [evaluate,value]) (fun _ => rfl)
+  | activate separate tail ih => exact ih (pending.activate separate tail)
+  | @compute j c rv operands params reads starts xs tail shape inputs total dest plain _ ih =>
+      obtain ⟨vs,read,typed,write⟩ := inputs.read pending
+      obtain ⟨v,hv,value⟩ := total l vs read typed
+      have early : late_method (.assign j rv) = none := by
+        cases rv <;> first | rfl | contradiction
+      have assign := assign_value dest hv value (run_pure shape v)
       rw [run_body]
-      simp only [late_method,is_some,reserving,bind_return assign,and_then]
+      simp only [early,is_some,reserving,bind_return assign,and_then]
       exact ih (write.assign plain dest hv)
   | @call dst name callee params res operands reads starts xs tail early depth resolve declared inputs dest plain _ ih
     =>
@@ -315,11 +398,11 @@ theorem Operations.run (ops : Operations F f src args edge starts xs body)
       rintro _ rfl
       rw [← sep_assoc,← split]
       exact ih next
-  | @ret j move starts bound ty =>
-      obtain ⟨v,get,hv,_⟩ := pending.register bound ty
+  | returnOperand input =>
+      obtain ⟨v,get,hv,_⟩ := input.read (xs := []) (by simpa using pending)
       apply Triple.of_ret (a := Flow.returning v) _ (result v hv)
-      simp only [run_body,run_statement,late_method,is_some,reserving,Denotation.read,get]
-      rfl
+      cases input <;>
+        simp only [run_body,run_statement,late_method,is_some,reserving,get] <;> rfl
   | @jump pc n starts slot plain bound allowed =>
       obtain ⟨views,ready⟩ := pending.done
       apply trailing_skip rfl

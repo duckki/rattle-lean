@@ -3,6 +3,7 @@ import Rust.Tools.Import
 import Rust.Translation.Projection.Borrow
 import Rust.Proofs.BorrowSafety.Overlap
 import Rust.Proofs.Compatibility.Boundary
+import Rust.Proofs.Typing.References.Nested
 
 namespace Lifetimes
 open Rust.Translation Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
@@ -71,7 +72,7 @@ variable {C : Type} {D : Declarations} {interpret : C → Pred C} {claims : RunC
 
 private theorem via {s : Source} {p : Path} {m b : Bool} (k : s.kind (0,p) = some m)
     (ex : b = true → m = true) : ViaSlot s (initialAt s 1) (0,p) b :=
-  ⟨old p,m,by simp [initialAt,k,old],⟨rfl,by simp [old]⟩,k,ex⟩
+  ⟨old p,m,by simp [initialAt,k,old],⟨rfl,by simp [old]⟩,Source.accessKind_of_kind k,ex⟩
 
 private theorem one {s : Source} {f : Function} {steps : List Step}
     (arity : f.parameters.length = 1)
@@ -133,7 +134,7 @@ theorem shorten : Rust.BorrowSafe (src 0 2) f := by
   refine one (steps := steps) arity (by decide +kernel) (by decide +kernel)
     (by decide +kernel) rfl (by simp [steps]) ?_ ?_
   · refine ⟨⟨rfl,by decide,rfl,⟨via (m := true) rfl id,via (m := true) rfl id,trivial⟩,
-        ⟨⟨1,rfl,shorter 0⟩,by decide,?_⟩⟩,⟨arity.symm,?_⟩,trivial⟩
+        ⟨⟨1,rfl,shorter 0⟩,trivial,?_⟩⟩,⟨arity.symm,?_⟩,trivial⟩
     · intro r h
       obtain rfl := List.mem_singleton.mp h
       exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
@@ -142,7 +143,7 @@ theorem shorten : Rust.BorrowSafe (src 0 2) f := by
       | cons => contradiction
       | nil =>
           refine ⟨issued [1],.input (0,[.behind]),rfl,⟨rfl,?_⟩,rfl,by rw [arity]; decide,
-            rfl,⟨⟨1,rfl,shorter 0⟩,by decide,?_⟩⟩
+            rfl,⟨⟨1,rfl,shorter 0⟩,Or.inl rfl,?_⟩⟩
           · intro key h
             obtain rfl := List.mem_singleton.mp h
             exact ⟨loan 1,rfl⟩
@@ -151,8 +152,8 @@ theorem shorten : Rust.BorrowSafe (src 0 2) f := by
             exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
   · intro i
     match i with
-    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
-    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by intro h; cases h⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
     | _ + 2 => trivial
 
 -- Both signatures project to exactly the same accesses. No alternative
@@ -216,7 +217,7 @@ theorem project : Rust.BorrowSafe (src 1 2) f := by
       obtain rfl := List.mem_singleton.mp h
       exact ⟨loan 2,rfl⟩
     refine ⟨⟨rfl,by decide,rfl,⟨via (m := true) rfl id,via (m := true) rfl id,trivial⟩,trivial⟩,
-      ⟨rfl,by decide,rfl,⟨live,trivial⟩,⟨⟨1,rfl,shorter 1⟩,by decide,?_⟩⟩,
+      ⟨rfl,by decide,rfl,⟨live,trivial⟩,⟨⟨1,rfl,shorter 1⟩,trivial,?_⟩⟩,
       ⟨arity.symm,?_⟩,trivial⟩
     · intro r h
       obtain rfl := List.mem_singleton.mp h
@@ -226,7 +227,7 @@ theorem project : Rust.BorrowSafe (src 1 2) f := by
       | cons => contradiction
       | nil =>
           refine ⟨issued [2,1],.input (0,[.behind]),rfl,⟨rfl,?_⟩,rfl,by rw [arity]; decide,
-            rfl,⟨⟨1,rfl,shorter 1⟩,by decide,?_⟩⟩
+            rfl,⟨⟨1,rfl,shorter 1⟩,Or.inl rfl,?_⟩⟩
           · intro key h
             change key ∈ [2,1] at h
             simp only [List.mem_cons,List.not_mem_nil,or_false] at h
@@ -238,9 +239,9 @@ theorem project : Rust.BorrowSafe (src 1 2) f := by
             exact ⟨0,rfl,.declared (.inr ⟨rfl,rfl⟩)⟩
   · intro i
     match i with
-    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
-    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
-    | 2 => exact ⟨⟨.inr ⟨rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
+    | 0 => exact ⟨⟨.inl ⟨rfl,rfl⟩,by intro h; cases h⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
+    | 2 => exact ⟨⟨.inr ⟨rfl,rfl⟩,by intro h; cases h⟩,initial_allowed _,trivial⟩
     | _ + 3 => trivial
 
 -- Ending the first loan early would invalidate the temporary.
@@ -387,8 +388,8 @@ theorem shared : Rust.BorrowSafe s f := by
             rfl,⟨1,rfl,.refl _⟩⟩
   · intro i
     match i with
-    | 0 => exact ⟨⟨⟨rfl,rfl,rfl⟩,by decide⟩,initial_allowed _,trivial⟩
-    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+    | 0 => exact ⟨⟨⟨rfl,rfl,rfl⟩,by intro h; cases h⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
     | _ + 2 => trivial
 
 theorem typed {D : Declarations} (F : Frame D)

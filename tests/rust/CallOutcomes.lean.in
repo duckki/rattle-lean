@@ -71,12 +71,10 @@ theorem option_contract {D : Declarations} (option : Concrete)
     | succ n => simp at get
 
 private def forwardBody := (linkedFunction optionCrate 1).get (by decide +kernel)
-private theorem forwardArity : forwardBody.parameters.length = 2 := by decide +kernel
-private def copyable (_ : Nat) (_ : Path) : Bool := true
-private def writable (_ : Nat) (_ : Path) : Bool := false
+private def modes : Coverage.Modes := fun _ _ => (true,false)
 
 private def forwardFacts (empty : Bool) : BorrowEvidence where
-  permissions i p := ⟨copyable i p,writable i p⟩
+  permissions := Coverage.permissions modes
   outlives i := i = 0
   info := choose (if empty then absent else present)
 
@@ -92,87 +90,16 @@ example
 private def forwardSource (empty : Bool) :=
   (forwardFacts empty).source optionCrate 1 (some forwardBody)
 
-private def returnOption := Step.giveBack 2
-private def optionSteps (empty : Bool) := [Step.route (optionRoute empty),returnOption]
-
 private def incoming (s : Slot) : Origin := ⟨some (.input s),[],true⟩
-
-private theorem forwardFlow (empty : Bool)
-    : Follows (forwardSource empty) forwardBody
-        (initial (forwardSource empty) forwardBody) (optionSteps empty) := by
-  rw [Flow.initial,forwardArity]
-  refine ⟨
-    ⟨?_,.inl (by cases empty <;> decide),.inl (by cases empty <;> decide),?_,?_,?_,?_⟩,
-    ⟨forwardArity.symm,?_⟩,
-    trivial
-  ⟩
-  · intro a member
-    change a ∈ [⟨(0,[]),false⟩,⟨(1,[]),false⟩] at member
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at member
-    rcases member with rfl|rfl
-    · refine (ite_eq_left (by cases empty <;> decide +kernel : (forwardSource empty).contains 0 [] = true)).mpr
-        ⟨trivial,?_⟩
-      intro item occurs
-      have components : (forwardSource empty).components (0,[]) = [((0,[]),false)] := by
-        cases empty <;> decide +kernel
-      rw [components] at occurs
-      obtain rfl := List.mem_singleton.mp occurs
-      exact ⟨entryVia (by decide) (by cases empty <;> decide +kernel),fun _ _ => rfl⟩
-    · exact (ite_eq_right (by cases empty <;> decide +kernel : (forwardSource empty).contains 1 [] ≠ true)).mpr
-        ⟨by cases empty <;> decide +kernel,trivial⟩
-  · intro item member
-    have components : (forwardSource empty).components (2,[]) = [(optionDest,false)] := by
-      cases empty <;> decide +kernel
-    change item ∈ (forwardSource empty).components (2,[]) at member
-    rw [components] at member
-    obtain rfl := List.mem_singleton.mp member
-    cases empty
-    · exact (ite_eq_right (by decide)).mpr ((ite_eq_right (by decide)).mpr ⟨(0,[]),.head _⟩)
-    · exact (ite_eq_left (.head _)).mpr (by decide +kernel)
-  · intro s d link
-    cases empty
-    · change (s,d) ∈ [((0,[]),optionDest)] at link
-      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp link)
-      refine ⟨⟨_,.head _,rfl,List.prefix_refl _⟩,by decide,?_⟩
-      exact ⟨incoming (0,[]),false,by with_unfolding_all rfl,⟨rfl,by simp [incoming]⟩,
-        by decide +kernel,by decide +kernel,trivial,fun h => by contradiction⟩
-    · contradiction
-  · intro _ member
-    contradiction
-  · intro s req member
-    contradiction
-  · intro p m kind
-    have kinds : (forwardSource empty).fields 2 = [(payload,false)] := by
-      cases empty <;> decide +kernel
-    have ref : (forwardSource empty).reference 2 = none := by cases empty <;> decide +kernel
-    obtain rfl : p = payload := by
-      cases p with
-      | nil => simp [Source.kind,ref] at kind
-      | cons a p =>
-          change ((forwardSource empty).fields 2).lookup (a :: p) = some m at kind
-          rw [kinds] at kind
-          by_cases same : a :: p = payload
-          · exact same
-          · have different : (a :: p == payload) = false := Bool.eq_false_iff.mpr (same ∘ eq_of_beq)
-            simp [List.lookup,different] at kind
-    cases empty
-    · exact ⟨incoming (0,[]),.input (0,[]),by with_unfolding_all rfl,
-        ⟨rfl,by simp [incoming]⟩,rfl,by rw [forwardArity]; decide,rfl,trivial⟩
-    · with_unfolding_all rfl
 
 theorem forward_borrow_safe (empty : Bool)
     : Rust.BorrowSafe (forwardSource empty) forwardBody := by
-  refine indexed (xs := [.route (optionRoute empty)]) (ys := [returnOption])
-    (by cases empty <;> decide +kernel) (by cases empty <;> decide +kernel)
-    (by cases empty <;> decide +kernel) (by cases empty <;> decide +kernel)
-    (by cases empty <;> decide +kernel) (by simp) (by simp [returnOption])
-    (by simp [forwardArity,returnOption]) (forwardFlow empty) ?_
-  intro i hi
-  rw [forwardArity]
-  have all : (List.range (local_types forwardBody).length).all (fun j =>
-      localCheck (copyable j) (writable j) (decide (j < 2)) (uses (optionSteps empty) j)) := by
-    cases empty <;> decide +kernel
-  exact checkedLocal (List.all_eq_true.mp all i (List.mem_range.mpr hi))
+  refine checkedPlan modes rfl [(0,[.route (optionRoute empty)]),(1,[.giveBack 2])]
+    (if empty then [] else [0]) ?_ ?_
+  · cases empty <;> decide +kernel
+  · cases empty
+    · exact fun _ mem => List.mem_singleton.mp mem
+    · simp
 
 private def terminalBody := (linkedFunction terminalCrate 1).get (by decide +kernel)
 private theorem terminalArity : terminalBody.parameters.length = 1 := by decide +kernel
@@ -182,11 +109,9 @@ private def noResult (requirements : List (Slot × Requirement)) : Route :=
 
 private def terminalInfo (extend : Bool) : BorrowInfo where
   call _ _ := some {returns := [], requires := [((0,[]),1)]}
-  regions :=
-    ⟨
-      fun s => if s == (0,[]) then some 0 else none,
-      fun a b => extend = false ∧ a = 0 ∧ b = 1,[]
-    ⟩
+  regions := {
+    region := fun s => if s == (0,[]) then some 0 else none
+    bound := fun a b => extend = false ∧ a = 0 ∧ b = 1 }
 
 private def terminalSource (extend : Bool) :=
   borrowSource terminalCrate 1 (fun _ _ => ⟨true,false⟩) (fun _ => False)
@@ -214,6 +139,7 @@ private theorem terminalInput
             (by decide +kernel : (terminalSource false).contains 0 [] = true)).mpr
     ⟨trivial,?_⟩
   intro item mem
+  change item ∈ (terminalSource false).components (0,[]) at mem
   rw [show (terminalSource false).components (0,[]) = [((0,[]),false)] by decide +kernel] at mem
   obtain rfl := List.mem_singleton.mp mem
   exact ⟨
@@ -295,7 +221,7 @@ theorem terminal_typed {D : Declarations} {F : Frame D} {callee : Callee}
         = some (terminalRoute.events,[]) := by
     decide +kernel
   have transfers : (terminalSource false).routes 0 = some [(0,terminalRoute)] := by decide +kernel
-  refine .direct ⟨by simp [terminalRegisters,RegisterTypes.one],?_,?_⟩ reads transfers ?_
+  refine .direct ⟨rfl,by simp [terminalRegisters,RegisterTypes.one],?_,?_,rfl⟩ reads transfers ?_
   · intro i mem
     change i ∈ [0] at mem
     obtain rfl := List.mem_singleton.mp mem
@@ -363,56 +289,17 @@ theorem publication_install (localCleanup normal : Bool)
     : CanInstall (publicationSource localCleanup false)
         (initialAt (publicationSource localCleanup false) 3) (publish localCleanup normal)
         replacement cell := by
-  let src := publicationSource localCleanup false
-  let env := initialAt src 3
-  have owner : env.lookup (0,[]) = some (incoming (0,[])) := by
-    cases localCleanup <;> with_unfolding_all rfl
-  have value : env.lookup replacement = some (incoming replacement) := by
-    cases localCleanup <;> with_unfolding_all rfl
-  have via : ViaSlot src env (0,[]) true :=
-    entryVia (by decide) (by cases localCleanup <;> decide +kernel)
-  have parentsOnly : parents env 0 [] cell.2 = [incoming (0,[])] := by
-    change ([(0,[])].filterMap env.lookup) = _
-    simp [owner]
-  refine ⟨
-    by decide,
-    by cases normal <;> exact .head _,
-    by simp [publish,Route.views],
-    ⟨
-      .head _,
-      by change ∀ o ∈ (parents env 0 [] cell.2).drop 1, o.keys = []; simp [parentsOnly]
-    ⟩,
-    ⟨via,trivial⟩,
-    .inl ⟨(0,[]),owner⟩,
-    false,
-    0,
-    .input replacement,?_,?_,?_,
-    ⟨[],value,rfl⟩,
-    ⟨0,by cases localCleanup <;> rfl,.refl _⟩,?_,?_,?_
-  ⟩
-  · simp only [publish,Route.views,List.findSome?_cons,List.findSome?_nil,
-      Option.isSome_none,Bool.false_eq_true,↓reduceIte]
-    change src.kind cell = some false
-    cases localCleanup <;> decide +kernel
-  · change src.kind replacement = some false
-    cases localCleanup <;> decide +kernel
-  · cases localCleanup <;> rfl
-  · intro t member
-    exact (Prod.mk.inj (List.mem_singleton.mp member)).1
-  · intro part member
-    change part ∈ src.components cell at member
-    have parts : src.components cell = [(cell,false)] := by cases localCleanup <;> decide +kernel
-    rw [parts] at member
-    obtain rfl := List.mem_singleton.mp member
-    exact ⟨replacement,.head _⟩
-  · intro bad
-    contradiction
+  exact ((Coverage.Origins.install (publicationSource localCleanup false)
+    (initialAt (publicationSource localCleanup false) 3) (publish localCleanup normal)
+    replacement cell).get (by cases localCleanup <;> cases normal <;> decide +kernel)).down
 
 theorem unwind_rejects_install
     : ¬ CanInstall (publicationSource true true)
           (initialAt (publicationSource true true) 3) (publish true false) replacement
           cell := by
-  rintro ⟨_,_,_,_,_,_,_,n,root,_,_,name,⟨ks,origin,_⟩,fits,_⟩
+  intro install
+  obtain ⟨_,_,_,_,_,_,_,n,root,_,_,name,⟨ks,origin,_⟩,fits,_⟩ :=
+    install.input_of_exclusive_receiver (by decide +kernel)
   have value : (initialAt (publicationSource true true) 3).lookup replacement = some (incoming replacement) := by
     with_unfolding_all rfl
   cases Option.some.inj (value.symm.trans origin)
@@ -443,43 +330,7 @@ private def publishGraph : Graph Step
 private theorem publishFlow (normal : Bool)
     : Follows publishSource publishBody (initial publishSource publishBody)
         (publishSteps normal) := by
-  rw [Flow.initial,publishArity]
-  have inputs : (publish false normal).inputs = [⟨(0,[]),true⟩,⟨(1,[]),false⟩,⟨(2,[]),false⟩] := by
-    cases normal <;> rfl
-  refine ⟨
-    ⟨?_,.inl (by cases normal <;> decide),.inl (by cases normal <;> decide),?_,?_,?_,?_⟩,
-    trivial
-  ⟩
-  · intro a mem
-    rw [inputs] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl|rfl
-    · apply entryOperand (by decide)
-      · intro item mem
-        have parts : publishSource.components (0,[]) = [((0,[]),true),(cell,false)] := by decide +kernel
-        rw [parts] at mem
-        simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-        rcases mem with rfl|rfl <;> decide +kernel
-      · intro _ _ h _; contradiction
-    · apply entryOperand (by decide)
-      · intro item h
-        rw [show publishSource.components (1,[]) = [(replacement,false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        decide +kernel
-      · intro item h _ _
-        rw [show publishSource.components (1,[]) = [(replacement,false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        rfl
-    · exact (ite_eq_right (by decide +kernel : publishSource.contains 2 [] ≠ true)).mpr
-        ⟨by decide +kernel,trivial⟩
-  · have empty : publishSource.components (4,[]) = [] := by decide +kernel
-    cases normal <;> simp [publish,empty]
-  · intro _ _ member; contradiction
-  · intro _ member; contradiction
-  · intro s req member
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp member)
-    exact ⟨⟨⟨replacement,false⟩,by rw [inputs]; exact .tail _ (.head _),rfl,List.prefix_refl _⟩,
-      publication_install false normal⟩
+  exact Coverage.Origins.follows_initial (by cases normal <;> decide +kernel)
 
 private theorem publishAccess (normal : Bool) (i : Nat)
     (hi : i < (local_types publishBody).length)
@@ -558,120 +409,14 @@ private def dropSource : Source :=
 
 private def packed := update (initialAt dropSource 2) (.route packing)
 
-private theorem dropComponents
-    : dropSource.components home = [(receiver,true),(stored,false),(supplied,false)] := by
-  decide +kernel
+private theorem packAllowed : CanRoute dropSource (initialAt dropSource 2) packing :=
+  checkedTransfer (by decide +kernel)
 
-private theorem packAllowed : CanRoute dropSource (initialAt dropSource 2) packing := by
-  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [packing],by simp [packing]⟩
-  · intro a mem
-    change a ∈ [⟨(0,[]),true⟩,⟨replacement,false⟩] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl
-    · apply entryOperand (by decide)
-      · intro item h
-        rw [show dropSource.components (0,[]) = [((0,[]),true),(cell,false)] by decide +kernel] at h
-        simp only [List.mem_cons,List.not_mem_nil,or_false] at h
-        rcases h with rfl|rfl <;> decide +kernel
-      · intro _ _ h _; contradiction
-    · apply entryOperand (by decide)
-      · intro item h
-        rw [show dropSource.components (1,[]) = [(replacement,false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        decide +kernel
-      · intro item h _ _
-        rw [show dropSource.components (1,[]) = [(replacement,false)] by decide +kernel] at h
-        obtain rfl := List.mem_singleton.mp h
-        rfl
-  · intro item mem
-    change item ∈ dropSource.components home at mem
-    rw [dropComponents] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl|rfl
-    · exact ⟨(0,[]),.head _⟩
-    · exact ⟨cell,.tail _ (.head _)⟩
-    · exact ⟨replacement,.tail _ (.tail _ (.head _))⟩
-  · intro s d h
-    change (s,d) ∈ [((0,[]),receiver),(cell,stored),(replacement,supplied)] at h
-    simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at h
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    · exact ⟨⟨_,.head _,rfl,List.prefix_refl _⟩,by decide,
-        incoming (0,[]),true,by with_unfolding_all rfl,⟨rfl,by simp [incoming]⟩,
-        by decide +kernel,by decide +kernel,⟨0,rfl,.refl _⟩,
-        fun _ => ⟨fun _ mem => List.mem_singleton.mp mem,fun h => False.elim (List.not_mem_nil h)⟩⟩
-    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by decide,
-        incoming cell,false,by with_unfolding_all rfl,⟨rfl,by simp [incoming]⟩,
-        by decide +kernel,by decide +kernel,⟨1,rfl,.refl _⟩,fun h => by contradiction⟩
-    · exact ⟨⟨_,.tail _ (.head _),rfl,List.prefix_refl _⟩,by decide,
-        incoming replacement,false,by with_unfolding_all rfl,⟨rfl,by simp [incoming]⟩,
-        by decide +kernel,by decide +kernel,⟨1,rfl,.refl _⟩,fun h => by contradiction⟩
+private theorem dropAllowed : CanRoute dropSource packed dropped :=
+  checkedTransfer (by decide +kernel)
 
-private theorem packedReceiver : ViaSlot dropSource packed receiver true :=
-  ⟨
-    incoming (0,[]),
-    true,
-    by with_unfolding_all rfl,
-    ⟨rfl,by simp [incoming]⟩,
-    by decide +kernel,
-    id
-  ⟩
-
-theorem drop_install : CanInstall dropSource packed dropped supplied stored := by
-  have owner : packed.lookup receiver = some (incoming (0,[])) := by with_unfolding_all rfl
-  have parentsOnly : parents packed stored.1 [] stored.2 = [incoming (0,[])] := by
-    change ([receiver].filterMap packed.lookup) = _
-    simp [owner]
-  refine ⟨
-    by decide,
-    .head _,
-    by simp [dropped,Route.views],
-    ⟨by decide,by simp [parentsOnly]⟩,
-    ⟨packedReceiver,trivial⟩,
-    .inl ⟨(0,[]),owner⟩,
-    false,
-    1,
-    .input replacement,
-    by decide +kernel,
-    by decide +kernel,
-    rfl,
-    ⟨[],by with_unfolding_all rfl,rfl⟩,
-    ⟨1,rfl,.refl _⟩,?_,?_,
-    fun h => by contradiction
-  ⟩
-  · intro t member
-    exact (Prod.mk.inj (List.mem_singleton.mp member)).1
-  · intro part member
-    rw [show dropSource.components stored = [(stored,false)] by decide +kernel] at member
-    obtain rfl := List.mem_singleton.mp member
-    exact ⟨supplied,.head _⟩
-
-private theorem dropAllowed : CanRoute dropSource packed dropped := by
-  refine ⟨
-    ?_,
-    .inl (by decide),
-    .inl (by decide),
-    by simp [dropped],
-    by simp [dropped],
-    by simp [dropped],?_
-  ⟩
-  · intro a h
-    change a ∈ [⟨home,true⟩] at h
-    obtain rfl := List.mem_singleton.mp h
-    refine (ite_eq_left (by decide +kernel : dropSource.contains 3 [] = true)).mpr ⟨trivial,?_⟩
-    intro item member
-    rw [dropComponents] at member
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at member
-    have ready (s) : Ready packed (incoming s) := ⟨rfl,by simp [incoming]⟩
-    rcases member with rfl|rfl|rfl
-    · exact ⟨⟨incoming (0,[]),true,by with_unfolding_all rfl,ready _,by decide +kernel,fun _ => rfl⟩,
-        fun h => by contradiction⟩
-    · exact ⟨⟨incoming cell,false,by with_unfolding_all rfl,ready _,by decide +kernel,fun h => by contradiction⟩,
-        fun h => by contradiction⟩
-    · exact ⟨⟨incoming replacement,false,by with_unfolding_all rfl,ready _,by decide +kernel,fun h => by contradiction⟩,
-        fun h => by contradiction⟩
-  · intro s req h
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
-    exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,drop_install⟩
+theorem drop_install : CanInstall dropSource packed dropped supplied stored :=
+  (dropAllowed.2.2.2.2.2.2 _ _ (.head _)).2
 
 private def dropSteps : List Step := [.route packing,.route dropped]
 

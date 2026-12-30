@@ -53,7 +53,7 @@ private def alignment : List Step :=
   [
     .inspect 0 header,
     bindLocal 3,
-    read 3,
+    .header 3 [],
     bindLocal 4,
     read 4,
     bindLocal 5,
@@ -68,7 +68,7 @@ private def alignment : List Step :=
 
 private def nullCheck : List Step :=
   [
-    read 3,
+    .header 3 [],
     bindLocal 9,
     read 9,
     bindLocal 10,

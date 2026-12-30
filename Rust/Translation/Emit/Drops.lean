@@ -36,7 +36,7 @@ def userDrop (failed : Option Nat) (kind : MIR.Aggregate) (t : TyId)
     : M (List Rattle.Typed.Statement) := do
   let fs := (← read).functions
   let some id := Translation.destructor fs kind | return []
-  let f ← getAt fs id
+  let f ← getAt fs id "functions"
   let .ref .Mut self ← getAt f.types (← getAt f.body.locals 1)
   | throw "expected &mut self"
   let .aggregate k _ ← getAt f.types self | throw "expected nominal self"
@@ -77,6 +77,28 @@ def dropLoop (index : Nat) (limit : Rattle.Typed.Operand)
     .block (seq [.loop body])
   ]
 
+/-- The open caller imports the allocator's release entry. Its provider
+    must run the payload destructor and free the allocation on both exits.
+    Preserve the complete owner as a moved argument. In a linked program
+    the driver still emits the table dispatch or explicit unmapping. -/
+def importedRelease (first t e : Nat) (p : Rattle.Typed.Place) (failed : Option Nat) :
+    M (List Rattle.Typed.Statement) := do
+  let owner ← ty t
+  let state ← get
+  let entry ← match state.releases.find? (fun (use,_) =>
+      use.owner == t && use.reporting == failed.isSome) with
+    | some (use,_) => pure use.entry
+    | none => do
+      let id := state.nextImport first
+      modify fun s => {s with releases := (⟨id,t,e,failed.isSome⟩,owner) :: s.releases}
+      pure id
+  let arg ← fresh owner
+  let result ← fresh (← term (if failed.isSome then .scalar .bool else .scalar .unit))
+  let code := [Rattle.Typed.Statement.assign arg (.take p),
+               .call result (.function entry (args [])) [.move arg]]
+  let some flag := failed | return code
+  return code ++ [.branch (.move result) (← rememberPanic flag) .skip]
+
 def dropCode (failed : Option Nat)
     : Nat → TyId → Rattle.Typed.Place → M (List Rattle.Typed.Statement)
   | 0, _, _ => throw "recursive by-value drop"
@@ -85,6 +107,8 @@ def dropCode (failed : Option Nat)
         return []
       match ← srcTy t with
       | .boxed e =>
+          if let some first := (← get).constantBase then
+            return ← importedRelease first t e p failed
           if let .dynamic trait n ← srcTy e then
             let lang := languageItems (← get).first
             -- The release slot owns the allocation. Pass the two words as

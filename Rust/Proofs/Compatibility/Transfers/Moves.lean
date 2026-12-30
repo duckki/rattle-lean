@@ -2,8 +2,8 @@
 module
 
 public import Rust.Proofs.Compatibility.Transfers.Spec
-public import Rust.BorrowSafety.Analysis.MoveReuse
-public import Rust.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Analysis.MoveReuse
+public import Rust.Logic.BorrowSafety.Analysis.LocalCoverage
 
 @[expose] public section
 namespace Rust.Transfers
@@ -14,7 +14,7 @@ open Rattle.Sep.Statements (Frame)
 open Rust.Borrow (Access Permissions Facts available CanRead CanWrite)
 open Rust.Borrow.Places
 
-private def Transfer (u : Use) : Prop :=
+def Transfer (u : Use) : Prop :=
   ReadMode u.action ∨ u = ⟨[], .write⟩
 
 private theorem only_transfers {D : Declarations} {F : Frame D} {b : Body} {xs : Traces}
@@ -118,7 +118,7 @@ private theorem suffix (perm : Path → Permissions) (ys : List Use)
         have fresh : Tracks [] (advance s ⟨[], .write⟩) := fun q => by simp [advance]
         rw [NoReuse, ih rest fresh, and_iff_right (writes track), and_assoc]
 
-private theorem conditions (ys : List Use) (shape : ∀ u ∈ ys, Transfer u)
+theorem transfer_conditions (ys : List Use) (shape : ∀ u ∈ ys, Transfer u)
     (perm : Path → Permissions) (init : Bool)
     : AcceptsFrom perm init ys
       ↔ (fromEntry init ys).isSome = true ∧ Permitted perm init ys ∧ NoReuse [] ys := by
@@ -146,7 +146,7 @@ theorem access_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Trac
       ↔ (fromEntry init (xs i)).isSome = true
         ∧ Permitted perm init (xs i)
         ∧ NoReuse [] (xs i) := by
-  exact conditions _ (only_transfers body i) perm init
+  exact transfer_conditions _ (only_transfers body i) perm init
 
 /-- A safe first read for the full trace also suffices for any prefix.
     The remaining conditions concern just the accesses in that prefix. -/
@@ -156,7 +156,7 @@ theorem prefix_conditions {D : Declarations} {F : Frame D} {b : Body} {xs : Trac
     : AcceptsFrom perm init ys ↔ Permitted perm init ys ∧ NoReuse [] ys := by
   have shape : ∀ u ∈ ys, Transfer u :=
     fun u mem => only_transfers body i u (sub.subset mem)
-  rw [conditions ys shape, and_iff_right]
+  rw [transfer_conditions ys shape, and_iff_right]
   obtain ⟨tail,eq⟩ := sub
   rw [← eq] at ok
   cases init

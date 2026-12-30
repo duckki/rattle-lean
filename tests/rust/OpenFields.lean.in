@@ -1,5 +1,6 @@
 -- Local: Check a projected write and read through a spilled exclusive parameter from rustc.
 import Rust.Tools.Import
+import Rust.Proofs.Coverage.LoanSteps
 import Rust.Proofs.Compatibility.References.Products
 import Rust.Proofs.Coverage.Owned
 import Rust.Proofs.Compatibility.RuntimeEntry
@@ -77,18 +78,8 @@ theorem checked : SourceChecked c facts := by
     have absent : projection.metadata.contains fn.parameters.length [] = false := by decide +kernel
     rw [absent] at h
     contradiction
-  · have root : projection.metadata.kind (0,[]) = some true := by decide +kernel
-    have ptr : (initialAt projection.metadata fn.parameters.length).lookup (0,[]) =
-        some ⟨some (.input (0,[])),[],true⟩ := by simp [initialAt,arity,root]
-    refine ⟨?_,?_,?_,?_,trivial⟩
-    · exact ⟨by decide +kernel,⟨⟨some (.input (0,[])),[],true⟩,true,ptr,
-        ⟨rfl,by simp⟩,by decide +kernel,fun _ => rfl⟩,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,⟨⟨some (.input (0,[])),[],true⟩,true,ptr,
-        ⟨rfl,by simp⟩,by decide +kernel,fun _ => rfl⟩,trivial⟩
-    · exact ⟨by decide +kernel,trivial⟩
-    · rw [Flow.Allowed,AllowedAt,OperandOk,ite_eq_right (by decide +kernel)]
-      exact ⟨by decide +kernel,trivial⟩
+  · exact Origins.follows_initial (s := projection.bind (some fn)) (f := fn) (xs := steps)
+      (by decide +kernel)
   · intro i hi
     rw [arity]
     obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
@@ -159,7 +150,7 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
       | 2 | 3 | 4 | 5 | 6 => decide +kernel
       | 0 | 1 | _+7 => omega
     rw [local_type,locals,slot]; rfl
-  refine ⟨rfl,types,?_,⟨by simp [args],?_,?_⟩,?_⟩
+  refine ⟨rfl,types,?_,⟨rfl,by simp [args],?_,?_⟩,?_⟩
   · have size : frame.locals = 2 := by decide +kernel
     have count : frame.arity = 1 := by decide +kernel
     constructor
@@ -183,7 +174,7 @@ private theorem typed {F : Frame decls} (locals : F.locals = local_types fn)
   · intro i h _
     rw [arity] at h
     obtain rfl : i = 0 := by omega
-    exact .head _
+    exact .inl (.head _)
   rw [show mir.body.basicBlocks.toList.length = 1 by decide +kernel,
     show bindings frame types = homes by decide +kernel, show frame.pc = 1 by decide +kernel]
   apply Rows.fixed
@@ -246,7 +237,7 @@ theorem field_write_safe {C : Type} {interpret : C → Pred C}
     (inputs := .registers args) view checked (Option.some_get _).symm
     (Array.getElem?_eq_getElem _) (by decide +kernel) body
     (typed input.frame.locals same result) (.registers input)
-    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩ ?_
+    ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩ ?_
   exact progress_of_order [0] (by decide +kernel)
 
 end OpenFields

@@ -72,7 +72,7 @@ private theorem values : ValueBody S F := by
   have valid (i : Nat) (bound : i = 0 ∨ i = 1) : ∀ e ∈ [take i], ValueEvent S F e := by
     intro e h
     obtain rfl := List.mem_singleton.mp h
-    refine ⟨?_,?_,List.not_mem_nil,.inr (.inl rfl)⟩
+    refine ⟨?_,?_,rfl,.inr (.inl ⟨rfl,rfl⟩)⟩
     · rcases bound with rfl|rfl <;> cases u <;> decide +kernel
     · rcases bound with rfl|rfl <;> cases u <;> rfl
   rintro _ (rfl|rfl|rfl|⟨rfl,rfl|rfl⟩)

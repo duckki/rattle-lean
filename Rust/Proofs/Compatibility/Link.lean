@@ -2,7 +2,7 @@
 module
 
 public import Rattle.Logic.Sep.Adequate.Start
-public import Rust.Typing.Link
+public import Rust.Logic.Typing.Link
 public import Rust.Proofs.Compatibility.Boundary
 public import Rust.Proofs.Adequacy
 

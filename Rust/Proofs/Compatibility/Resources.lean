@@ -1,7 +1,7 @@
 -- Local: Rattle resource obligations for individual arms and the stack prologue.
 module
 
-public import Rust.Typing.Instructions.Entry
+public import Rust.Logic.Typing.Instructions.Entry
 
 @[expose] public section
 namespace Rust.Compatibility

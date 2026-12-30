@@ -6,6 +6,8 @@ public meta import Rust.Translation.Import
 public meta import Lean.Elab.Term
 
 meta import Lean.Elab.Deriving.ToExpr
+public meta import Lean.Elab.Tactic.ElabTerm
+public meta import Lean.Meta.Tactic.AuxLemma
 
 namespace Rust.Tools.Import
 open Lean Rust.Translation.Import
@@ -109,7 +111,7 @@ deriving instance ToExpr for OpenDocument
 
 -- Paths are relative to the Lean source. For incremental builds, declare
 -- the JSON as a Lake input_file in the library's needs (see docs/rust.md).
-private def readDoc {α : Type} (decode : String → Except String α)
+public def readDoc {α : Type} (decode : String → Except String α)
     (path : Lean.TSyntax `str)
     : Lean.Elab.Term.TermElabM α := do
   let file := System.FilePath.mk (← readThe Lean.Core.Context).fileName
@@ -136,6 +138,20 @@ elab "rust_crate% " path:str add:(num)? : term => do
   match doc.toCrate (add.map (·.getNat)) with
   | .ok c => return toExpr c
   | .error msg => throwError "invalid MIR crate {path}: {msg}"
+
+open Lean Meta Elab Tactic in
+/-- Like `decide +kernel` for a closed universal theorem whose body
+    reduces without inspecting its arguments. Abstract the arguments
+    before asking the kernel to check the entire proof. -/
+elab "rattle_uniform" : tactic => do
+  closeMainGoalUsing `rattle_uniform fun expected _ => do
+    let ty ← instantiateMVars expected
+    if ty.hasFVar || ty.hasMVar then throwError "expected a closed goal"
+    let value ← forallTelescope ty fun xs body => do
+      mkLambdaFVars xs (← mkDecideProof body)
+    let levels := (collectLevelParams {} ty).params.toList
+    let name ← withOptions (Elab.async.set · false) do mkAuxLemma levels ty value
+    return mkConst name (levels.map .param)
 
 end
 end Rust.Tools.Import

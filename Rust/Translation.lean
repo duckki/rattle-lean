@@ -11,4 +11,3 @@ public import Rust.Translation.Projection.Paths
 public import Rust.Translation.Projection.Borrow
 public import Rust.Translation.Projection.OpenBorrow
 public import Rust.Translation.Projection.Import
-public import Rust.Translation.Projection.Checks

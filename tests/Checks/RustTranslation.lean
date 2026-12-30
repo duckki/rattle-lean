@@ -173,6 +173,21 @@ private def addressConstant (width : Nat) :=
 #guard execute (addressConstant 8) == some (.returned (.ptr ⟨16,.no_provenance⟩))
 #guard (result (addressConstant 4)).isNone
 
+private def ownerHeader (data : TyId := 3) (target : TyId := 3) :=
+  fixture 1 #[.bool,.boxed 0,.aggregate (.adt "Inner" [1]) [data],.raw .Not 0,
+    .aggregate (.adt "Outer" [2]) [2,5],.unit,.raw .Not 5] #[target,1]
+    [.Assign ⟨0,#[]⟩ (.Cast .Transmute (.Copy ⟨1,#[.Field 0 4,.Field 0 2]⟩) target)]
+
+-- A thin owner already contains the address. Its wrapper fields are
+-- absent from the emitted value and cannot be loaded as a product.
+#guard execute (ownerHeader) [.ptr ⟨16,.no_provenance⟩] == some (.returned (.ptr ⟨16,.no_provenance⟩))
+#guard (sourceEvents (ownerHeader) {} 0).map (·.1.head?) ==
+  some (some (0,⟨Rust.Borrow.Places.field 0,.inspect⟩))
+#guard boxPointer (ownerHeader 6) (.Cast .Transmute (.Copy ⟨1,#[.Field 0 4,.Field 0 2]⟩) 3)
+  matches .Cast .Transmute ..
+#guard boxPointer (ownerHeader 3 6) (.Cast .Transmute (.Copy ⟨1,#[.Field 0 4,.Field 0 2]⟩) 6)
+  matches .Cast .Transmute ..
+
 private def captured :=
   fixture 2 #[.bool,.aggregate (.closure 0 2) [0,0]] #[0,0,0,1]
     [

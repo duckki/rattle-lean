@@ -101,7 +101,7 @@ def entries (body : Body) (hidden : List LocalId := [])
 def mayExpose (b : Body) (i : LocalId) : Bool :=
   let rooted :=
     fun (p : Place) => p.localId == i && p.projection[0]? != some ProjectionElem.Deref
-  b.basicBlocks.any
+  b.basicBlocks.toList.any
     fun bb =>
       bb.statements.any
         (fun st =>

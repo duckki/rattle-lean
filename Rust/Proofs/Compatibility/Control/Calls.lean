@@ -2,7 +2,7 @@
 module
 
 public import Rust.Proofs.Compatibility.Instructions.Effects
-public import Rust.Typing.References.Operations
+public import Rust.Logic.Typing.References.Operations
 
 @[expose] public section
 namespace Rust.Proofs

@@ -99,7 +99,7 @@ private theorem borrow : Rust.BorrowSafe src fn := by
       | 0 | 1 | 2 | 3 =>
         match i with
         | 0 | 1 | 2 | _ + 3 =>
-          first | trivial | exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+          first | trivial | exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       | _+4 => omega
     · intro k h
       match j with

@@ -215,7 +215,7 @@ def compileBlocks (b : Body) (managed hidden : List Nat)
   for label in [:count] do
     let entry := (entries[label]?).getD ⟨label,[],[]⟩
     let i := entry.source
-    let bb ← getAt b.basicBlocks i
+    let bb ← getAt b.basicBlocks i "basic blocks"
     try
       let (parts,next) ← pieces bb label freshId entry managed hidden
       rows := rows ++ parts.toArray

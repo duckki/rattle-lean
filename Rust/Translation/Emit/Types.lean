@@ -114,6 +114,35 @@ def representation (fixed : List MIR.Aggregate) (kind : MIR.Aggregate) :=
       if n ≤ 256 then .u8 else if n ≤ 65536 then .u16 else .u32
     {defn with repr := {defn.repr with tag := some k}}
 
+namespace Emit
+
+/-- A struct may have a dynamically sized last field. Its pointer
+    carries the metadata of that field. This identifies the metadata
+    representation only. The struct has no by-value type entry and
+    no offset for the tail can be inferred from the metadata alone. -/
+def unsizedTail (f : MIR.Function) : Nat → MIR.Ty → Option TyId
+  | 0,_ => none
+  | fuel+1,.aggregate (.adt _ [n]) fields => do
+    guard (fields.length == n)
+    let i ← fields.getLast?
+    match ← f.types[i]? with
+    | .slice _ | .dynamic .. => some i
+    | t => unsizedTail f fuel t
+  | _,_ => none
+
+def metadataTarget (f : MIR.Function) (i : TyId) : TyId :=
+  ((f.types[i]?).bind (unsizedTail f f.types.size)).getD i
+
+/-- A boxed struct ending in a trait object uses the same two-word
+    header as a direct trait owner. An imported release for the whole
+    struct does not install a destructor in the tail's method table. -/
+def needsBoxLayout (f : MIR.Function) : Bool :=
+  f.types.any fun
+    | .boxed i => (f.types[metadataTarget f i]? matches some (.dynamic ..))
+    | _ => false
+
+end Emit
+
 -- Use one set of declarations when inspecting a concrete layout and
 -- when linking the lowered functions. Only type IDs matter to shape_of.
 def typeDefinitions (crate : MIR.Crate) (layouts : Array MIR.Aggregate) (base : Nat)
@@ -132,7 +161,7 @@ def typeDefinitions (crate : MIR.Crate) (layouts : Array MIR.Aggregate) (base : 
       let object : Rattle.Language.TypeDefinition :=
         ⟨⟨1,[]⟩, [[.non_null,.non_null]], Rattle.Language.default_repr, false⟩
       decls := decls ++ [(lang.ref_dyn,"RefDyn",object),(lang.mut_dyn,"MutDyn",object)]
-      if !(Translation.ownedTraits crate).isEmpty then
+      if crate.any Emit.needsBoxLayout then
         decls := decls ++ [(lang.box_dyn,"BoxDyn",object)]
     return decls
 
@@ -152,10 +181,73 @@ def arms (cases : List (Nat × Rattle.Typed.Body)) (fallback : Rattle.Typed.Body
     : Rattle.Typed.Arms :=
   cases.foldr (fun (k,b) rest => .arm [k] b rest) (.otherwise fallback)
 
+/-- The type of an imported operation in the caller's own term table.
+    The reporting entry returns an outcome and has a distinct Rattle ID. -/
+structure ImportUse where
+  symbol : Nat
+  entry : Nat
+  inputs : List Nat
+  result : Nat
+  -- Type slot of a direct call's successful result before pointer erasure.
+  sourceResult : Option Nat := none
+  -- The result local selects candidate storage conversions for this
+  -- invocation. Ordinary and reporting entries can differ.
+  resultLocal : Option Nat := none
+
+/-- A storage-backed constant supplied by an open compilation unit. Keep
+    offsets, metadata and provenance in the original constant, including the
+    compiler storage slot. No backing bytes are synthesized. -/
+structure ConstantUse where
+  entry : Nat
+  slot : Nat
+  literal : MirConst
+  result : Nat
+
+/-- A trait-object coercion in an open item names a required implementation
+    for the exact source and destination type slots. No methods are defined. -/
+structure TableUse where
+  entry : Nat
+  receiver : TyId
+  interface : TyId
+  trait : Nat
+  methods : Nat
+deriving DecidableEq, Repr
+
+/-- An external provider returns the address of this definition's
+    initialized storage for the current thread. The address must remain
+    stable across accesses from that thread. -/
+structure ThreadUse where
+  entry : Nat
+  definition : Nat
+  slot : TyId
+  mutable : Bool
+  element : TyId
+deriving DecidableEq, Repr
+
+/-- Ownership crosses the caller boundary by value, including any length
+    or dispatch table. A reporting release returns true on unwinding. -/
+structure ReleaseUse where
+  entry : Nat
+  owner : TyId
+  element : TyId
+  reporting : Bool
+deriving DecidableEq, Repr
+
 -- Type indices refer first to binders and then to terms. Rust's type
 -- table also contains function items and unsized types with no value slot.
 structure State where
   caller : Nat := 0
+  localViews : List (LocalId × List TyId) := []
+  -- Read-only, full-width scalar views of an overlapping field.
+  memberViews : List (TyId × List TyId) := []
+  imports : List Nat := []
+  closures : List (Nat × Nat) := []
+  used : List ImportUse := []
+  constantBase : Option Nat := none
+  constants : List ConstantUse := []
+  tables : List TableUse := []
+  threads : List (ThreadUse × Nat) := []
+  releases : List (ReleaseUse × Nat) := []
   instances : List (Nat × TyId) := []
   workers : List Nat := []
   -- Internal bodies return None to resume unwinding and Some on success.
@@ -182,6 +274,9 @@ structure State where
 
 abbrev M := WithContext State
 
+def State.nextImport (s : State) (first : Nat) : Nat :=
+  first + s.constants.length + s.tables.length + s.threads.length + s.releases.length
+
 def term (expr : Rattle.Typed.Term) : M Nat := do
   let s ← get
   let i := s.terms.idxOf expr
@@ -189,8 +284,11 @@ def term (expr : Rattle.Typed.Term) : M Nat := do
   return s.params.size + i
 
 def ty (id : TyId) : M Nat := do
-  let some n ← getAt (← get).types id | throw s!"not a value type: {id}"
-  return n
+  if let some n ← getAt (← get).types id "lowered types" then return n
+  -- Materialize zero-sized storage only when the item is used as a value.
+  -- Direct calls and reification retain the original function identity.
+  if let .fnDef (.direct ..) ← srcTy id then return ← term (.scalar .unit)
+  throw s!"not a value type: {id}"
 
 def slice (kind : Mutability) (e : TyId) : M Nat := do
   let lang := languageItems (← get).first
@@ -205,7 +303,7 @@ def traitBase (crate : MIR.Crate) (first count : Nat) :=
 
 def actualDrops {σ : Type} (needs : Array (List Nat)) (id : Nat) (ts : List TyId)
     : WithContext σ (List Nat) := do
-  (← getAt needs id).mapM
+  (← getAt needs id "drop requirements").mapM
     fun k => do
       let some t := ts[k]? | throw "missing drop type argument"
       return t
@@ -214,12 +312,12 @@ def actualDrops {σ : Type} (needs : Array (List Nat)) (id : Nat) (ts : List TyI
 -- witnesses for its own type parameters. Method arguments arrive later.
 def receiverDrops {σ : Type} (needs : Array (List Nat)) (id : Nat) (ts : List TyId)
     : WithContext σ (List TyId) := do
-  let f ← getAt (← read).functions id
+  let f ← getAt (← read).functions id "functions"
   let params := f.receiverParams
   unless params.length == ts.length do
     throw "implementation argument count"
   let mut result := []
-  for i in ← getAt needs id do
+  for i in ← getAt needs id "drop requirements" do
     if let some j := params.idxOf? i then
       let some t := ts[j]? | throw "missing receiver argument"
       result := result ++ [t]
@@ -276,28 +374,29 @@ def dropWitness (t : TyId) : M Nat := do
   term (.impl (implBase s.first + k) (args (List.range s.params.size ++ [← ty t])))
 
 def substitution (id : Nat) (ts : List TyId) : M (List Nat) := do
-  let f ← getAt (← read).functions id
+  let f ← getAt (← read).functions id "functions"
   let needs := (← get).needs
   let ws ← (← actualDrops needs id ts).mapM dropWitness
   let actual := ((← ts.mapM ty) ++ ws).toArray
-  (parameterOrder f (← getAt needs id)).mapM (getAt actual)
+  (parameterOrder f (← getAt needs id "drop requirements")).mapM (getAt actual)
 
 def outcomeTy (t : Nat) : M Nat := do
   let s ← get
   let some i := s.layouts.idxOf? .option | throw "missing unwind result layout"
   term (.named (s.first - s.layouts.size + i) (args [t]))
 
-def rawWords (kind : Mutability) (i : TyId) : M (Nat × Nat) := do
+def rawWords (kind : Mutability) (i : TyId) (nonNull : Bool := false) : M (Nat × Nat) := do
   let (pointee,metadata) ←
     match ← srcTy i with
     | .slice e => do pure (← ty e, ← term (.scalar .usize))
     | .dynamic .. => do pure (← term (.scalar .unit), ← term (.scalar .non_null))
     | _ => throw "expected a wide pointer"
-  return (← term (.pointer (kind == .Mut) pointee),metadata)
+  let data ← term (if nonNull then .scalar .non_null else .pointer (kind == .Mut) pointee)
+  return (data,metadata)
 
-def objectType (id trait n : Nat) : M Nat := do
-  unless n > 0 do
-    throw "empty dynamic interface"
+-- Marker interfaces have no callable methods. They still have a data
+-- pointer and a table pointer. Dispatch separately checks the method slot.
+def objectType (id trait _n : Nat) : M Nat := do
   let d ← term (.dyn [⟨0,trait,[],[],[]⟩] .inferred)
   term (.named id (args [d]))
 
@@ -309,7 +408,7 @@ def reservePointer (mk : Nat → Rattle.Typed.Term) : M (Option Nat) := do
   set {s with terms := s.terms.push (mk sentinel)}
   return some (s.params.size + s.terms.size)
 
-def typeEntry (t : MIR.Ty) : M (Option Nat) := do
+def typeEntry (t : MIR.Ty) (deferPointers : Bool := false) : M (Option Nat) := do
   match t with
   | .unit | .taskContext => return some (← term (.scalar .unit))
   | .maybeUninit e => return some (← term (.maybe_uninit (← ty e)))
@@ -347,34 +446,50 @@ def typeEntry (t : MIR.Ty) : M (Option Nat) := do
       return some (← term (.array (← ty e) count))
   | .sliceIter kind e => return some (← slice kind e)
   | .ref kind i =>
-      if let .slice e ← srcTy i then return some (← slice kind e)
-      if let .dynamic trait n ← srcTy i then
+      let target := metadataTarget (← read).source i
+      if let .slice e ← srcTy target then return some (← slice kind e)
+      if let .dynamic trait n ← srcTy target then
         let lang := languageItems (← get).first
         let id := if kind matches .Mut then lang.mut_dyn else lang.ref_dyn
         return some (← objectType id trait n)
       let access : Rattle.Typed.Access := if kind matches .Mut then .unique else .shared
-      if i ≥ (← get).types.size then return ← reservePointer (.reference .inferred access)
+      if deferPointers || i ≥ (← get).types.size then return ← reservePointer (.reference .inferred access)
       return some (← term (.reference .inferred access (← ty i)))
-  | .raw kind i =>
-      if (← srcTy i) matches .slice _ | .dynamic .. then
-        -- Unlike a reference, the data word of a raw pointer can be null.
+  | .raw kind i | .nonNullRaw kind i =>
+      let nonNull := t matches .nonNullRaw ..
+      let target := metadataTarget (← read).source i
+      if (← srcTy target) matches .slice _ | .dynamic .. then
+        -- A validity pattern applies to the data word alone.
         let s ← get
         let some k := s.layouts.idxOf? (.tuple 2) | throw "missing raw pointer layout"
-        let (ptr,metadata) ← rawWords kind i
+        let (ptr,metadata) ← rawWords kind target nonNull
         return some (← term (.named (s.first - s.layouts.size + k) (args [ptr,metadata])))
-      if i ≥ (← get).types.size then
+      if nonNull then return some (← term (.scalar .non_null))
+      if deferPointers || i ≥ (← get).types.size then
         return ← reservePointer (.pointer (kind matches .Mut))
       return some (← term (.pointer (kind matches .Mut) (← ty i)))
   | .boxed i =>
-      if let .slice e ← srcTy i then return some (← slice .Mut e)
-      if let .dynamic trait n ← srcTy i then
+      let target := metadataTarget (← read).source i
+      if target != i && (← get).constantBase.isNone then
+        throw "a wide Box wrapper requires an imported owner release"
+      if let .slice e ← srcTy target then return some (← slice .Mut e)
+      if let .dynamic trait n ← srcTy target then
         return some (← objectType (languageItems (← get).first).box_dyn trait n)
-      if (← srcTy i) matches .layoutOf .. | .fnDef _ then
-        throw "unsupported Box payload"
-      reservePointer (.pointer true)
+      -- A concrete function item is represented by the unit value.
+      -- Other compiler-only slots have no payload representation.
+      match ← srcTy i with
+      | .fnDef (.direct ..) => pure ()
+      | .layoutOf .. | .fnDef _ => throw "unsupported Box payload"
+      | _ => pure ()
+      -- A live, sized Box has a non-null, exclusive data pointer. Keep its
+      -- pointee slot even for recursive payloads. The source path and drop
+      -- glue distinguish ownership from a mutable borrow after erasure.
+      reservePointer (.reference .inferred .unique)
   | .fnPtr ps r =>
       return some (← term (.function_type 0 (← ps.mapM ty) (← outcomeTy (← ty r))))
   | .aggregate kind ts =>
+      let f := (← read).source
+      if (unsizedTail f f.types.size t).isSome then return none
       if let .frame _ n states := kind then
         let count := MIR.savedCount states
         for state in states do

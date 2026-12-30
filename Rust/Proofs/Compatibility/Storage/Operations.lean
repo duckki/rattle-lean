@@ -324,7 +324,7 @@ private theorem store_at {o : Origin} {j b : Local} {ty : Ty} {w : Value} {tail 
   specialize after o
   rw [run_body,before]
   apply bind_when
-    (Write.initialize_as (src := .copy y) machine target layout
+    (writeStack (op := .copy y) machine target layout
       (encode_home storable typed same)
       read release_contents).sound
   rintro _ rfl

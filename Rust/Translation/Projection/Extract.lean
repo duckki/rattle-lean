@@ -29,33 +29,20 @@ inductive PlaceUse where
   | returnValue
 deriving Repr, DecidableEq
 
+/-- Storage boundaries and the implicit return use name a whole
+    local. All other uses retain their complete projection. -/
+def PlaceUse.place : PlaceUse → Place
+  | .copy p | .move p | .copyForDeref p | .borrow _ _ p | .reborrow _ _ p
+  | .rawAddress _ p | .discriminant p | .write p | .writeDiscriminant p _
+  | .fakeRead p | .mention p | .ascribeUserType p | .dropHint p | .drop p => p
+  | .storageLive j | .storageDead j => ⟨j,#[]⟩
+  | .returnValue => ⟨0,#[]⟩
+
 /-- A local can occur as the base of a place, as an index, or at a storage boundary. -/
 def PlaceUse.mentions (i : LocalId) (use : PlaceUse) : Bool :=
-  let inPlace :=
-    fun (p : Place) =>
-      p.localId == i
-      || p.projection.any
-          (fun p =>
-            match p with
-            | .Index j => i == j
-            | _ => false)
-  match use with
-  | .copy p
-  | .move p
-  | .copyForDeref p
-  | .borrow _ _ p
-  | .reborrow _ _ p
-  | .rawAddress _ p
-  | .discriminant p
-  | .write p
-  | .writeDiscriminant p _
-  | .fakeRead p
-  | .mention p
-  | .ascribeUserType p
-  | .dropHint p
-  | .drop p => inPlace p
-  | .storageLive j | .storageDead j => i == j
-  | .returnValue => i == 0
+  use.place.localId == i || use.place.projection.any fun
+    | .Index j => i == j
+    | _ => false
 
 /-- The operation whose value origins or memory effects may need to be resolved. A call
     destination is assigned on the normal return edge, when present. Assembly outputs and

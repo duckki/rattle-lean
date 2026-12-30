@@ -88,86 +88,8 @@ private theorem through (k : Form)
   cases k <;> simp only [path,↓reduceIte,Through,and_true]
   all_goals repeat' first | apply And.intro | exact True.intro | exact ⟨⟨some (.input _),[],true⟩,true,rfl,⟨rfl,by simp⟩,rfl,id⟩
 
-private theorem child (k : Form)
-    : ViaSlot (s k) (during k) (base k,[]) true
-      ∧ ViaSlot (s k) (during k) (base k + 1,[]) true := by
-  constructor
-  · refine ⟨⟨some (.input (owner k 0)),[1],true⟩,true,by cases k <;> rfl,
-      ⟨rfl,?_⟩,by cases k <;> rfl,id⟩
-    intro n h
-    cases List.mem_singleton.mp h
-    exact ⟨a k,rfl⟩
-  · refine ⟨⟨some (.input (owner k 1)),[2],true⟩,true,by cases k <;> rfl,
-      ⟨rfl,?_⟩,by cases k <;> rfl,id⟩
-    intro n h
-    cases List.mem_singleton.mp h
-    exact ⟨b k,rfl⟩
-
-private theorem input {k : Form} (i j : Nat)
-    (via : ViaSlot (s k) (during k) (i,[]) true)
-    (cs : (s k).components (i,[]) = [((i,[]),true),(cell i,mode k)])
-    (value : (during k).lookup (cell i) = some (old k j))
-    (ty : (s k).kind (cell i) = some (mode k))
-    (present : (during k).absent (cell i) = false)
-    (root : (during k).absent (i,[]) = false)
-    : OperandOk (s k) (during k) ⟨(i,[]),true⟩ := by
-  obtain ⟨o,m,get,ready,kind,mode⟩ := via
-  have ref : (s k).reference i = some m := kind
-  rw [OperandOk,ite_eq_left (by simp [Source.contains,ref])]
-  refine ⟨trivial,?_⟩
-  intro item mem
-  rw [cs] at mem
-  simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-  rcases mem with rfl|rfl
-  · rw [ite_eq_right (by simp [root])]
-    exact ⟨⟨o,m,get,ready,kind,by simp⟩,by simp⟩
-  · rw [ite_eq_right (by simp [present])]
-    exact ⟨⟨_,_,value,⟨rfl,by simp [old]⟩,ty,by simp⟩,by simp⟩
-
-private theorem valid (k : Form) : CanRoute (s k) (during k) (swap k) := by
-  obtain ⟨x,y⟩ := child k
-  refine ⟨
-    ?_,
-    .inl (by cases k <;> decide),
-    .inl (by simp [swap]),?_,
-    by simp [swap],
-    by simp [swap],?_
-  ⟩
-  · intro v h
-    simp [swap] at h
-    rcases h with rfl|rfl
-    · exact input _ 0 x (by cases k <;> decide +kernel) (by cases k <;> rfl)
-        (by cases k <;> rfl) (by cases k <;> rfl) (by cases k <;> rfl)
-    · exact input _ 1 y (by cases k <;> decide +kernel) (by cases k <;> rfl)
-        (by cases k <;> rfl) (by cases k <;> rfl) (by cases k <;> rfl)
-  · simp [show (s k).components (swap k).dest = [] by cases k <;> decide +kernel]
-  · intro v t h
-    simp [swap] at h
-    rcases h with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    · refine ⟨⟨_,.tail _ (.head _),by simp [Under,cell]⟩,by cases k <;> decide,
-        .head _,by simp [swap],by simp [cell],⟨x,trivial⟩,.inr ⟨rfl,?_⟩,
-        mode k,1,.input (1,path k),by cases k <;> rfl,by cases k <;> rfl,by cases k <;> rfl,
-        ⟨[],by cases k <;> rfl,rfl⟩,by cases k <;> exact ⟨1,rfl,.refl _⟩,?_,?_,?_⟩
-      · exact ⟨0,path k,1,owner k 0,by cases k <;> rfl,rfl,by cases k <;> rfl,
-          (through k).2.2.1,by cases k <;> rfl,by cases k <;> decide,
-          by cases k <;> decide,by cases k <;> rfl,by cases k <;> rfl,by cases k <;> rfl⟩
-      · simp [swap,cell]
-      · rw [show (s k).components (cell (base k)) = [(cell (base k),mode k)]
-          by cases k <;> decide +kernel]
-        simp [swap,cell]
-      · exact fun _ => ⟨.inr ⟨_,.tail _ (.head _)⟩,by simp [swap],by simp [swap,cell]⟩
-    · refine ⟨⟨_,.head _,by simp [Under,cell]⟩,by cases k <;> decide,
-        .tail _ (.head _),by simp [swap],by simp [cell],⟨y,trivial⟩,.inr ⟨rfl,?_⟩,
-        mode k,1,.input (0,path k),by cases k <;> rfl,by cases k <;> rfl,by cases k <;> rfl,
-        ⟨[],by cases k <;> rfl,rfl⟩,by cases k <;> exact ⟨1,rfl,.refl _⟩,?_,?_,?_⟩
-      · exact ⟨1,path k,2,owner k 1,by cases k <;> rfl,rfl,by cases k <;> rfl,
-          (through k).2.2.2,by cases k <;> rfl,by cases k <;> decide,
-          by cases k <;> decide,by cases k <;> rfl,by cases k <;> rfl,by cases k <;> rfl⟩
-      · simp [swap,cell]
-      · rw [show (s k).components (cell (base k + 1)) = [(cell (base k + 1),mode k)]
-          by cases k <;> decide +kernel]
-        simp [swap,cell]
-      · exact fun _ => ⟨.inr ⟨_,.head _⟩,by simp [swap],by simp [swap,cell]⟩
+private theorem valid (k : Form) : CanRoute (s k) (during k) (swap k) :=
+  checkedTransfer (by cases k <;> decide +kernel)
 
 theorem exchanged (k : Form)
     : (after k).lookup (0,path k) = some (old k 1)
@@ -200,7 +122,7 @@ private theorem returns : Follows (s .read) (f .read) (after .read) (finish .rea
         ⟨_,true,(exchanged .read).1,⟨rfl,by simp [old]⟩,rfl,id⟩,
         trivial
       ⟩,
-      ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,by decide,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
+      ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,trivial,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
     ⟩,
     ⟨arity.symm,?_⟩,
     trivial
@@ -218,7 +140,7 @@ private theorem returns : Follows (s .read) (f .read) (after .read) (finish .rea
         rfl,
         by rw [arity]; decide,
         rfl,
-        ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,by decide,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
+        ⟨⟨1,rfl,.declared ⟨rfl,rfl⟩⟩,Or.inl rfl,fun _ h => (List.mem_singleton.mp h).symm ▸ ⟨0,rfl,.refl _⟩⟩
       ⟩
       intro n mem
       cases List.mem_singleton.mp mem
@@ -241,10 +163,14 @@ theorem borrow (k : Form) : Rust.BorrowSafe (s k) (f k) := by
     (by cases k <;> simp [finish]) ?_ ?_ ?_
   · cases k <;> simp [finish,arity] <;> decide +kernel
   · rw [Flow.initial,arity,follows_append]
-    refine ⟨⟨⟨rfl,by cases k <;> decide,by cases k <;> rfl,(through k).1,
-        by cases k <;> trivial⟩,
-      ⟨rfl,by cases k <;> decide,by cases k <;> rfl,(through k).2.1,
-        by cases k <;> trivial⟩,valid k,⟨a k,false,rfl,rfl⟩,⟨b k,false,rfl,rfl⟩,trivial⟩,?_⟩
+    refine ⟨?_,?_⟩
+    · have plain : (s k).storageGroups.isEmpty := by cases k <;> decide +kernel
+      simp only [start,Follows,Flow.Allowed,JointStep,ite_eq_left plain]
+      refine ⟨⟨rfl,by cases k <;> decide,by cases k <;> rfl,(through k).1,
+          by cases k <;> trivial⟩,
+        ⟨rfl,by cases k <;> decide,by cases k <;> rfl,(through k).2.1,
+          by cases k <;> trivial⟩,valid k,⟨a k,false,rfl,rfl,by cases k <;> decide +kernel⟩,
+        ⟨b k,false,rfl,rfl,by cases k <;> decide +kernel⟩,trivial⟩
     cases k <;> first | exact returns | trivial
   · intro i _
     rw [arity]
@@ -258,11 +184,11 @@ theorem borrow (k : Form) : Rust.BorrowSafe (s k) (f k) := by
       | 0 =>
         first
         | exact ownerUses 0 1 (by decide)
-        | refine ⟨⟨⟨by decide,.inl rfl⟩,by decide⟩,initial_allowed _,
-            ⟨trivial,by decide⟩,trivial,⟨⟨by decide,.inr ⟨rfl,rfl⟩⟩,by decide⟩,?_,trivial⟩
+        | refine ⟨⟨⟨by decide,.inl rfl⟩,by intro h; cases h⟩,initial_allowed _,
+            ⟨trivial,by simp [release]⟩,trivial,⟨⟨by decide,.inr ⟨rfl,rfl⟩⟩,by intro h; cases h⟩,?_,trivial⟩
           exact (released (path .read) 1).symm ▸ initial_allowed ret.issue.2
       | 1 => exact ownerUses 1 2 (by decide)
-      | 2 | 3 | 4 | 5 => first | exact True.intro | exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | 2 | 3 | 4 | 5 => first | exact True.intro | exact ⟨⟨trivial,by simp [Input.event]⟩,initial_allowed _,trivial⟩
       | _ + 6 => trivial
 
 -- An exclusive source must be replenished. Merely reading it out of
@@ -272,8 +198,9 @@ private def incomplete : Route :=
 
 example : ¬ CanRoute (s .exclusive) (during .exclusive) incomplete := by
   intro ok
+  have install := (ok.2.2.2.2.2.2 _ _ (.head _)).2
   obtain ⟨_,_,_,_,_,_,m,_,_,_,ty,_,_,_,_,_,once⟩ :=
-    (ok.2.2.2.2.2.2 _ _ (.head _)).2
+    install.input_of_exclusive_receiver (by decide +kernel)
   have eq : (s .exclusive).kind (cell 4) = some true := by decide +kernel
   cases Option.some.inj (eq.symm.trans ty)
   have bad := (once rfl).1

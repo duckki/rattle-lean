@@ -336,9 +336,9 @@ theorem checked_program (split move : Bool)
     match i with
     | 0 =>
         cases move
-        · exact ⟨⟨rfl,by decide⟩,initial_allowed _,trivial⟩
-        · exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
-    | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+        · exact ⟨⟨rfl,by simp⟩,initial_allowed _,trivial⟩
+        · exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
+    | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
     | _ + 2 => trivial
 
 theorem checked (move : Bool)
@@ -656,14 +656,14 @@ private theorem checkedLoop : Checks source fn graph := by
       refine ⟨⟨⟨rfl,trivial⟩,trivial⟩,?_⟩
       intro i _
       cases i
-      · exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      · exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       · trivial
   | 1 =>
       cases get
       refine ⟨⟨⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩,?_⟩
       intro i _
       match i with
-      | 0 | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | 0 | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       | _ + 2 => trivial
   | _ + 2 => contradiction
 
@@ -907,7 +907,7 @@ private theorem typed {F : Frame D}
     simp [homes] at mem
     simp at h
     grind
-  refine ⟨rfl,fun _ => ptrTy,?_,⟨by simp [signature],?_,?_⟩,?_⟩
+  refine ⟨rfl,fun _ => ptrTy,?_,⟨rfl,by simp [signature],?_,?_⟩,?_⟩
   · refine ⟨?_,fun _ _ => rfl,fun _ _ => Write.non_null_storable⟩
     intro i h
     change i < 2 at h
@@ -916,7 +916,8 @@ private theorem typed {F : Frame D}
     | _ + 2 => omega
   · intro i h
     obtain rfl : i = 0 := List.mem_singleton.mp h
-    exact ⟨by rw [parameters]; decide,tmp 0 (by decide),by change projectedSource.reference 0 = some false; decide +kernel⟩
+    exact ⟨by rw [parameters]; decide,tmp 0 (by decide),
+      .inl (by change projectedSource.reference 0 = some false; decide +kernel)⟩
   · intro i h _
     rw [parameters] at h
     obtain rfl : i = 0 := by omega
@@ -994,7 +995,7 @@ theorem forward_entry {P : Value → Pred C}
   have program := rows.wellTyped (b := (forward 21).body) (env := {interface 0 with first := crate.size}) (by decide +kernel)
     (input.frame.locals.trans (by decide +kernel)) parameters lowered_body
   refine ⟨borrow,type_soundness _ _ _ program ?_ calls borrow progress⟩
-  refine .registers (P := fun _ => P) ⟨⟨input.frame,?_,?_⟩,?_⟩
+  refine .registers (P := fun _ => P) ⟨⟨input.frame,?_,?_,rfl,by simp [signature,NestedCells]⟩,?_⟩
   · simpa [signature] using input.holder
   · simpa [signature] using input.own
   intro base w ty
@@ -1200,7 +1201,7 @@ private theorem checked : Checks source fn graph := by
       simp only [atPoint,entry,Rust.Borrow.Flow.entry,Point.after,
         show fn.parameters.length = 2 by decide +kernel]
       match i with
-      | 2 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | 2 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       | 0 | 1 | _ + 3 => trivial
   | 3 =>
       cases get
@@ -1209,7 +1210,7 @@ private theorem checked : Checks source fn graph := by
       simp only [atPoint,entry,Rust.Borrow.Flow.entry,Point.after,
         show fn.parameters.length = 2 by decide +kernel]
       match i with
-      | 0 | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | 0 | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       | 2 | _ + 3 => trivial
   | 4 =>
       cases get
@@ -1218,7 +1219,7 @@ private theorem checked : Checks source fn graph := by
       simp only [atPoint,entry,Rust.Borrow.Flow.entry,Point.after,
         show fn.parameters.length = 2 by decide +kernel]
       match i with
-      | 0 | 1 => exact ⟨⟨trivial,by decide⟩,initial_allowed _,trivial⟩
+      | 0 | 1 => exact ⟨⟨trivial,by simp⟩,initial_allowed _,trivial⟩
       | _ + 2 => trivial
   | _ + 5 => contradiction
 
@@ -1281,7 +1282,7 @@ private theorem typed {F : Frame D}
     simp [homes] at mem
     simp at h
     grind
-  refine ⟨rfl,fun _ => word,?_,⟨by simp [signature,RegisterTypes.empty],?_,?_⟩,?_⟩
+  refine ⟨rfl,fun _ => word,?_,⟨rfl,by simp [signature,RegisterTypes.empty],?_,?_⟩,?_⟩
   · refine ⟨?_,fun _ _ => rfl,fun _ _ => Write.u32_storable⟩
     intro i h
     change i < 3 at h

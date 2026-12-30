@@ -2,7 +2,7 @@
 module
 
 public import Rust.Proofs.Compatibility.Storage.Spec
-public import Rust.BorrowSafety.Analysis.LocalCoverage
+public import Rust.Logic.BorrowSafety.Analysis.LocalCoverage
 
 import Rust.Proofs.Compatibility.References.Read
 

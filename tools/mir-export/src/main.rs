@@ -1,6 +1,7 @@
 // Local: Export polymorphic runtime MIR from rustc 1.100.1. As in lean-miri
 // c8daa215 exporter/src/main.rs, read instance_mir before substitution.
 #![feature(rustc_private)]
+extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_driver;
 extern crate rustc_hir;
@@ -8,6 +9,7 @@ extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_span;
 extern crate rustc_target;
+extern crate rustc_trait_selection;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
@@ -17,9 +19,10 @@ use rustc_middle::{
 };
 use rustc_span::Span;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod assembly;
+mod bindings;
 mod calls;
 mod constants;
 mod iterators;
@@ -57,6 +60,7 @@ struct Config {
     erase_locations: bool,
     model: bool,
     structural: bool,
+    binding_storage: bool,
     edition: Option<String>,
     binary: bool,
     bindings: Bindings,
@@ -219,8 +223,14 @@ fn name(tcx: TyCtxt<'_>, id: DefId) -> String {
     tcx.def_path_str(id)
 }
 
+type EarlyBindings<'tcx> = HashMap<DefId, bindings::Before<'tcx>>;
+
 impl Driver<'_> {
-    fn export(&self, tcx: TyCtxt<'_>) -> Result<Vec<Value>> {
+    fn export<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        mut early: EarlyBindings<'tcx>,
+    ) -> Result<Vec<Value>> {
         let mut items = vec![];
         for &key in tcx.mir_keys(()) {
             let id = key.to_def_id();
@@ -266,11 +276,22 @@ impl Driver<'_> {
         let mut drops = vec![];
         let mut allocations = open::Allocations::default();
         for (n, id) in selected {
+            let bindings = early.remove(&id).unwrap_or_default();
             let body = tcx.instance_mir(ty::InstanceKind::Item(id));
             out.push(
                 Export::function(tcx, body, self.config, &n, id, false, &mut allocations)
                     .map_err(|e| format!("{n}: {e}"))?,
             );
+            if self.config.binding_storage {
+                let renewed = bindings::recover(body, &bindings);
+                if !renewed.is_empty() {
+                    out.last_mut().unwrap()["renewedLocals"] = json!(renewed);
+                }
+            }
+            let fragments = bindings::mutable_fragments(body, &bindings);
+            if !fragments.is_empty() {
+                out.last_mut().unwrap()["mutableFragments"] = json!(fragments);
+            }
             if self.config.structural && body.coroutine_drop().is_some()
                 || self.config.bindings.coroutine_drops.contains(&n)
             {
@@ -297,18 +318,47 @@ impl Driver<'_> {
         out.extend(drops);
         Ok(out)
     }
+
+    fn finish<'tcx>(&mut self, tcx: TyCtxt<'tcx>, early: EarlyBindings<'tcx>) -> Compilation {
+        tcx.dcx().emit_stashed_diagnostics();
+        tcx.dcx().abort_if_errors();
+        tcx.dcx().flush_delayed();
+        self.result = Some(self.export(tcx, early));
+        Compilation::Stop
+    }
 }
+
 impl Callbacks for Driver<'_> {
+    fn after_expansion<'tcx>(
+        &mut self,
+        _: &rustc_interface::interface::Compiler,
+        tcx: TyCtxt<'tcx>,
+    ) -> Compilation {
+        if !self.config.binding_storage {
+            return Compilation::Continue;
+        }
+        // Analysis may request the optimized MIR of a coroutine before
+        // the normal export callback. Collect the original storage facts
+        // while available, then perform the driver's full analysis before
+        // matching them to the bodies actually exported.
+        let mut early = EarlyBindings::new();
+        for &key in tcx.mir_keys(()).iter().rev() {
+            let id = key.to_def_id();
+            let slots = bindings::before_optimization(tcx, id);
+            if !slots.is_empty() {
+                early.insert(id, slots);
+            }
+        }
+        tcx.ensure_ok().analysis(());
+        self.finish(tcx, early)
+    }
+
     fn after_analysis<'tcx>(
         &mut self,
         _: &rustc_interface::interface::Compiler,
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
-        tcx.dcx().emit_stashed_diagnostics();
-        tcx.dcx().abort_if_errors();
-        tcx.dcx().flush_delayed();
-        self.result = Some(self.export(tcx));
-        Compilation::Stop
+        self.finish(tcx, EarlyBindings::new())
     }
 }
 
@@ -425,6 +475,7 @@ fn main() -> Result<()> {
     let mut bindings = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--binding-storage" => config.binding_storage = true,
             "--open" => config.structural = true,
             "--edition=2015" | "--edition=2018" | "--edition=2021" | "--edition=2024" => {
                 config.edition = Some(arg)
@@ -461,6 +512,9 @@ fn main() -> Result<()> {
         }
     }
 
+    if !config.structural && config.binding_storage {
+        return Err("--binding-storage requires --open".into());
+    }
     if config.structural && (bindings || !libraries.is_empty() || !config.models.is_empty()) {
         return Err("--open does not link models, libraries or bindings".into());
     }

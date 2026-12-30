@@ -87,9 +87,11 @@ example
       ∧ sourceEvents lamps {bank replace with reborrows := [5]} 0 = none := by
   decide +kernel
 
+private def modes : Rust.Coverage.Modes := fun _ _ => (false,false)
+
 private def evidence (info : BorrowInfo) : BorrowEvidence where
   info := info
-  permissions _ _ := ⟨False,False⟩
+  permissions := Rust.Coverage.permissions modes
   outlives _ := False
 
 -- Both calls use the selected element of the same input. The old lamp
@@ -109,61 +111,7 @@ example
 
 private def s := (evidence (ports rotate)).source crate 0
 private def f := (linkedFunction crate 0).get (by decide +kernel)
-private def env := initialAt s 1
-private def orig (a : Slot) : Origin := ⟨some (.input a),[],true⟩
-
-private theorem legal : CanRoute s env turn := by
-  have ready (a) : Ready env (orig a) := ⟨rfl,by simp [orig]⟩
-  have outer : ViaSlot s env (0,[]) true :=
-    ⟨orig (0,[]),true,rfl,ready _,rfl,id⟩
-  refine ⟨?_,.inl (by decide),.inl (by decide),?_,by simp [turn],by simp [turn],?_⟩
-  · intro a h
-    obtain rfl := List.mem_singleton.mp h
-    rw [OperandOk,ite_eq_left (by decide +kernel)]
-    refine ⟨trivial,?_⟩
-    intro v mem
-    have layout : s.components (0,[]) =
-        [((0,[]),true),(port 0,false),(port 1,false)] := by decide +kernel
-    rw [layout] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl|rfl
-    · exact ⟨⟨orig (0,[]),true,rfl,ready _,rfl,by simp⟩,by simp⟩
-    · exact ⟨⟨orig (port 0),false,rfl,ready _,rfl,by simp⟩,by simp⟩
-    · exact ⟨⟨orig (port 1),false,rfl,ready _,rfl,by simp⟩,by simp⟩
-  · simp [show s.components turn.dest = [] by decide +kernel]
-  · intro v req mem
-    simp [turn] at mem
-    rcases mem with ⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    all_goals
-      refine ⟨⟨_,.head _,by decide⟩,by decide,.head _,by simp [turn],
-        ⟨by decide,by intro o h; contradiction⟩,⟨outer,trivial⟩,.inl ⟨(0,[]),rfl⟩,
-        false,1,.input _,rfl,rfl,rfl,⟨[],rfl,rfl⟩,⟨1,rfl,.refl _⟩,?_,?_,by simp⟩
-      · simp [turn,port,field]
-      · first
-        | rw [show s.components (port 0) = [(port 0,false)] by decide +kernel]
-        | rw [show s.components (port 1) = [(port 1,false)] by decide +kernel]
-        simp [turn,port,field]
-
 theorem hand_off : Rust.BorrowSafe s f := by
-  have arity : f.parameters.length = 1 := by decide +kernel
-  refine indexed
-    (xs := [.route turn])
-    (ys := [])
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by decide +kernel)
-    (by simp)
-    (by simp)
-    (by rw [arity]; simp; decide +kernel)
-    ?_ ?_
-  · rw [Flow.initial,arity]
-    exact ⟨legal,trivial⟩
-  · intro i _
-    rw [arity]
-    match i with
-    | 0 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩
-    | 1 | 2 | _ + 3 => trivial
+  exact checkedPlan modes rfl [(0,[.route turn]),(1,[])] [] (by decide +kernel) (by simp)
 
 end CallEffects

@@ -2,7 +2,7 @@
 module
 
 public import Rust.Correctness.Compatibility.Loans
-public import Rust.BorrowSafety.Analysis.Dataflow
+public import Rust.Logic.BorrowSafety.Analysis.Dataflow
 
 @[expose] public section
 namespace Rust.Correctness

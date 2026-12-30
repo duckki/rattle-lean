@@ -12,27 +12,138 @@ open Miri.MIR
     A missing answer leaves the original request pending. -/
 abbrev SiteResolver := PendingCall → Option CallSummary
 
-def withSiteContracts (f : Rust.MIR.Function) (info : BorrowInfo) (resolve : SiteResolver)
-    : BorrowInfo :=
-  Id.run do
+/-- Keep the source block separate from the resolver answer. The
+    unsplit site and both possible outcome rows have that same key.
+    Computing the key does not require evaluating the route. -/
+def siteRequests (f : Rust.MIR.Function) (info : BorrowInfo)
+    (routes : Option (Rust.MIR.Function × Families) := routeInput f info.indices info.callReborrows) :
+    List (BasicBlockId × Option PendingCall) :=
+  match routes with
+  | none => []
+  | some (body,families) =>
     let src := f.calls
-    let mut table := #[]
-    for row in [:3 * src.body.basicBlocks.size] do
-      let some (b,_) := Projection.sourceBlock src row (info.splitUnwind src) | continue
-      let some block := src.body.basicBlocks[b]? | continue
-      unless block.terminator.kind matches .Call .. | .InlineAsm .. do
-        continue
-      let some request := (routePlanAt f info row).bind (·.pending) | continue
-      let some effect := resolve request | continue
-      table := table.push (request.block, effect)
-    let lookup := fun b => (table.find? (·.1 == b)).map Prod.snd
-    return {
-      info with
-        call := fun b id => info.call b id <|> lookup b
-        method := fun b tr slot => info.method b tr slot <|> lookup b
-        indirect := fun b => info.indirect b <|> lookup b
-        assembly := fun b => info.assembly b <|> lookup b
-    }
+    let n := src.body.basicBlocks.size
+    let split := info.splitUnwind src
+    (List.range (3 * n)).map fun row =>
+      let owner := if row < n then row else (row - n) / 2
+      (owner,do
+        let (b,_) ← Projection.sourceBlock src row split
+        let block ← src.body.basicBlocks[b]?
+        guard (block.terminator.kind matches .Call .. | .InlineAsm ..)
+        (checkedRoutePlan body families info row).bind (·.pending))
+
+/-- Install a scoped contract only for the block that produced the
+    request. Unanswered requests remain visible to the separate
+    obligation resolver. -/
+def siteAnswers (f : Rust.MIR.Function) (info : BorrowInfo) (resolve : SiteResolver)
+    (routes : Option (Rust.MIR.Function × Families) := routeInput f info.indices info.callReborrows) :=
+  (siteRequests f info routes).map fun (owner,request) =>
+    (owner,do
+      let p ← request
+      guard (p.block == owner)
+      resolve p)
+
+def siteAnswer {α : Type} (p : BasicBlockId × Option α) :=
+  p.2.map fun answer => (p.1,answer)
+
+/-- Preserve the holes when checking a proposed table. Only successful
+    answers contribute to the ordered effect table. -/
+def siteRows {α : Type} (f : Rust.MIR.Function) (info : BorrowInfo)
+    (resolve : PendingCall → Option α)
+    (routes : Option (Rust.MIR.Function × Families) := routeInput f info.indices info.callReborrows) :
+    List (Option (BasicBlockId × α)) :=
+  (siteRequests f info routes).map fun (_,request) => do
+    let p ← request
+    return (p.block,← resolve p)
+
+def siteTable {α : Type} (f : Rust.MIR.Function) (info : BorrowInfo)
+    (resolve : PendingCall → Option α) : Array (BasicBlockId × α) :=
+  ((siteRows f info resolve).filterMap id).toArray
+
+def siteLookup {α : Type} (rows : List (BasicBlockId × Option α)) (b : BasicBlockId) :=
+  rows.findSome? fun entry => if entry.1 == b then entry.2 else none
+
+theorem siteLookup_eq {α : Type} (rows : List (BasicBlockId × Option α)) (b : BasicBlockId) :
+    siteLookup rows b =
+      (((rows.map siteAnswer).filterMap id).toArray.find? (·.1 == b)).map Prod.snd := by
+  simp only [List.find?_toArray]
+  unfold siteLookup
+  induction rows with
+  | nil => rfl
+  | cons entry rest ih =>
+    obtain ⟨i,_ | answer⟩ := entry <;>
+      cases h : i == b <;>
+        simp only [List.findSome?_cons,List.map_cons,List.filterMap_cons,siteAnswer,
+          Option.map_some,Option.map_none,id_eq,List.find?_cons,h,ite_true,ite_false,
+          Bool.false_eq_true,ih]
+
+def supplySites (info : BorrowInfo) (lookup : BasicBlockId → Option CallSummary) : BorrowInfo :=
+  {
+    info with
+      call := fun b id => info.call b id <|> lookup b
+      method := fun b tr slot => info.method b tr slot <|> lookup b
+      indirect := fun b => info.indirect b <|> lookup b
+      assembly := fun b => info.assembly b <|> lookup b
+  }
+
+def applySiteContracts (info : BorrowInfo) (table : Array (BasicBlockId × CallSummary)) : BorrowInfo :=
+  supplySites info (fun b => (table.find? (·.1 == b)).map Prod.snd)
+
+/-- Kernel replay of a single block need only resolve that block. -/
+def withSiteContracts (f : Rust.MIR.Function) (info : BorrowInfo) (resolve : SiteResolver)
+    (routes : Option (Rust.MIR.Function × Families) := routeInput f info.indices info.callReborrows)
+    : BorrowInfo :=
+  supplySites info (siteLookup (siteAnswers f info resolve routes))
+
+def compiledSites (f : Rust.MIR.Function) (info : BorrowInfo) (resolve : SiteResolver)
+    (routes : Option (Rust.MIR.Function × Families) := routeInput f info.indices info.callReborrows)
+    : BorrowInfo :=
+  applySiteContracts info (((siteAnswers f info resolve routes).map siteAnswer).filterMap id).toArray
+
+/-- The scanner computes all answers once. Preserve order, including
+    the first successful answer when both outcomes mention a site. -/
+@[csimp] theorem withSiteContracts_eq : @withSiteContracts = @compiledSites := by
+  funext f info resolve routes
+  exact congrArg (supplySites info) (funext (siteLookup_eq (siteAnswers f info resolve routes)))
+
+/-- A failed dynamic type test can suggest an empty optional result.
+    Trace the tested reference to a unique unsizing and compare the
+    original payload slot with the requested one. Distinct slots do
+    not prove a runtime mismatch. The provider must attest absence. -/
+def OpenItem.failedTypeTest (item : OpenItem) (src : Rust.MIR.Function)
+    (block : BasicBlock) : Option (LocalId × Nat) := do
+  let .Call fn #[arg] ⟨result,#[]⟩ (some next) .. := block.terminator.kind | none
+  let ref ← (← item.types[← Projection.callOperandType src fn]?).function
+  guard (ref.definition >= 2 ^ 32 && !ref.hasLocalBody?.getD false &&
+    ref.path == "<(dyn std::any::Any + 'static)>::downcast_ref")
+  let .Move ⟨self,#[]⟩ := arg.operand | none
+  let .Ref _ .Shared ⟨ptr,#[.Deref]⟩ ← localValue src self | none
+  let .Cast .BoxDerefTransmute (.Copy ⟨owner,#[.Field 0 _]⟩) _ ← localValue src ptr | none
+  let .Cast (.PointerCoercion .Unsize _) srcBox parent ← localValue src owner | none
+  let .boxed obj ← src.types[parent]? | none
+  guard ((← item.types[obj]?).objectInterface?.isSome)
+  guard (src.types[← src.body.locals[self]?]? == some (.ref .Not obj))
+  let .boxed actual ← src.types[← Projection.callOperandType src srcBox]? | none
+  let .aggregate .option [t] ← src.types[← src.body.locals[result]?]? | none
+  let .ref .Not requested ← src.types[t]? | none
+  guard (actual != requested)
+  return (result,next)
+
+/-- A map can forward the empty case if it consumes the test's
+    sole result binding on its success edge. Both calls must attest
+    the absence of every optional reference on normal return. -/
+def OpenItem.emptyOption (item : OpenItem) (src : Rust.MIR.Function)
+    (j : BasicBlockId) : Bool := (do
+  let block ← src.body.basicBlocks[j]?
+  if (item.failedTypeTest src block).isSome then return true
+  let .Call fn #[arg,_] _ (some _) .. := block.terminator.kind | none
+  let ref ← (← item.types[← Projection.callOperandType src fn]?).function
+  guard (ref.definition >= 2 ^ 32 && !ref.hasLocalBody?.getD false &&
+    ref.path == "std::option::Option::<T>::map")
+  let .Move ⟨i,#[]⟩ := arg.operand | none
+  guard (i > src.body.argumentCount &&
+    (localChanges src).countP (fun (x : LocalId × LocalChange) => x.1 == i) == 1)
+  return src.body.basicBlocks.any fun b => item.failedTypeTest src b == some (i,j)).getD false
 
 /-- Optional contracts for the pinned library. Selecting this resolver assumes
     that callbacks preserve projected reference cells on both exits and that
@@ -177,8 +288,8 @@ def OpenItem.libraryContract (item : OpenItem) (f : Rust.MIR.Function) (p : Pend
       guard (src.types[endPtr]? == some (.raw m elem))
       let hidden ← (← item.types[marker]?).hidden?
       guard (src.types[hidden]? == some (.ref m elem))
-      -- The iterator's raw pointer range must stay valid under the
-      -- external contract. Its PhantomData field contains no stored loan.
+      -- Only an inactive marker permits this summary. For a projected
+      -- shared lender require an explicit transfer from the source slice.
       let [path] := results | none
       let fields ← registerShape src p.shape.destination.1
       let c ← fields.find? (·.path == p.shape.destination.2 ++ path)
@@ -280,23 +391,12 @@ def OpenDocument.scopedCall (doc : OpenDocument) (item : OpenItem)
   return {returns := []}
 
 open Rust.Borrow.Places Rust.Borrow.Flow in
-/-- Trace a single returned component backwards through uniquely assigned
-    whole locals. Calls may compute unrelated fields. A call result, ambiguous
-    assignment or missing input origin on this chain leaves the site open.
-    As for scopedCall, absence of alias writes and escapes is a premise. -/
-def OpenDocument.capturedOrigin (doc : OpenDocument) (item : OpenItem)
-    (f : Rust.MIR.Function) (p : PendingCall)
-    : Option CallSummary := do
-  let [path] := p.shape.results | none
-  let callee ← doc.localBody item (← p.directType)
-  let body ← callee.borrowFunction.toOption
+/-- Follow an individual result through uniquely assigned temporaries.
+    Resolve each step using the projected component links. Ambiguous
+    writes, reassignment of a formal or a call on this chain fail. -/
+def OpenItem.resultSource (callee : OpenItem) (body : Rust.MIR.Function) (path : Path) :
+    Option Slot := do
   let count := body.body.argumentCount
-  let src := f.calls
-  let block ← src.body.basicBlocks[p.block]?
-  let .Call _ args _ (some _) .. := block.terminator.kind | none
-  guard
-    (args.size == count && body.body.basicBlocks.any (·.terminator.kind matches .Return))
-  guard (p.shape.arguments.flatten.all fun q => !q.contains .behind)
   let mut slot : Slot := (count,path)
   for _ in [:body.body.locals.size] do
     if slot.1 < count then
@@ -306,13 +406,7 @@ def OpenDocument.capturedOrigin (doc : OpenDocument) (item : OpenItem)
           guard (dst.localId != slot.1 + 1)
         for st in bb.statements do
           if let .Assign dst _ := st.kind then guard (dst.localId != slot.1 + 1)
-      let arg ← args[slot.1]?
-      let input ← inputSlot src .whole arg.operand
-      guard ((← belowSlot src input).contains slot.2)
-      guard (slot.2.isEmpty)
-      let .ref .Not _ ← src.types[← Projection.callOperandType src arg.operand]? | none
-      let .ref .Not _ ← body.types[← body.body.locals[slot.1 + 1]?]? | none
-      return {returns := [(slot,path)]}
+      return slot
     let localId := Rust.MIR.sourceLocal count slot.1
     let mut origin := none
     for bb in body.body.basicBlocks, i in [:body.body.basicBlocks.size] do
@@ -333,5 +427,31 @@ def OpenDocument.capturedOrigin (doc : OpenDocument) (item : OpenItem)
         origin := some source
     slot ← origin
   none
+open Rust.Borrow.Places Rust.Borrow.Flow in
+/-- Trace a single returned component backwards through uniquely assigned
+    whole locals. Calls may compute unrelated fields. A call result, ambiguous
+    assignment or missing input origin on this chain leaves the site open.
+    As for scopedCall, absence of alias writes and escapes is a premise. -/
+def OpenDocument.capturedOrigin (doc : OpenDocument) (item : OpenItem)
+    (f : Rust.MIR.Function) (p : PendingCall)
+    : Option CallSummary := do
+  let [path] := p.shape.results | none
+  let callee ← doc.localBody item (← p.directType)
+  let body ← callee.borrowFunction.toOption
+  let count := body.body.argumentCount
+  let src := f.calls
+  let block ← src.body.basicBlocks[p.block]?
+  let .Call _ args _ (some _) .. := block.terminator.kind | none
+  guard
+    (args.size == count && body.body.basicBlocks.any (·.terminator.kind matches .Return))
+  guard (p.shape.arguments.flatten.all fun q => !q.contains .behind)
+  let slot ← callee.resultSource body path
+  let arg ← args[slot.1]?
+  let input ← inputSlot src .whole arg.operand
+  guard ((← belowSlot src input).contains slot.2)
+  guard (slot.2.isEmpty)
+  let .ref .Not _ ← src.types[← Projection.callOperandType src arg.operand]? | none
+  let .ref .Not _ ← body.types[← body.body.locals[slot.1 + 1]?]? | none
+  return {returns := [(slot,path)]}
 
 end Rust.Translation.Import

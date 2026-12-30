@@ -14,6 +14,8 @@ MIRI = "c8daa2150f9c759efad29741c92e5c53f18e31fd"
 # These formats have no comment syntax or must be preserved byte for byte.
 # Keep their provenance beside the audit instead of changing their contents.
 EXTERNAL = {
+    "LICENSE": "Apache License 2.0 for the local project",
+    "tests/rust/judgments.tsv": "Expected results for the risk sample in tools/sample_rust_judgments.py",
     "lake-manifest.json": "Lake dependency resolution for lakefile.toml",
     "lean-toolchain": "Lean version pin for this project",
     "tests/rust/rust-toolchain": "rustc pin for tools/check_rust_mir.py",

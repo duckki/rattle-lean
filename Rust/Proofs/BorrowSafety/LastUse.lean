@@ -1,7 +1,7 @@
 -- Local: Lean proofs for the Rust adaptation of Rattle.
 module
 
-public import Rust.BorrowSafety.LastUse
+public import Rust.Logic.BorrowSafety.LastUse
 
 @[expose] public section
 namespace Rust.Borrow.Places
@@ -66,7 +66,7 @@ private theorem placed {a : Loan} {tail out : List Event} (h : NestedEnds a tail
         specialize uses e mem
         unfold original
         cases he : e.2.action <;> try rfl
-        simp [directUse,he] at uses
+        all_goals simp [directUse,he] at uses
       rw [List.filter_append] at kept
       exact ⟨
         by simp,

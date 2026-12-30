@@ -66,16 +66,62 @@ def binders (f : MIR.Function) (needed : List Nat) : M Unit := do
   let reordered ← order.mapM (getAt params)
   modify fun s => {s with params := reordered.toArray}
 
+/-- By-value dependencies of an open type. Thin pointers can be patched
+    later. Wide pointers need their element representation immediately. -/
+def layoutDependencies (f : MIR.Function) : MIR.Ty → List Nat
+  | t@(.aggregate _ ts) => if (unsizedTail f f.types.size t).isSome then [] else ts
+  | .array e _ | .maybeUninit e | .manuallyDrop e | .sliceIter _ e => [e]
+  | .arrayParam e n => [e,n]
+  | .fnPtr ps r => r :: ps
+  | .boxed t | .raw _ t | .nonNullRaw _ t | .ref _ t =>
+      match f.types[metadataTarget f t]? with
+      | some (.slice e) => [e]
+      | _ => []
+  | _ => []
+
+/-- Keep the original slot numbers even when a capture lists a composite
+    before its fields. Reject unresolved by-value cycles. -/
+def unorderedTypes (f : MIR.Function) : M Unit := do
+  modify fun s => {s with types := Array.replicate f.types.size none}
+  let mut pending := List.range f.types.size
+  for _ in [:f.types.size] do
+    let mut later := []
+    for i in pending do
+      let t ← getAt f.types i "source types"
+      let done := (← get).types
+      -- A direct function item is a singleton in value position. The
+      -- declaration stays in the type table to resolve calls by identity.
+      if (layoutDependencies f t).all (fun j =>
+          (done[j]?.join).isSome || f.types[j]? matches some (.fnDef (.direct ..))) then
+        let index ← typeEntry t true
+        modify fun s => {s with types := s.types.set! i index}
+      else
+        later := i :: later
+    if later.isEmpty then return
+    if later.length == pending.length then
+      throw s!"unresolved by-value type dependencies at slots {later}"
+    pending := later.reverse
+  unless pending.isEmpty do
+    throw "unresolved type dependencies"
+
 def initTypes (f : MIR.Function) (needed : List Nat) : M Unit := do
   binders f needed
-  for t in f.types do
-    let index ← typeEntry t
-    modify fun s => {s with types := s.types.push index}
+  let deferred :=
+    f.types.toList.zipIdx.any
+      fun (t,i) =>
+        (layoutDependencies f t).any (· ≥ i)
+  if deferred then
+    unorderedTypes f
+  else
+    for t in f.types do
+      let index ← typeEntry t
+      modify fun s => {s with types := s.types.push index}
   for t in f.types, i in [:f.types.size] do
     let e ←
       match t with
-      | .boxed e => pure e
-      | .ref _ e | .raw _ e => if e < i then continue else pure e
+      | .boxed e => pure (metadataTarget f e)
+      | .ref _ e | .raw _ e =>
+          if !deferred && e < i then continue else pure (metadataTarget f e)
       | _ => continue
     if (← srcTy e) matches .slice _ | .dynamic .. then continue
     let ptr ← ty i
@@ -85,7 +131,7 @@ def initTypes (f : MIR.Function) (needed : List Nat) : M Unit := do
       | .ref kind _ =>
           .reference .inferred (if kind matches .Mut then .unique else .shared) target
       | .raw kind _ => .pointer (kind matches .Mut) target
-      | _ => Rattle.Typed.Term.pointer true target
+      | _ => Rattle.Typed.Term.reference .inferred .unique target
     modify fun s => {s with terms := s.terms.set! (ptr - s.params.size) term}
 
 def glueFunction (needed : List Nat) (t : TyId) (report : Bool)
@@ -208,7 +254,7 @@ def function (needed : List Nat) (worker : Bool) : M Rattle.Typed.Function := do
   if worker then
     let outcome ← outcomeTy result
     modify fun s => {s with outcome := some outcome}
-  Translation.planStorage b address
+  Translation.planStorage b address (← get).constantBase.isSome
   planNested b
   let original ← getAt (← read).functions (← get).caller
   let slots := (Translation.Storage.managed b).eraseDups
@@ -270,10 +316,12 @@ def layouts (crate : MIR.Crate) (withWorkers : Bool := false) : Array MIR.Aggreg
         if let .aggregate k _ := t then
           unless defs.contains k do
             defs := defs.push k
-        if let .raw _ i := t then
-          if (f.types[i]? matches some (.slice _) | some (.dynamic ..))
+        match t with
+        | .raw _ i | .nonNullRaw _ i =>
+          if (f.types[metadataTarget f i]? matches some (.slice _) | some (.dynamic ..))
               && !defs.contains (.tuple 2) then
             defs := defs.push (.tuple 2)
+        | _ => pure ()
     if withWorkers && !defs.contains .option then defs := defs.push .option
     return defs
 

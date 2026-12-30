@@ -4,7 +4,9 @@
 all:
 	time lake build
 
--include build/verify.mk
+-include $(firstword $(wildcard .external/verify.mk build/verify.mk))
+
+RUST_UI_CORPUS ?= .evidence/rustc-ui/borrow-calculus
 
 fmt-check:
 	time lake exe fmt --check
@@ -49,8 +51,42 @@ rust-exporter:
 	RUSTC_BOOTSTRAP=mir_export cargo +$(shell cat tests/rust/rust-toolchain) build --locked --manifest-path tools/mir-export/Cargo.toml --target-dir build/mir-export
 
 rust-import-check: rust-exporter
-	lake build Rust Rust.Tools.Import Rust.Translation.Projection.Extract Rust.Proofs Checks.Rust Checks.RustBounds
+	lake build Rust Rust.Tools.RattleImport Rust.Translation.Projection.Extract Rust.Proofs Checks.Rust Checks.RustBounds
 	python3 tools/check_rust_import.py
+
+.PHONY: rust-judgments
+rust-judgments: rust-exporter
+	lake build Rust.Tools.Import Rust.Translation.Projection.LinkOpen Rust.Proofs.Coverage.Dispatch Rust.Proofs.Coverage.Loops Rust.Proofs.Coverage.Generic Rust.Proofs.Coverage.Permissions Rust.Proofs.Coverage.OriginRows Rust.Translation.Projection.ContractRoot Rust.Proofs.Coverage.Routed Rust.Proofs.Coverage.Cells
+	python3 tools/check_rust_judgments.py
+
+.PHONY: rust-judgment-scan
+rust-judgment-scan:
+	python3 tools/check_judgment_scan.py "$(RUST_UI_CORPUS)"
+
+.PHONY: rust-judgment-evidence
+rust-judgment-evidence: rust-exporter
+	python3 tools/project_judgment_evidence.py "$(RUST_UI_CORPUS)"
+
+.PHONY: rust-caller-scan
+rust-caller-scan: rust-judgment-scan rust-judgment-evidence
+	python3 tools/check_caller_judgments.py build/judgment-evidence --corpus "$(RUST_UI_CORPUS)"
+
+.PHONY: rust-expired-loans
+rust-expired-loans: rust-judgment-evidence
+	lake build Rust.Tools.RattleImport Rust.Proofs.Coverage.Expired
+	python3 tools/check_caller_judgments.py build/judgment-evidence --expired
+
+.PHONY: rust-corpus-proofs
+rust-corpus-proofs: $(if $(filter --callers --sample --source-rows --row-batch --row-batch=% --indexed-graph,$(REPLAY_ARGS)),rust-caller-scan,rust-judgment-scan)
+	lake build Rust.Tools.RattleImport Rust.Proofs.Coverage.ScalarInputs
+	python3 tools/replay_rust_corpus.py "$(RUST_UI_CORPUS)" $(REPLAY_ARGS)
+
+.PHONY: rust-judgment-validation
+rust-judgment-validation: rust-judgments rust-judgment-scan
+	lake build Rust.Proofs Checks.RustCompatibility Checks.RustCoverage
+	python3 tools/check_rust_judgments.py --corpus "$(RUST_UI_CORPUS)"
+	python3 tools/sample_rust_judgments.py "$(RUST_UI_CORPUS)" --check
+	python3 tools/compare_rust_judgments.py
 
 .PHONY: rust-typed-reference
 rust-typed-reference: rust-exporter

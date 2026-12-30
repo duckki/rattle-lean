@@ -1,7 +1,7 @@
 -- Local: Whole-value transfers through references, products, recursive owners and slices.
 import Rust.Tools.Import
 import Rust.Proofs.Coverage.Owned
-import Rust.Typing.Function
+import Rust.Proofs.Typing.Function
 
 namespace Forwarding
 open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places Rust.Coverage Rust.Translation
@@ -96,6 +96,7 @@ example
     links := [((0,[]),(1,[])),((0,[.behind]),(1,[.behind]))] }
   have legal := first_route _ _ ok [(0,route)] (by decide +kernel) _ (.head _)
   have arg := legal.1 ⟨(0,[]),false⟩ (.head _)
+  have arg := arg.operand
   rw [OperandOk,ite_eq_left (by decide +kernel)] at arg
   exact Bool.false_ne_true ((arg.2 ((0,[]),true) (.head _)).2 rfl (by decide)).symm
 

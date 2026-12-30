@@ -8,6 +8,12 @@ public import Rattle.Logic.Semantics.Language.Floats
 namespace Rust.TypedBody.Emit
 open Miri.MIR
 
+def scalarBytes : MIR.Ty → Option Nat
+  | .bool => some 1
+  | .int k => some (Rattle.Language.width (Translation.tagType k) / 8)
+  | .float k => some (Rattle.Language.float_size k)
+  | _ => none
+
 def scalarType (f : MIR.Function) (t : Nat) : Except String Rattle.Language.Ty :=
   match f.types[t]? with
   | some .unit => pure .unit

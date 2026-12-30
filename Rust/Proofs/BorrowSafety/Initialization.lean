@@ -30,10 +30,20 @@ theorem visible_uses (xs : List Step) (i : Rattle.Language.Local)
       rw [List.flatMap_cons,List.flatMap_cons,List.filter_append,ih]
       apply congrArg (· ++ _)
       cases e with
+      | retain a => simp [Step.events,Step.source,Loan.finish,release,actual]
       | borrow a | borrowField a _ _ | activate a =>
           cases h : a.mutable
           <;> simp [Step.events,Step.source,Loan.issue,Loan.finish,Loan.bindChild,h,
                 release,actual]
+      | borrowProduct a pre dest =>
+          cases pre <;> cases h : a.mutable <;>
+            simp [Step.events,Step.source,Loan.issue,Loan.bindChild,h,actual]
+      | borrowParts a p ps =>
+          apply List.filter_eq_self.mpr
+          intro item mem
+          simp only [Step.events,List.mem_cons,List.mem_append,List.mem_map,List.not_mem_nil,or_false] at mem
+          rcases mem with rfl | rfl | ⟨q,_,rfl⟩ | rfl
+          all_goals cases h : a.mutable <;> simp [Loan.issue,Loan.bindChild,h,actual]
       | read _ _ move => cases move <;> rfl
       | route r =>
           cases written : r.writesResult <;>
@@ -75,21 +85,24 @@ theorem lift_walk {live : Nat → Prop}
       obtain ⟨ys,follow,rfl⟩ := ih (closed _ step)
       exact ⟨xs ++ ys,.edge h step follow,List.flatMap_append⟩
 
-private theorem erase_entry (ready : Bool) (xs : List Use)
-    : fromEntry ready (xs.filter actual)
-      = (fromEntry ready xs).map (List.filter actual) := by
+/-- Only an initialized history may contain a retained loan.
+    Erasure preserves initialization on checked histories. -/
+private theorem erase_entry (ready : Bool) (xs ys : List Use)
+    (valid : fromEntry ready xs = some ys) :
+    fromEntry ready (xs.filter actual) = some (ys.filter actual) := by
   cases ready with
-  | true => rfl
+  | true => cases valid; rfl
   | false =>
       induction xs with
-      | nil => rfl
+      | nil => cases valid; rfl
       | cons u xs ih =>
           obtain ⟨path,action⟩ := u
-          cases action <;> cases path <;> first | rfl | exact ih
+          cases action <;> cases path <;> first | contradiction | exact ih valid | (cases valid; rfl)
 
 theorem same_first (ready : Bool) (xs : List Use)
-    : (fromEntry ready (xs.filter actual)).isSome = (fromEntry ready xs).isSome := by
-  rw [erase_entry,Option.isSome_map]
+    (valid : (fromEntry ready xs).isSome) : (fromEntry ready (xs.filter actual)).isSome := by
+  obtain ⟨ys,ok⟩ := Option.isSome_iff_exists.mp valid
+  rw [erase_entry _ _ _ ok]; rfl
 
 private theorem projected {traces : Traces} {i : Nat} (source : SourcePath src f traces)
     (safe : Rust.BorrowSafe src f) (hi : i < (local_types f).length)
@@ -130,11 +143,18 @@ private theorem next_after_loss {p : Path → Permissions} {s : State} {xs : Lis
         case endLoan => contradiction
         case deinit => contradiction
         case write => rfl
+        case header => exact Bool.noConfusion (dead.symm.trans (allowed.2 [] (by simp)).1)
         all_goals exact Bool.noConfusion (dead.symm.trans (allowed.2 []).1)
       · cases action <;> try contradiction
         case deinit =>
           apply ih (s := advance s ⟨path,.deinit⟩) _ ok.2.2 eq
           cases path <;> simp [advance,dead]
+        case retain k _ =>
+          have allowed := ok.2.1
+          cases path with
+          | nil => exact Bool.noConfusion (dead.symm.trans (allowed.2 []).1)
+          | cons p path =>
+            exact Bool.noConfusion (dead.symm.trans (allowed.1 [] (by simp) (by simp)).1)
         case endLoan k _ => exact ih (s := advance s ⟨path,.endLoan k⟩) dead ok.2.2 eq
 
 private theorem next_before_init {p : Path → Permissions} {xs : List Use} {u post}
@@ -186,6 +206,23 @@ private theorem needs_init {a : Access} (loss : a = .move ∨ a = .deinit)
 theorem after_move : NeedsInitialization .move := needs_init (.inl rfl)
 theorem after_storage : NeedsInitialization .deinit := needs_init (.inr rfl)
 
+/-- Ending one owned field removes exactly its subtree of origins and
+    lender bounds. Siblings keep their own bounds and can remain
+    borrowed. Every overlapping loan must be through a pointer. -/
+theorem storage_end_at {xs i p} (checks : Checks src f g)
+    (walk : PrefixOf g 0 (xs ++ [.deinit i p])) :
+    let env := xs.foldl Borrow.Flow.update (Borrow.Flow.initial src f)
+    let next := Borrow.Flow.update env (.deinit i p)
+    Rattle.Typing.Side.behind ∉ p ∧
+    (∀ t, Under (i,p) t → next.lookup t = none ∧ next.absent t = false ∧
+      ∀ kind, next.lenders t kind = []) ∧
+    (∀ t, ¬ Under (i,p) t → next.lookup t = env.lookup t ∧ next.absent t = env.absent t ∧
+      next.lenders t = env.lenders t) ∧
+    ∀ k a, env.active k = some a → a.loan.owner = i →
+      Rattle.Typing.Side.behind ∈ a.loan.path ∨ (¬ p <+: a.loan.path) ∧ ¬ a.loan.path <+: p := by
+  have ok := ((follows_append _ _ _ _ _).mp (checks.1.2 _ walk)).2.valid
+  refine ⟨ok.1,?_,?_,ok.2⟩ <;> intro t inside <;> simp [update,consume,inside]
+
 /-- Releasing storage clears all its component origins and presence
     information. No live loan of that allocation may cross this step. -/
 theorem storage_end
@@ -200,9 +237,10 @@ theorem storage_end
               → a.loan.owner = i
               → Rattle.Typing.Side.behind ∈ a.loan.path := by
   intro src f g xs i checks path env next
-  refine ⟨?_,((follows_append _ _ _ _ _).mp (checks.1.2 _ path)).2.1⟩
-  intro p
-  simp [next,update,consume,Under]
+  obtain ⟨_,cleared,_,loans⟩ := storage_end_at checks path
+  refine ⟨fun p => ?_,by simpa using loans⟩
+  obtain ⟨absent,known,_⟩ := cleared (i,p) (by simp [Under])
+  exact ⟨absent,known⟩
 
 theorem function_initialization
     : ∀ src f traces,
@@ -214,7 +252,8 @@ theorem function_initialization
               = true := by
   intro src f traces source safe i hi
   obtain ⟨xs,ok,project⟩ := projected source safe hi
-  rw [← project,same_first]
+  rw [← project]
+  apply same_first
   unfold AcceptsFrom at ok
   cases h : fromEntry _ _ with
   | none => rw [h] at ok; exact False.elim ok
@@ -228,7 +267,7 @@ theorem function_permissions {traces : Traces} (source : SourcePath src f traces
   obtain ⟨xs,ok,project⟩ := projected source safe hi
   obtain ⟨ys,first,typed,_⟩ := (trace_characterization _ _ _).mp ok
   unfold Permitted
-  rw [← project,erase_entry,first]
+  rw [← project,erase_entry _ _ _ first]
   exact fun u mem => typed u (List.mem_filter.mp mem).1
 
 end Rust.Borrow.Flow

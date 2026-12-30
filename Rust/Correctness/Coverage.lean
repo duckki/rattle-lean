@@ -2,8 +2,8 @@
 module
 
 public import Rust.Translation.Projection.OpenBorrow
-public import Rust.BorrowSafety.Analysis.Diagnostics
-public import Rust.BorrowSafety.Analysis.Blocks
+public import Rust.Logic.BorrowSafety.Analysis.Diagnostics
+public import Rust.Logic.BorrowSafety.Analysis.Blocks
 
 @[expose] public section
 namespace Rust.Coverage

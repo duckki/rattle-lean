@@ -460,10 +460,14 @@ private theorem both (machine : L.machine_state = machine_state C m)
   apply Rust.Storage.with_storage (c := .scalar .bool) machine target (ptr 6 (by decide))
     rfl rfl
   intro p hp kp
+  have typeP := Rust.Storage.address_type (D := D) (p := p) hp.1
+    (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hp.2)
   apply trailing_skip rfl
   apply Rust.Storage.with_storage (c := .scalar .bool) machine target (ptr 7 (by decide))
     rfl rfl
   intro q hq kq
+  have typeQ := Rust.Storage.address_type (D := D) (p := q) hq.1
+    (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hq.2)
   let outer := Denotation.update l 6 (.ptr p)
   let inner := Denotation.update outer 7 (.ptr q)
   let wp := Writable C D (.scalar .bool) (.ptr p)
@@ -490,9 +494,9 @@ private theorem both (machine : L.machine_state = machine_state C m)
   unfold reads
   rw [run_body]
   change Triple _ _ _ (run_statement _ _ _ _ >>= _) _
-  rw [bind_return (borrow_statement atP hp (ptr 3 (by decide))),and_then,run_body]
+  rw [bind_return (borrow_statement atP typeP (ptr 3 (by decide))),and_then,run_body]
   change Triple _ _ _ (run_statement _ _ _ _ >>= _) _
-  rw [bind_return (borrow_statement atQ hq (ptr 4 (by decide))),and_then,run_body]
+  rw [bind_return (borrow_statement atQ typeQ (ptr 4 (by decide))),and_then,run_body]
   rw [rotate wq kq wp]
   apply bind_when
     (Rust.References.Read.load_statement (exclusive := true) machine srcP rfl
@@ -642,11 +646,11 @@ private theorem values : ValueBody (src false) (fn false) := by
   · refine ⟨_,_,start false,by decide +kernel,by simp,?_⟩
     intro e h
     simp [first] at h
-    rcases h with rfl|rfl <;> refine ⟨by decide +kernel,rfl,List.not_mem_nil,?_⟩ <;> simp
+    rcases h with rfl|rfl <;> refine ⟨by decide +kernel,rfl,rfl,?_⟩ <;> simp
   · refine ⟨_,_,done,by decide +kernel,by simp,?_⟩
     intro e h
     simp [last] at h
-    rcases h with rfl|rfl|rfl|rfl|rfl <;> refine ⟨by decide +kernel,rfl,List.not_mem_nil,?_⟩ <;> simp
+    rcases h with rfl|rfl|rfl|rfl|rfl <;> refine ⟨by decide +kernel,rfl,rfl,?_⟩ <;> simp
 
 theorem covered : LinkedCrateCoverage #[mir false] facts := by
   refine ⟨by decide +kernel,?_⟩
@@ -757,7 +761,7 @@ theorem read_covered : LinkedCrateCoverage #[flag] facts := by
       exact rfl
     · intro dst mem
       obtain rfl := List.mem_singleton.mp mem
-      exact ⟨by decide,rfl,List.not_mem_nil,List.not_mem_nil,(fun _ => ⟨by decide,by decide,rfl⟩),by decide⟩
+      exact ⟨by decide,rfl,List.not_mem_nil,.inl List.not_mem_nil,(fun _ => ⟨by decide,by decide,rfl⟩),by decide⟩
   · intro i _
     match i with
     | 0 => exact ⟨⟨trivial,fun _ => List.not_mem_nil⟩,initial_allowed _,trivial⟩

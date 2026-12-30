@@ -78,10 +78,13 @@ theorem runtime_entry_soundness
   · simp [TypedBody.Module.lower,TypedBody.Module.functions,atIndex,actual]
   · intro src inputs typed borrow valid calls progress
     have same : Z.typing.frame.locals = local_types f := by
-      cases valid with
+      clear typed calls
+      induction valid with
+      | qualified _ _ ih => exact ih
       | values h => exact h.locals
       | registers h => exact h.frame.locals
-      | structured h => exact h.frame.locals
+      | structured h | family h => exact h.frame.locals
+      | indirect h => exact h.frame.locals
       | cell h => exact h.frame.locals
       | exchange h => exact h.frame.locals
     exact type_soundness _ _ _ (typed.wellTyped good (same.trans locals) arity shape)

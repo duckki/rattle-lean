@@ -2,7 +2,7 @@
 module
 
 public import Rust.Proofs.Compatibility.References.Index
-public import Rust.Typing.Storage.Slices
+public import Rust.Logic.Typing.Storage.Slices
 
 @[expose] public section
 namespace Rust.References
@@ -23,7 +23,7 @@ private theorem sub_nat (n i : Nat) : ℤ.pos n -ℤ ℤ.pos i = difference n i 
   · simp [sub,neg_ℤ,negative,add,difference,leb]
   · rfl
 
-private theorem strict_sub (t : Target) (bound : n < address_space t)
+theorem strict_sub (t : Target) (bound : n < address_space t)
     : binary_value (.sub .strict) (.int (unsigned_word t) (.pos n))
         (.int (unsigned_word t) (.pos i))
       = if i ≤ n then some (.int (unsigned_word t) (.pos (n - i))) else none := by

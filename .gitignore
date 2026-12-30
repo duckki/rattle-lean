@@ -1,6 +1,7 @@
 # Local: Ignore local build output and caches.
 /.lake/
 /build/
+/.evidence/
 .DS_Store
 
 __pycache__/

@@ -2,6 +2,7 @@
 module
 
 public import Rust.Translation.Emit.Pointers
+public import Rust.Translation.Emit.Headers
 
 @[expose] public section
 namespace Rust.TypedBody.Emit
@@ -9,9 +10,50 @@ namespace Rust.TypedBody.Emit
 open Miri.MIR
 open Rust.Translation (getAt slotTy srcTy placeTy)
 
+/-- Follow the same nominal last field on both sides of an unsizing.
+    Its metadata belongs to the whole pointer. No field is addressed
+    and no offset is inferred from the length. -/
+def coercionTail (f : MIR.Function) : Nat → TyId → TyId → Option (TyId × TyId)
+  | 0,_,_ => none
+  | fuel+1,t,u => do
+    match ← f.types[t]?, ← f.types[u]? with
+    | .aggregate (.adt a [n]) xs, .aggregate (.adt b [m]) ys =>
+      guard (a == b && n == m && xs.length == n && ys.length == n &&
+        xs.dropLast == ys.dropLast)
+      coercionTail f fuel (← xs.getLast?) (← ys.getLast?)
+    | _,_ => return (t,u)
+
+/-- A wide pointer can retain both words when its principal trait and
+    method count are unchanged. Propagate that comparison through
+    nominal products with one changing field and erased unit markers.
+    Emission also requires the same interned Rattle type. -/
+def retainsTable (f : MIR.Function) : Nat → TyId → TyId → Bool
+  | 0,_,_ => false
+  | fuel+1,t,u => Id.run do
+    let some src := f.types[t]? | return false
+    let some dst := f.types[u]? | return false
+    match src,dst with
+    | .ref k i,.ref l j | .raw k i,.raw l j =>
+      unless k == l do return false
+      let some (a,b) := coercionTail f f.types.size i j | return false
+      let some (.dynamic tr n) := f.types[a]? | return false
+      return f.types[b]? == some (.dynamic tr n)
+    | .boxed i,.boxed j =>
+      let some (.dynamic tr n) := f.types[i]? | return false
+      return f.types[j]? == some (.dynamic tr n)
+    | .aggregate (.adt a [n]) xs,.aggregate (.adt b [m]) ys =>
+      unless a == b && n == m && xs.length == n && ys.length == n do return false
+      let mut found := false
+      for i in xs, j in ys do
+        if i == j || (f.types[i]? == some .unit && f.types[j]? == some .unit) then continue
+        unless !found && retainsTable f fuel i j do return false
+        found := true
+      return found
+    | _,_ => return false
+
 -- Concrete and generic coercions use the same evidence as a static method
 -- call. The table must describe the pointee, including its substitution.
-def objectWitness (self trait n : Nat) : M Nat := do
+def objectWitness (self interface trait n : Nat) : M Nat := do
   let base ← srcTy self
   let mut matchesForSelf := []
   for (t,i) in (← read).source.types.toList.zipIdx do
@@ -23,8 +65,32 @@ def objectWitness (self trait n : Nat) : M Nat := do
         if param == j && key == trait && count == n then
           matchesForSelf := (← parameter w) :: matchesForSelf
     | _, _ => pure ()
-  let [w] := matchesForSelf | throw "missing or ambiguous trait object witness"
-  return w
+  if let [w] := matchesForSelf then return w
+  unless matchesForSelf.isEmpty do throw "ambiguous trait object witness"
+  let state ← get
+  let some first := state.constantBase | throw "missing trait object witness"
+  -- Each open implementation has a stable ID in the caller's table. An
+  -- upcast needs its own metadata conversion and cannot use this rule.
+  if base matches .dynamic .. | .slice _ then throw "unsized object receiver"
+  let id ← match state.tables.find? (fun use =>
+      use.receiver == self && use.interface == interface) with
+    | some use => pure use.entry
+    | none => do
+      let entry := state.nextImport first
+      modify fun s => {s with tables := ⟨entry,self,interface,trait,n⟩ :: s.tables}
+      pure entry
+  term (.impl id (args [← ty self]))
+
+/-- A function pointer always denotes the reporting entry. The type
+    of the pointer determines both its arguments and its outcome type. -/
+def importedPointer (symbol : Nat) (params : List TyId) (result : TyId) :
+    M Rattle.Typed.Rvalue := do
+  let some k := (← get).workers.idxOf? symbol | throw "missing pointer import"
+  let entry := Translation.workerBase (← read).functions + k
+  let inputs ← params.mapM ty
+  let output ← outcomeTy (← ty result)
+  modify fun s => {s with used := ⟨symbol,entry,inputs,output,none,none⟩ :: s.used}
+  return .to_pointer (.function entry (args []))
 
 -- Evaluate the operands once. The three logical variants have Rust
 -- discriminants -1, 0 and 1 in the signed byte representation.
@@ -44,12 +110,88 @@ def compareInto (p : Place) (t : TyId) (a b : Rattle.Typed.Operand) : M Unit := 
       let variant := fun i => seq [.assign v (.construct i [])]
       .branch (.move lt) (variant 0) (seq [.branch (.move eq) (variant 1) (variant 2)])
 
+/-- Evaluate a product once, following the only field that changes
+    representation. The outer product is rebuilt with the other fields
+    intact. A type change on a second field needs a separate rule,
+    except for markers that both erase to unit. -/
+def unsize : Nat → Rattle.Typed.Operand → TyId → TyId → M Rattle.Typed.Rvalue
+  | 0,_,_,_ => throw "cyclic unsizing coercion"
+  | fuel+1,a,t,dest => do
+      let f := (← read).source
+      if retainsTable f f.types.size t dest then
+        unless (← ty t) == (← ty dest) do throw "different object representations"
+        return .operand a
+      if let .aggregate (.adt name [n]) xs ← srcTy t then
+        let .aggregate (.adt target [m]) ys ← srcTy dest | throw "expected an unsizing product"
+        unless name == target && n == m && xs.length == n && ys.length == n do
+          throw "incompatible unsizing products"
+        let base ← assignTemp (← ty t) (.operand a)
+        let mut parts := #[]
+        let mut changed := false
+        for (i,k) in xs.zipIdx, j in ys do
+          let child ← ty i
+          let x ← assignTemp child (.take (.field (.variable base) k child))
+          if i == j || (f.types[i]? == some .unit && f.types[j]? == some .unit) then
+            parts := parts.push (.move x)
+          else
+            if changed then throw "multiple changing fields in unsizing"
+            changed := true
+            let value ← unsize fuel (.move x) i j
+            parts := parts.push (.move (← assignTemp (← ty j) value))
+        unless changed do throw "no changing field in unsizing"
+        return .construct 0 parts.toList
+      let (fromKind,self,toKind,inner) ←
+        match ← srcTy t, ← srcTy dest with
+        | .ref k a, .ref l b | .raw k a, .raw l b => pure (k,a,l,b)
+        | .boxed a, .boxed b => pure (.Mut,a,.Mut,b)
+        | _, _ => throw "invalid unsizing coercion"
+      if (fromKind matches .Not) && (toKind matches .Mut) then
+        throw "unsize increases mutability"
+      let some (sourceTail,targetTail) := coercionTail f f.types.size self inner
+        | throw "incompatible unsized tails"
+      if targetTail != inner && ((← srcTy dest) matches .boxed _) && (← get).constantBase.isNone then
+        throw "a wide Box wrapper requires an imported owner release"
+      if let .dynamic trait n ← srcTy targetTail then
+        -- Metadata describes the value of the tail. The data pointer
+        -- continues to name the entire object, including any prefix.
+        if metadataTarget f sourceTail != sourceTail ||
+            ((← srcTy sourceTail) matches .slice _ | .dynamic ..) then
+          throw "unsized object receiver"
+        let w ← objectWitness sourceTail targetTail trait n
+        let table ← assignTemp (← term (.scalar .non_null)) (.to_table w [])
+        return .construct 0 [a,.move table]
+      else
+        let (e,count) ←
+          match ← srcTy sourceTail with
+          | .array e n => do pure (e,← term (.number n))
+          | .arrayParam e n => do pure (e,← ty n)
+          | _ => throw "expected array"
+        let .slice d ← srcTy targetTail | throw "expected slice"
+        unless e == d do
+          throw "incompatible slice element"
+        return .to_slice a count
+
+/-- Copy the two words of the pointer to the whole unsized object.
+    Tail metadata justifies the word types, never an offset to a field.
+    A field projection still needs the independent zero-offset check. -/
+def wideHeader (q : Place) (pointee : TyId) (exclusive : Bool) : M Rattle.Typed.Place := do
+  let f := (← read).source
+  if metadataTarget f pointee == pointee then
+    return ← place ((Translation.tailHeader f q pointee exclusive).getD q)
+  let some .Deref := q.projection.back? | throw "expected a wide pointer dereference"
+  let header := {q with projection := q.projection.pop}
+  match ← srcTy (← placeTy header) with
+  | .raw _ t | .ref _ t =>
+    unless t == pointee do throw "mismatched wide pointer target"
+    place header
+  | _ => throw "expected a wide pointer"
+
 def assign (p : Place) (rv : Rvalue) : M Unit := do
   let dest ← placeTy p
   let result ← ty dest
   let first := (← get).first
   let put := fun (value : Rattle.Typed.Rvalue) => write p fun v => .assign v value
-  match rv with
+  match Translation.boxPointer (← read).source rv with
   | .ThreadLocalRef id =>
       let ctx ← read
       let (mutable,elem) ←
@@ -64,7 +206,23 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
             | .threadLocal i m e value =>
                 if i == id && m == mutable && e == elem then some value else none
             | _ => none
-      | throw "missing or incompatible thread-local"
+      | do
+        let s ← get
+        let some start := s.constantBase | throw "missing or incompatible thread-local"
+        if ctx.functions.any (fun f => f.types.any fun t =>
+            match t with | .threadLocal i .. => i == id | _ => false) then
+          throw "incompatible thread-local declaration"
+        let entry ← match s.threads.find? (·.1.definition == id) with
+          | some (d,_) => do
+            unless d.mutable == mutable && d.element == elem && d.slot == dest do
+              throw "incompatible thread-local access"
+            pure d.entry
+          | none => do
+            let entry := s.nextImport start
+            let use : ThreadUse := ⟨entry,id,dest,mutable,elem⟩
+            modify fun st => {st with threads := (use,result) :: st.threads}
+            pure entry
+        return ← write p fun v => .call v (.function entry (args [])) []
       let layouts := (← get).layouts
       let firstStatic := implBase first + (← get).instances.length
       let .ok entries :=
@@ -120,7 +278,18 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
         put (.operand a)
       else
         invoke p (first + 26) [← ty t,result] [a]
-  | .Use op _ => put (.operand (← operand op).1)
+  | .Use op _ =>
+      if let .Move header := op then
+        if let some (.Field 0 declared) := header.projection.back? then
+          let owner := {header with projection := header.projection.pop}
+          if let .boxed e ← srcTy (← placeTy owner) then
+            unless declared == dest && Translation.headerPointee (← read).source dest == some e do
+              throw "incompatible moved Box header"
+            -- Both values carry the complete address and metadata.
+            -- Reinterpret the owner as a whole, never its first word.
+            let (a,box) ← operand (.Move owner)
+            return ← invoke p (first + 26) [← ty box,result] [a]
+      put (.operand (← operand op).1)
   | .CopyForDeref q => put (.operand (← operand (.Copy q)).1)
   | .Repeat op count =>
       -- Literal counts use their value. Symbolic counts index the
@@ -151,22 +320,23 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
         let .ref _ result ← srcTy dest | throw "expected reference to subslice"
         unless result == pointee do
           throw "incompatible subslice types"
-      if (← srcTy pointee) matches .slice _ | .dynamic .. then
-        put (.reborrow (← place q))
+      if (← srcTy (metadataTarget (← read).source pointee)) matches .slice _ | .dynamic .. then
+        put (.reborrow (← wideHeader q pointee (kind matches .Mut _)))
       else
         put (.borrow access (← place q))
   | .RawPtr kind q =>
       let .raw k e ← srcTy dest | throw "expected a raw pointer"
       unless e == (← placeTy q) && (kind == .Mut) == (k == .Mut) do
         throw "raw pointer type mismatch"
-      let path ← place q
-      if (← srcTy e) matches .slice _ | .dynamic .. then
-        let (ptr,metadata) ← rawWords k e
+      let target := metadataTarget (← read).source e
+      if (← srcTy target) matches .slice _ | .dynamic .. then
+        let path ← wideHeader q e (k == .Mut)
+        let (ptr,metadata) ← rawWords k target
         let data ← assignTemp ptr (.read (.field path 0 ptr))
         let word ← assignTemp metadata (.read (.field path 1 metadata))
         put (.construct 0 [.move data,.move word])
       else
-        put (.address path)
+        put (.address (← place q))
   | .UnaryOp .Not x => put (.unary .not (← operand x).1)
   | .UnaryOp .Neg x =>
       let (a,t) ← operand x
@@ -200,10 +370,13 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       let (a,t) ← operand x
       let (b,u) ← operand y
       let .raw _ e ← srcTy t | throw "expected a raw pointer"
-      let .int .isize ← srcTy u | throw "expected a signed offset"
+      let signed ← match ← srcTy u with
+        | .int .isize => pure true
+        | .int .usize => pure false
+        | _ => throw "expected a pointer-sized offset"
       unless dest == t do
         throw "offset changes pointer type"
-      put (.operand (.move (← shiftPointer a b result (some e) true false)))
+      put (.operand (.move (← shiftPointer a b result (some e) signed false)))
   | .BinaryOp op x y =>
       let (a,t) ← operand x
       let (b,u) ← operand y
@@ -233,8 +406,10 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
   | .Cast (.PointerCoercion (.ReifyFnPointer _) _)
       (.Constant ⟨_,_,.Val .ZeroSized t⟩) _ =>
       let .fnDef (.direct id ts) ← srcTy t | throw "expected function item"
-      let .fnPtr ps _ ← srcTy dest | throw "expected function pointer"
-      let f ← getAt (← read).functions id
+      let .fnPtr ps r ← srcTy dest | throw "expected function pointer"
+      if (← get).imports.contains id then
+        return ← put (← importedPointer id ps r)
+      let f ← getAt (← read).functions id "functions"
       unless f.parameters == ts.length && f.body.argumentCount == ps.length do
         throw "unsupported function pointer signature"
       let s ← get
@@ -245,9 +420,11 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       (.Constant ⟨_,_,.Val .ZeroSized t⟩) _ =>
       let .aggregate (.closure id 0 ts) [] ← srcTy t
       | throw "expected captureless closure"
-      let .fnPtr ps _ ← srcTy dest | throw "expected function pointer"
+      let .fnPtr ps r ← srcTy dest | throw "expected function pointer"
+      if let some sym := (← get).closures.lookup id then
+        return ← put (← importedPointer sym ps r)
       let fs := (← read).functions
-      let f ← getAt fs id
+      let f ← getAt fs id "functions"
       unless f.body.argumentCount == ps.length + 1 do
         throw "closure pointer arity"
       let some k := (Translation.closureAdapters fs).idxOf? id
@@ -256,18 +433,32 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       let target :=
         Translation.workerBase fs + s.workers.length + 2 * s.instances.length + k
       put (.to_pointer (.function target (args (← substitution id ts))))
-  | .Cast .BoxDerefTransmute (.Copy ⟨i,#[.Field 0 _]⟩) _ =>
-      -- rustc projects Unique<T> from Box<T>. Both carry the same pointer.
-      let .boxed e ← srcTy (← slotTy i) | throw "expected a Box"
+  | .Cast .BoxDerefTransmute (.Copy header) _ =>
+      if header.projection.isEmpty then
+        let .raw _ e ← srcTy dest | throw "expected a Box data pointer"
+        let slot ← slotTy header.localId
+        unless Translation.headerPointee (← read).source slot == some e do
+          throw "incompatible Box header"
+        let (a,t) ← operand (.Copy header)
+        return ← invoke p (first + 26) [← ty t,result] [a]
+      -- The first field carries the pointer represented by its owner.
+      -- Keep all projections up to the Box, including saved frame slots.
+      let some (.Field 0 _) := header.projection.back? | throw "expected the data field of a Box"
+      let owner := {header with projection := header.projection.pop}
+      let .boxed e ← srcTy (← placeTy owner) | throw "expected a Box"
       let .raw _ t ← srcTy dest | throw "expected a Box data pointer"
       unless e == t do
         throw "Box payload mismatch"
-      let (a,box) ← operand (.Copy ⟨i,#[]⟩)
-      if (← srcTy e) matches .slice _ | .dynamic .. then
+      let (a,box) ← operand (.Copy owner)
+      if (← srcTy (metadataTarget (← read).source e)) matches .slice _ | .dynamic .. then
         invoke p (first + 26) [← ty box,result] [a]
       else
         put (.operand a)
-  | .Cast .Subtype x _
+  | .Cast .Subtype x target =>
+      let (a,t) ← operand x
+      unless (← ty t) == result || (target == dest && sameSharedView (← read).source t dest) do
+        throw "non-identity type adjustment"
+      put (.operand a)
   | .WrapUnsafeBinder x _
   | .Cast (.PointerCoercion .UnsafeFnPointer _) x _ =>
       let (a,t) ← operand x
@@ -343,27 +534,7 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
       invoke p (first + 3) [← ty t,result] [a]
   | .Cast (.PointerCoercion .Unsize _) x _ =>
       let (a,t) ← operand x
-      let (fromKind,self,toKind,inner) ←
-        match ← srcTy t, ← srcTy dest with
-        | .ref k a, .ref l b | .raw k a, .raw l b => pure (k,a,l,b)
-        | .boxed a, .boxed b => pure (.Mut,a,.Mut,b)
-        | _, _ => throw "invalid unsizing coercion"
-      if (fromKind matches .Not) && (toKind matches .Mut) then
-        throw "unsize increases mutability"
-      if let .dynamic trait n ← srcTy inner then
-        let w ← objectWitness self trait n
-        let table ← assignTemp (← term (.scalar .non_null)) (.to_table w [])
-        put (.construct 0 [a,.move table])
-      else
-        let (e,count) ←
-          match ← srcTy self with
-          | .array e n => do pure (e,← term (.number n))
-          | .arrayParam e n => do pure (e,← ty n)
-          | _ => throw "expected array"
-        let .slice d ← srcTy inner | throw "expected slice"
-        unless e == d do
-          throw "incompatible slice element"
-        put (.to_slice a count)
+      put (← unsize ((← read).source.types.size + 1) a t dest)
   | .Discriminant q =>
       let t ← term (.scalar (.int .u32))
       if let .aggregate (.frame ..) _ ← srcTy (← placeTy q) then
@@ -395,11 +566,15 @@ def assign (p : Place) (rv : Rvalue) : M Unit := do
         throw "raw pointer constructor mismatch"
       put (← pointerParts dest (← xs.toList.mapM operand))
   | .Aggregate kind xs =>
-      let tag ← Translation.aggregateTag dest kind xs.size
+      if let .unit ← srcTy dest then
+        if xs.isEmpty && (kind matches .Tuple | .Adt _ 0 _ _ none) then
+          return ← put (.operand (.constant result 0))
+      let tag ← Translation.aggregateTag dest kind xs.size (← get).closures
       let values ← xs.toList.mapM operand
       if let some (arities,ts) := (← srcTy dest).nominalFields then
         let fields := (ts.drop (arities.take tag).sum).take values.length
-        unless values.map Prod.snd == fields do
+        unless fields.length == values.length &&
+            (← (fields.zip values).allM fun (i,_,j) => fieldAgrees i j) do
           throw "inconsistent ADT fields"
       if let .aggregate (.frame _ n _) (state :: fields) ← srcTy dest then
         unless (kind matches .Coroutine ..)

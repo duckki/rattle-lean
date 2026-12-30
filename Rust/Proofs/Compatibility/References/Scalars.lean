@@ -1,7 +1,7 @@
--- Local: scalar stack spills preserve integer bits and pointer provenance in both byte orders.
+-- Local: scalar stack spills preserve integer and floating-point bits and pointer provenance in both byte orders.
 module
 
-public import Rust.Typing.References.Types
+public import Rust.Logic.Typing.References.Types
 
 @[expose] public section
 namespace Rust.References.Write
@@ -37,7 +37,7 @@ theorem RoundTrip.storable {D : Declarations} {c : Concrete}
   obtain ⟨xs,encoded,decode⟩ := ok v bytes enc nans
   exact ⟨xs,encoded,v,decode _ (fun _ => overwritten),h⟩
 
-private theorem read_number_at (order : Endianness) (size n : Nat) (prov : Provenance)
+theorem read_number_at (order : Endianness) (size n : Nat) (prov : Provenance)
     (bound : n < 256 ^ size) (xs : Bytes)
     (agree : ∀ i, i < size → xs i = number_bytes order size n prov i)
     : read_number order size xs = some n := by
@@ -56,10 +56,32 @@ theorem stored_number (order : Endianness) (size n : Nat) (prov : Provenance)
       = some n :=
   read_number_at order size n prov bound _ (fun _ => overwritten)
 
-/-- Re-reading an unsigned integer recovers the same value at any width,
-    including the target's slice length and index type. -/
-theorem unsigned_roundtrip (target : Target) (ty : IntTy)
-    (unsigned : is_signed ty = false)
+private theorem bits_fit (ty : IntTy) (z : Integers.ℤ) (fit : fits ty z)
+    : to_bits ty z < 2 ^ width ty ∧ from_bits ty (to_bits ty z) = z := by
+  cases z with
+  | pos n =>
+      have bound : n < 2 ^ width ty := by
+        cases ty <;> simp [fits,max_value,is_signed,width,Integers.leb_ℤ,
+          Integers.positive_part,Integers.negative_part,leb] at fit ⊢ <;> omega
+      have bits : to_bits ty (.pos n) = n := Nat.mod_eq_of_lt bound
+      rw [bits,from_bits,fit]
+      exact ⟨bound,rfl⟩
+  | negsuc n =>
+      have small : n < 2 ^ width ty := by
+        cases ty <;> simp [fits,min_value,is_signed,width,Integers.negative,Integers.leb_ℤ,
+          Integers.positive_part,Integers.negative_part,leb] at fit ⊢ <;> omega
+      have bits : to_bits ty (.negsuc n) = 2 ^ width ty - (n+1) := by
+        simp [to_bits,Integers.modulo,Nat.mod_eq_of_lt small]
+      have high : fits ty (.pos (2 ^ width ty - (n+1))) = false := by
+        cases ty <;> simp [fits,min_value,max_value,is_signed,width,Integers.negative,
+          Integers.leb_ℤ,Integers.positive_part,Integers.negative_part,leb] at fit ⊢ <;> rw [← Bool.not_eq_true, Nat.ble_eq] <;> omega
+      rw [bits,from_bits,high]
+      have lt : 2 ^ width ty - (n+1) < 2 ^ width ty := by omega
+      refine ⟨lt,?_⟩
+      simp [Integers.difference,leb,Nat.not_le.mpr lt]
+      omega
+
+theorem integer_roundtrip (target : Target) (ty : IntTy)
     : RoundTrip (int_layout target ty) := by
   intro v bytes enc nans
   cases v <;> try contradiction
@@ -69,29 +91,51 @@ theorem unsigned_roundtrip (target : Target) (ty : IntTy)
       cases h : eqb_IntTy own ty && fits ty z <;> simp [h,only_if] at enc ⊢
     obtain ⟨eq,fit⟩ := Bool.and_eq_true_iff.mp ok
     obtain rfl : own = ty := by cases ty <;> cases own <;> first | rfl | contradiction
-    cases z with
-    | negsuc n =>
-        simp [fits,min_value,unsigned,Integers.leb_ℤ,Integers.positive_part,
-          Integers.negative_part,leb] at fit
-    | pos n =>
-        have bound : n < 2 ^ width own := by
-          have pos : 0 < 2 ^ width own := by exact Nat.pow_pos (by decide)
-          simp [fits,max_value,unsigned,Integers.leb_ℤ,Integers.positive_part,
-            Integers.negative_part,leb] at fit
-          omega
-        have size : 2 ^ width own = 256 ^ (width own / 8) := by cases own <;> rfl
-        let xs := number_bytes target.endianness (width own / 8) n .no_provenance
-        have bits : to_bits own (.pos n) = n := Nat.mod_eq_of_lt bound
-        have back : from_bits own n = .pos n := by rw [from_bits,fit]; rfl
-        refine ⟨xs,?_,?_⟩
-        · change only_if (eqb_IntTy own own && fits own (.pos n))
-            (number_bytes target.endianness (width own / 8) (to_bits own (.pos n)) .no_provenance) = _
-          rw [ok,bits]; rfl
-        · intro actual agree
-          change Language.bind (read_number target.endianness (width own / 8) actual)
-            (fun b => some (Value.int own (from_bits own b))) = _
-          rw [read_number_at _ (width own / 8) n .no_provenance (size ▸ bound) actual agree]
-          simp [Language.bind,back]
+    obtain ⟨bound,back⟩ := bits_fit own z fit
+    have size : 2 ^ width own = 256 ^ (width own / 8) := by cases own <;> rfl
+    let xs := number_bytes target.endianness (width own / 8) (to_bits own z) .no_provenance
+    refine ⟨xs,?_,?_⟩
+    · change only_if (eqb_IntTy own own && fits own z) _ = _
+      rw [ok]; rfl
+    · intro actual agree
+      change Language.bind (read_number target.endianness (width own / 8) actual)
+        (fun b => some (Value.int own (from_bits own b))) = _
+      rw [read_number_at _ (width own / 8) (to_bits own z) .no_provenance
+        (size ▸ bound) actual agree]
+      simp [Language.bind,back]
+
+/-- A Rattle float stores its exact bit pattern, including a NaN payload.
+    Reading the same bytes recovers that pattern in either byte order. -/
+theorem float_roundtrip (target : Target) (fmt : Ieee.Format) :
+    RoundTrip (float_layout target fmt) := by
+  intro v bytes enc nans
+  cases v <;> try contradiction
+  case float own bits =>
+    have same : own = fmt := by
+      cases own <;> cases fmt <;> first | rfl | contradiction
+    subst own
+    have ok : is_pattern fmt bits = true := by
+      cases h : is_pattern fmt bits
+      · simp [float_layout,pattern_bytes,only_if,h] at enc
+      · rfl
+    have bound : bits < 256 ^ float_size fmt := by
+      exact Nat.ble_eq.mp ok
+    let xs := number_bytes target.endianness (float_size fmt) bits .no_provenance
+    refine ⟨bytes,enc,?_⟩
+    have eq : bytes = xs := by
+      have sameFormat : eqb_Format fmt fmt = true := by cases fmt <;> rfl
+      simpa [float_layout,sameFormat,pattern_bytes,only_if,ok,xs] using enc.symm
+    subst bytes
+    intro actual agree
+    change Language.bind (read_number target.endianness (float_size fmt) actual)
+      (fun b => some (Value.float fmt b)) = _
+    rw [read_number_at _ (float_size fmt) bits .no_provenance bound actual agree]
+    rfl
+
+theorem unsigned_roundtrip (target : Target) (ty : IntTy)
+    (_unsigned : is_signed ty = false)
+    : RoundTrip (int_layout target ty) :=
+  integer_roundtrip target ty
 
 theorem u32_storable {D : Declarations} : Storable D (.scalar (.int .u32)) :=
   RoundTrip.storable (unsigned_roundtrip D.target .u32 rfl)

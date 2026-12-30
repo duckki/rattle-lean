@@ -3,7 +3,7 @@ module
 
 public import Rust.Proofs.Compatibility.Storage.Slices
 public import Rust.Proofs.Compatibility.Control.Calls
-public import Rust.Typing.Storage.Arguments
+public import Rust.Logic.Typing.Storage.Arguments
 
 @[expose] public section
 namespace Rust.Storage
@@ -59,7 +59,7 @@ theorem Gather.writes
   | observe mode _ _ _ _ _ _ _ ih =>
       rw [List.cons_append,← ih]
       funext k
-      rcases mode with (rfl | rfl) | rfl <;> simp [Storage.writes,onLocal,wholeWrite]
+      rcases mode with (rfl | rfl) | rfl | ⟨rfl,_⟩ <;> simp [Storage.writes,onLocal,wholeWrite]
   | through _ _ _ _ _ _ ih =>
       rw [List.cons_append,read,ih]
 
@@ -89,7 +89,7 @@ theorem Gather.run
   | @observe i place path x c o action cs regs xs pre used origins mode bound sel keep fresh layout dest _ ih
     =>
       rw [List.cons_append,reads_cons] at valid
-      obtain ⟨ready,more⟩ := (on_observe mode bound).mp valid
+      obtain ⟨ready,more⟩ := (on_observe (mode.imp_right (fun h => h.imp_right And.left)) bound).mp valid
       rw [run_body]
       apply bind_when (sel.read machine inv ready layout dest)
       rintro _ ⟨v,hv,rfl⟩

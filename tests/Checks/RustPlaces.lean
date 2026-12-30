@@ -2,6 +2,7 @@
 import Rust.Translation
 import Checks.RustTranslation
 import Rust.Proofs
+import Rust.Proofs.Coverage.PlaceGraph
 
 open Rust.Coverage (Traces)
 open Rust.Translation.Projection (accesses pathOf statements twoPhase)
@@ -10,6 +11,25 @@ namespace Tests.Rust.Places
 open Miri.MIR Rattle.Typing
 open Rust.Borrow (Permissions available Describes)
 open Rust.Borrow.Places
+
+section
+open Rust.Coverage.FlowCheck
+
+-- A collision in the finite index never identifies two registers. A
+-- missing name is rejected even if its bucket contains that same path.
+private def keyed (depth i : Nat) (q : Path) :=
+  let names := Names.index [(0,[]),(0,field 1),(2,[]),(0,[])] depth
+  (run names (fun _ _ => (true,true)) (entry 5)
+    [(0,⟨field 1,.move⟩),(i,⟨q,.copy⟩)]).isSome
+
+example : keyed 1 2 [] := by decide +kernel
+example : keyed 4 2 [] := by decide +kernel
+example : !keyed 1 4 [] := by decide +kernel
+example : !keyed 0 2 (field 1) := by decide +kernel
+example : !keyed 1 0 [] := by decide +kernel
+example : !keyed 4 0 [] := by decide +kernel
+
+end
 
 -- A binding of type &mut (u8, u8) need not itself be mutable.
 def pairRef (q : Path) : Permissions := ⟨False, Side.behind ∈ q⟩
@@ -156,14 +176,14 @@ theorem resume (q : Path) (p : Path → Permissions) (writable : (p q).mutable)
     split <;> try split
     all_goals rfl
   refine ⟨
-    ⟨writable, by simp⟩,
+    ⟨(p q).mutation.of_reassign 1 writable, by simp⟩,
     initial_allowed _,
     ⟨trivial, by simp [release]⟩,
     trivial,
     ?_
   ⟩
   rw [ended]
-  exact ⟨⟨writable, by simp⟩, initial_allowed _, trivial⟩
+  exact ⟨⟨(p q).mutation.of_reassign 2 writable, by simp⟩, initial_allowed _, trivial⟩
 
 -- A write to the binding stops at the reference boundary. The second
 -- reborrow in rebind reaches the new referent, without ending loan 1.

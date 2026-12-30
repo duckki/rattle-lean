@@ -43,9 +43,9 @@ theorem after_access {u : Use}
       · simp [fromEntry]
   simpa [before,eq] using h
 
-theorem borrow_statement {place : Place} {p : Pointer}
-    (loc : Located F l place p c) (typed : HasType D (.scalar .non_null) (.ptr p))
-    (dest : local_type F j = some (.scalar .non_null))
+theorem borrow_statement {place : Place} {p : Pointer} {ty : Concrete}
+    (loc : Located F l place p c) (typed : HasType D ty (.ptr p))
+    (dest : local_type F j = some ty)
     : (run_statement (context_for F) F.locals (.assign j (.address_of place)) l).raw.out.1
       = .ret (.normally (Denotation.update l j (.ptr p))) := by
   have eq : Denotation.evaluate (context_for F) l (.address_of place) =

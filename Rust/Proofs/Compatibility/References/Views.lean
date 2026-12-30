@@ -1,7 +1,7 @@
 -- Local: Relate Rust loan origins to pointer registers and Rattle ownership.
 module
 
-public import Rust.Typing.References.Operations
+public import Rust.Logic.Typing.References.Operations
 public import Rust.Proofs.Compatibility.References.Safety
 public import Rust.Proofs.BorrowSafety.Blocks
 
@@ -55,6 +55,7 @@ end
 structure Views (src : Source) (env : Borrow.Flow.Environment) (cap : Local → Bool)
     (base : Local → Pointer) (starts : Locations) (l : Locals)
     : Prop where
+  referencesOnly : src.addressBindings = []
   live
     : ∀ i o m,
         env.origins i = some o
@@ -68,19 +69,19 @@ variable {cap : Local → Bool} {off : Nat} {src : Source} {env : Borrow.Flow.En
   {starts : Locations}
   {l : Locals} {i j : Local} {m : Bool} {path : Path} {k : Key}
 
-theorem Views.initial {f : Language.Function}
+theorem Views.initial {f : Language.Function} (plain : src.addressBindings = [])
     (input
       : ∀ i m,
           i < f.parameters.length
           → src.reference i = some m
           → l i = some (.ptr (base i)) ∧ m = cap i)
     : Views src (Borrow.Flow.initial src f) cap base initialLocations l := by
-  constructor
+  refine ⟨plain,?_⟩
   intro j o m origin _ ty
   have bound : j < f.parameters.length := by
     apply Classical.byContradiction
     intro h
-    simp [Environment.origins,Borrow.Flow.initial,initialAt,h] at origin
+    simp [Environment.origins,Borrow.Flow.initial,initialAt,h,Source.addressOrigin,Source.address,plain] at origin
   obtain ⟨v,rfl⟩ := input j m bound ty
   exact ⟨v,id⟩
 
@@ -88,29 +89,40 @@ theorem Views.via (views : Views src env cap base starts l) (access : Via src en
     : l i = some (.ptr (offset_by (base (starts i).1) (starts i).2))
       ∧ (m = true → cap (starts i).1 = true) := by
   obtain ⟨o,t,origin,ready,ty,mode⟩ := access
-  obtain ⟨ptr,perm⟩ := views.live i o t origin ready.1 ty
+  have ordinary : src.reference i = some t := by
+    simpa [Source.accessKind,Source.kind,Source.address,views.referencesOnly] using ty
+  obtain ⟨ptr,perm⟩ := views.live i o t origin ready.1 ordinary
   exact ⟨ptr,perm ∘ mode⟩
 
 theorem Views.overwrite {v : Value} (views : Views src env cap base starts l)
     (plain : src.reference j = none)
     : Views src env cap base starts (Denotation.update l j v) := by
-  constructor
+  refine ⟨views.referencesOnly,?_⟩
   intro i o m origin valid ty
   have ne : i ≠ j := by rintro rfl; simp [plain] at ty
   simpa [Denotation.update,eqb,ne] using views.live i o m origin valid ty
 
 theorem Views.consume {slot : Borrow.Flow.Slot} (views : Views src env cap base starts l)
     : Views src (Borrow.Flow.consume env slot) cap base starts l := by
-  constructor
+  refine ⟨views.referencesOnly,?_⟩
   intro i o m origin valid ty
   simp only [Environment.origins,Borrow.Flow.consume] at origin
   split at origin
   · contradiction
   exact views.live i o m origin valid ty
 
+theorem Views.removed {slot : Borrow.Flow.Slot} (views : Views src env cap base starts l)
+    : Views src (Borrow.Flow.destroyAt env slot) cap base starts l := by
+  refine ⟨views.referencesOnly,?_⟩
+  intro i o m origin valid ty
+  simp only [Environment.origins,Borrow.Flow.destroyAt] at origin
+  split at origin
+  · contradiction
+  exact views.live i o m origin valid ty
+
 theorem Views.finish (views : Views src env cap base starts l)
     : Views src (expire env k) cap base starts l := by
-  constructor
+  refine ⟨views.referencesOnly,?_⟩
   intro i o m origin valid ty
   simp only [Environment.origins,expire,Option.map_eq_some_iff] at origin
   obtain ⟨old,get,eq⟩ := origin
@@ -124,7 +136,7 @@ theorem Views.borrow {reserved : Bool} (views : Views src env cap base starts l)
         (focus starts j ((starts i).1,(starts i).2 + off))
         (Denotation.update l j
           (.ptr (offset_by (base (starts i).1) ((starts i).2 + off)))) := by
-  constructor
+  refine ⟨views.referencesOnly,?_⟩
   intro r o t origin valid ty
   by_cases eq : r = j
   · subst r
@@ -137,7 +149,7 @@ theorem Views.borrow {reserved : Bool} (views : Views src env cap base starts l)
 
 theorem Views.activate {a : Loan} (views : Views src env cap base starts l)
     : Views src (Borrow.Flow.update env (.activate a)) cap base starts l :=
-  ⟨views.live⟩
+  ⟨views.referencesOnly,views.live⟩
 
 theorem Views.read (views : Views src env cap base starts l)
     (ok : OperandOk src env ⟨(i,.behind :: path),false⟩)

@@ -35,7 +35,7 @@ private theorem step {r s t : State} (h : Joined r s t) (u : Use)
   obtain ⟨path, a⟩ := u
   cases a with
   | endLoan k => exact ⟨init, writers.erase k, readers.erase k⟩
-  | copy | inspect => exact h q
+  | copy | inspect | header => exact h q
   | _ =>
       by_cases inside : path <+: q
       · simp only [advance, inside, ite_true]

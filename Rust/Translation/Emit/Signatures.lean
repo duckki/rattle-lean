@@ -12,7 +12,7 @@ open Rust.Translation (WithContext getAt srcTy placeTy)
 -- Instantiate each callee witness in the caller's parameter space.
 -- A concrete instantiation needs an actual implementation of its glue.
 def destructorArgs {σ : Type} (t id : Nat) : WithContext σ (List TyId) := do
-  let f ← getAt (← read).functions id
+  let f ← getAt (← read).functions id "functions"
   let actual :=
     ((← read).source.types.findSome?
       fun item =>
@@ -28,6 +28,7 @@ def destructorArgs {σ : Type} (t id : Nat) : WithContext σ (List TyId) := do
 -- glue functions, so a recursive edge adds a call rather than unrolling
 -- the layout. Only reachable payloads need methods or type witnesses.
 def requirements (needs : Array (List Nat)) (prev : List Nat)
+    (imports : List (Nat × Nat) := []) (openReleases := false)
     : WithContext Unit (List Nat × List TyId) := do
   let f := (← read).source.calls
   let mut pending := []
@@ -47,6 +48,7 @@ def requirements (needs : Array (List Nat)) (prev : List Nat)
             instances := instances ++ [t]
     | _ => pure ()
   for target in Translation.reified f do
+    if target.closure && (imports.lookup target.id).isSome then continue
     for t in ← actualDrops needs target.id target.args do
       pending := pending ++ [t]
       unless (← srcTy t) matches .param _ | .associated .. do
@@ -90,7 +92,11 @@ def requirements (needs : Array (List Nat)) (prev : List Nat)
         unless needed.contains i do
           needed := needed ++ [i]
     | .boxed e =>
-        if let .slice elem ← srcTy e then
+        -- The imported release consumes the entire owner. A dynamic
+        -- tail is not an additional by-value drop instance.
+        if openReleases && metadataTarget f e != e then
+          pure ()
+        else if let .slice elem ← srcTy e then
           children := [elem]
         else
           unless (← srcTy e) matches .bool | .int _ | .float _ | .dynamic .. do
@@ -105,11 +111,12 @@ def requirements (needs : Array (List Nat)) (prev : List Nat)
             children := a :: children
             unless (← srcTy a) matches .param _ | .associated .. do
               instances := instances ++ [a]
+    | .fnDef (.direct ..) => pure ()
+    | .fnDef _
     | .dynamic ..
     | .layoutOf ..
     | .checks ..
     | .threadLocal ..
-    | .fnDef _
     | .methodParams ..
     | .dropArgs ..
     | .bound ..

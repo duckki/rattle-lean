@@ -1,7 +1,7 @@
 -- Local: structural typing derives triples for all Rattle statement and control forms.
 module
 
-public import Rust.Typing.Instructions.Body
+public import Rust.Logic.Typing.Instructions.Body
 public import Rust.Proofs.Compatibility.Instructions.Effects
 public import Rust.Proofs.Compatibility.Control.Loops
 

@@ -22,7 +22,6 @@ private def receiver : Slot := (5,field 0)
 private def cell : Slot := (5,field 0 ++ [.behind])
 private def fromArg (failed : Bool) : Slot := (if failed then 2 else 1,[])
 private def fromField (failed : Bool) : Slot := (5,field (fromArg failed).1)
-private def origin (s : Slot) : Origin := ⟨some (.input s),[],true⟩
 
 private def effect (failed : Bool) : CallEffects :=
   {installs := [((0,(fromField failed).2),(0,cell.2))]}
@@ -63,98 +62,16 @@ private def common : BorrowInfo := {info with dropEffects := fun _ => some ⟨ef
 example : routesAt caller common 0 = some [(0,pack),(5,drop false)] := by decide +kernel
 example : sourceEvents caller common 3 = none := by decide +kernel
 
-private theorem packAllowed : CanRoute src (initialAt src 4) pack := by
-  refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack],by simp [pack]⟩
-  · intro a mem
-    change a ∈ [⟨input,true⟩,⟨fromArg false,false⟩,⟨fromArg true,false⟩,⟨(3,[]),false⟩] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl|rfl|rfl
-    all_goals exact entryOperand (by decide) (by decide +kernel) (by decide +kernel)
-  · intro item mem
-    change item ∈ src.components home at mem
-    rw [show src.components home =
-      [(receiver,true),(cell,false),(fromField false,false),(fromField true,false)] by decide +kernel] at mem
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
-    rcases mem with rfl|rfl|rfl|rfl
-    · exact ⟨input,.head _⟩
-    · exact ⟨inputCell,.tail _ (.head _)⟩
-    · exact ⟨fromArg false,.tail _ (.tail _ (.head _))⟩
-    · exact ⟨fromArg true,.tail _ (.tail _ (.tail _ (.head _)))⟩
-  · intro s d hit
-    change (s,d) ∈ [(input,receiver),(inputCell,cell),
-      (fromArg false,fromField false),(fromArg true,fromField true)] at hit
-    simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at hit
-    rcases hit with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩
-    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by decide,origin input,true,
-        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
-        ⟨0,rfl,.refl _⟩,fun _ => ⟨fun _ h => List.mem_singleton.mp h,fun h => False.elim (List.not_mem_nil h)⟩⟩
-    · exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,by decide,origin inputCell,false,
-        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
-        ⟨1,rfl,.refl _⟩,by simp⟩
-    · exact ⟨⟨_,.tail _ (.head _),rfl,List.nil_prefix⟩,by decide,origin (fromArg false),false,
-        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
-        ⟨1,rfl,.refl _⟩,by simp⟩
-    · exact ⟨⟨_,.tail _ (.tail _ (.head _)),rfl,List.nil_prefix⟩,by decide,origin (fromArg true),false,
-        by with_unfolding_all rfl,⟨rfl,by simp [origin]⟩,by decide +kernel,by decide +kernel,
-        ⟨1,rfl,.refl _⟩,by simp⟩
+private theorem packAllowed : CanRoute src (initialAt src 4) pack :=
+  checkedTransfer (by decide +kernel)
 
 private def packed := update (initialAt src 4) (.route pack)
 
-private theorem packedVia {s original : Slot} {m exclusive : Bool}
-    (get : packed.lookup s = some (origin original)) (kind : src.kind s = some m)
-    (cap : exclusive = true → m = true) : ViaSlot src packed s exclusive :=
-  ⟨origin original,m,get,⟨rfl,by simp [origin]⟩,kind,cap⟩
+private theorem dropAllowed (failed : Bool) : CanRoute src packed (drop failed) :=
+  checkedTransfer (by cases failed <;> decide +kernel)
 
-theorem installs_on_exit (failed : Bool) : CanInstall src packed (drop failed) (fromField failed) cell := by
-  have root : packed.lookup receiver = some (origin input) := by with_unfolding_all rfl
-  have parentsOnly : parents packed 5 [] cell.2 = [origin input] := by
-    change [receiver].filterMap packed.lookup = _
-    simp [root]
-  refine ⟨
-    by cases failed <;> decide,.head _,by simp [drop,Route.views],
-    ⟨by decide,?_⟩,
-    ⟨packedVia root (by decide +kernel) id,trivial⟩,.inl ⟨input,root⟩,
-    false,1,.input (fromArg failed),?_,?_,rfl,⟨[],?_,rfl⟩,?_,?_,?_,by simp
-  ⟩
-  · change ∀ o ∈ (parents packed 5 [] cell.2).tail, o.keys = []
-    rw [parentsOnly]
-    simp
-  · cases failed <;> decide +kernel
-  · cases failed <;> decide +kernel
-  · cases failed <;> with_unfolding_all rfl
-  · cases failed <;> with_unfolding_all exact ⟨1,rfl,.refl _⟩
-  · intro t whereFrom
-    exact (Prod.mk.inj (List.mem_singleton.mp whereFrom)).1
-  · intro part mem
-    rw [show src.components cell = [(cell,false)] by decide +kernel] at mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact ⟨fromField failed,.head _⟩
-
-private theorem dropAllowed (failed : Bool) : CanRoute src packed (drop failed) := by
-  refine ⟨?_,.inl (by simp [drop]),.inl (by simp [drop]),by simp [drop],by simp [drop],by simp [drop],?_⟩
-  · intro a mem
-    obtain rfl := List.mem_singleton.mp mem
-    refine (ite_eq_left (by decide +kernel : src.contains 5 [] = true)).mpr ⟨trivial,?_⟩
-    intro item member
-    rw [show src.components home =
-      [(receiver,true),(cell,false),(fromField false,false),(fromField true,false)] by decide +kernel] at member
-    simp only [List.mem_cons,List.not_mem_nil,or_false] at member
-    rcases member with rfl|rfl|rfl|rfl
-    · have read := packedVia (s := receiver) (original := input) (m := true) (exclusive := false)
-        (by with_unfolding_all rfl) (by decide +kernel) (by decide)
-      exact ⟨read,by simp⟩
-    · have read := packedVia (s := cell) (original := inputCell) (m := false) (exclusive := false)
-        (by with_unfolding_all rfl) (by decide +kernel) (by decide)
-      exact ⟨read,by simp⟩
-    · have read := packedVia (s := fromField false) (original := fromArg false)
-        (m := false) (exclusive := false) (by with_unfolding_all rfl) (by decide +kernel) (by decide)
-      exact ⟨read,by simp⟩
-    · have read := packedVia (s := fromField true) (original := fromArg true)
-        (m := false) (exclusive := false) (by with_unfolding_all rfl) (by decide +kernel) (by decide)
-      exact ⟨read,by simp⟩
-  · intro s req mem
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-    exact ⟨⟨_,.head _,rfl,List.nil_prefix⟩,installs_on_exit failed⟩
+theorem installs_on_exit (failed : Bool) : CanInstall src packed (drop failed) (fromField failed) cell :=
+  ((dropAllowed failed).2.2.2.2.2.2 _ _ (.head _)).2
 
 private def trace (failed : Bool) : List Step := [.route pack,.route (drop failed)]
 
@@ -337,7 +254,7 @@ private theorem pairRows : Rows frame pairArgs pairBody pairSrc 2 [(0,2,pairTy)]
 
 theorem pair_well_typed : Rust.WellTyped frame pairSrc pairBody (.registers pairArgs) := by
   refine .stack (count := 2) ?_ ?_
-  · refine ⟨by simp [pairArgs,RegisterTypes.empty],by simp [pairArgs,RegisterTypes.empty],?_⟩
+  · refine ⟨rfl,by simp [pairArgs,RegisterTypes.empty],by simp [pairArgs,RegisterTypes.empty],?_⟩
     intro i bound
     have arity : pairBody.parameters.length = 1 := by decide +kernel
     obtain rfl : i = 0 := by omega

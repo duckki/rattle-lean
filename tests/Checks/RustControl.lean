@@ -65,7 +65,10 @@ private theorem argument {arms : Arms} (locals : F.locals = local_types (graph a
 
 section Repeat
 open Rust.Borrow.Places Rust.Coverage
-open Rust.Borrow.Flow (Source May Analyzed Analysis Step)
+open Rust.Borrow.Flow (
+  Allowed AllowedAt Analysis Analyzed May Source Step
+  CompatibleStorage jointStep_iff retiring
+)
 
 private def labelsOfLoop (b : Nat) := b = 0 ∨ b = 1 ∨ b = 2
 
@@ -92,6 +95,10 @@ private def annotations : Graph Step
 theorem repeat_analyzed : Analyzed repeatSource repeatIf := by
   let info : Analysis :=
     ⟨fun b _ => labelsOfLoop b,fun _ i => May.entry (decide (i < 1))⟩
+  have scalarStep {env : Rust.Borrow.Flow.Environment} {x : Step}
+      (access : AllowedAt repeatSource repeatIf.parameters.length env x)
+      (cleanup : retiring repeatSource x = true) : Allowed repeatSource repeatIf env x :=
+    jointStep_iff.mpr ⟨access,by simp [CompatibleStorage,repeatSource],fun _ => cleanup⟩
   refine ⟨annotations,info,⟨labelsOfLoop,.inl rfl,?_⟩,.inl rfl,?_,?_⟩
   · rintro _ (rfl|rfl|rfl)
     all_goals refine ⟨_,_,rfl,rfl,?_,?_,?_,rfl,?_⟩
@@ -99,17 +106,18 @@ theorem repeat_analyzed : Analyzed repeatSource repeatIf := by
   · intro i _
     exact ⟨id,id,fun _ _ => id⟩
   · rintro _ ⟨_,rfl|rfl|rfl⟩
-    all_goals refine ⟨_,_,rfl,?_,?_⟩
-    all_goals first
-      | (intro env _; constructor
-         · first | trivial | exact ⟨⟨rfl,trivial⟩,trivial⟩ |
-             exact ⟨⟨rfl,trivial⟩,⟨rfl,trivial⟩,⟨rfl,trivial⟩,trivial⟩
-         · simp [info,labelsOfLoop])
-      | (intro i _; match i with
-         | 0 | 1 | _ + 2 =>
-           simp [info,May.entry,May.Valid,May.Permits,May.Includes,May.transfer,
-             Rust.Borrow.Flow.uses,Step.events,onLocal,repeatSource,Rust.Borrow.Places.Typed,
-             Rust.Borrow.Authorized,MarksPlace,Rust.Borrow.Flow.readMode])
+    all_goals
+      refine ⟨_,_,rfl,?_,?_⟩
+      · intro env _
+        constructor
+        · repeat' first | exact trivial | refine ⟨scalarStep ⟨rfl,trivial⟩ rfl,?_⟩
+        · simp [info,labelsOfLoop]
+      · intro i _
+        match i with
+        | 0 | 1 | _ + 2 =>
+          simp [info,May.entry,May.Valid,May.Permits,May.Includes,May.transfer,
+            Rust.Borrow.Flow.uses,Step.events,onLocal,repeatSource,Rust.Borrow.Places.Typed,
+            Rust.Borrow.Authorized,MarksPlace,Rust.Borrow.Flow.readMode]
 
 private theorem repeat_rows (locals : F.locals = local_types repeatIf)
     (result : F.result = .scalar .bool)
@@ -156,7 +164,7 @@ private theorem repeat_typed (locals : F.locals = local_types repeatIf)
     .register (move := false) (by decide) arg
   refine .dispatch (pc := 2) (arms := repeatArms) (count := 3)
     (offsets := fun _ => Eq initialLocations)
-    ⟨by decide,by simp [scalarArgs],by simp [repeatSource]⟩
+    ⟨rfl,by decide,by simp [scalarArgs],by simp [repeatSource],rfl⟩
     rfl (by decide) rfl rfl pc rfl ?_
   rintro j _ xs next _ bound _ row rfl
   change j < 3 at bound
@@ -196,8 +204,8 @@ theorem repeat_partial {C : Type} {interpret : C → Triples.State.Pred C}
   refine Rust.Compatibility.safety_compatibility (Z := base) (laws := {rules with}) _ _ _
     (repeat_typed entry.locals (Option.some.inj entry.result.symm))
     (.registers (P := fun _ _ => emp)
-      ⟨⟨entry,by simp [scalarArgs],by simp [scalarArgs]⟩,?_⟩)
-    ⟨fun _ _ _ h => False.elim h, fun _ h => nomatch h⟩
+      ⟨⟨entry,by simp [scalarArgs],by simp [scalarArgs],rfl,by simp [NestedCells,scalarArgs]⟩,?_⟩)
+    ⟨fun _ _ _ h => False.elim h, (fun _ h => nomatch h), .empty rfl (fun _ => rfl)⟩
     (Rust.Borrow.Flow.analyzed_iff.mp repeat_analyzed)
   intro base' w ty
   rw [show bundle (fun _ _ => emp) base' scalarArgs.roots = emp by rfl,emp_sep]

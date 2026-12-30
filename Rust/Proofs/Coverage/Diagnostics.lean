@@ -49,7 +49,7 @@ private theorem origins (p : Translation.Projection) (f : Function) (past xs : L
         (past.foldl update (initialAt p.metadata f.parameters.length)) xs
       ↔ ∀ pre s rest,
           xs = pre ++ s :: rest
-          → AllowedAt p.metadata f.parameters.length
+          → JointStep p.metadata f.parameters.length
               ((past ++ pre).foldl update (initialAt p.metadata f.parameters.length))
               s := by
   induction xs generalizing past with
@@ -58,7 +58,7 @@ private theorem origins (p : Translation.Projection) (f : Function) (past xs : L
       rw [Follows]
       have head : Allowed (p.bind (some f)) f
           (past.foldl update (initialAt p.metadata f.parameters.length)) x =
-          AllowedAt p.metadata f.parameters.length
+          JointStep p.metadata f.parameters.length
             (past.foldl update (initialAt p.metadata f.parameters.length)) x :=
         allowed_target _ _ _ _
       have ih' := ih (past ++ [x])
@@ -293,7 +293,8 @@ theorem missing_entry_routes
     cases h : e.distinguishOrigins
     <;> cases he : e.flags.isEmpty
     <;> simp [BorrowEvidence.project,h,he,Flags.split,Source.distinguish,
-          Source.branch,Source.alternatives,branchRows,Source.selections,borrowSource,get,missing]
+          Source.branch,Source.alternatives,branchRows,Source.selections,borrowSource,
+          Projection.routeRows,get,missing]
     all_goals exact (Classical.em _).imp_right fun ne eq => False.elim (ne eq)
   change (e.project c i).metadata.routes 0 = some _ at routes
   rcases entry with bad|bad

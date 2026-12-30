@@ -1,0 +1,44 @@
+-- Local: Kernel checks for linking dependencies of open MIR captures.
+
+namespace Linking
+def localRoot := (doc0.linkRoot 7).toOption.get (by decide +kernel)
+example : localRoot.origins = #[7,0] := by decide +kernel
+example : localRoot.lower.toOption.isSome = true := by decide +kernel
+
+-- Keep the call and withhold the callee. A matching explicit model can
+-- provide its executable signature and effect without changing the caller.
+def callerOnly := {doc0 with bodies := doc0.bodies.extract 7 8}
+#guard (callerOnly.linkRoot 0).toOption.isNone
+def model : ExternalModel :=
+  ⟨(selected doc0 0).get (by decide +kernel),{returns := []}⟩
+def supplied : LinkInputs :=
+  {external := fun _ _ fn => if fn.path == "id" then some model else none}
+def modeled := (callerOnly.linkRoot 0 supplied).toOption.get (by decide +kernel)
+example : modeled.lower.toOption.isSome = true := by decide +kernel
+#guard (modeled.info.call 0 1).isSome
+#guard (modeled.info.call 0 2).isNone
+-- A visible declaration supplies a signature only when its contract is selected.
+example : (doc0.contractRoot 7 []).toOption.isNone := by decide +kernel
+example : (doc0.contractRoot 7 [("other",{returns := []})]).toOption.isNone := by decide +kernel
+def modular := (doc0.contractRoot 7 [("id",{returns := []})]).toOption.get (by decide +kernel)
+example : modular.lower.toOption.isSome := by decide +kernel
+example : (modular.signature decls.target 0).isNone := by decide +kernel
+example : (modular.signature decls.target 1).isSome := by decide +kernel
+example : (modular.signature decls.target 2).isNone := by decide +kernel
+end Linking
+
+namespace Ordering
+def base := (selected doc0 0).get (by decide +kernel)
+def forward (delta : Nat) : Rust.MIR.Function :=
+  {base with types := base.types ++ #[.array (base.types.size + delta) 2, .int .u32]}
+example : (linkedFunction #[forward 1] 0).isSome = true := by decide +kernel
+example : (linkedFunction #[forward 0] 0).isNone = true := by decide +kernel
+end Ordering
+
+namespace OpChecks
+def F := frame Case0_0.target (.scalar (.int .u32))
+def add (mode : Rattle.Language.Mode) :=
+  Rattle.Language.Rvalue.binary (.add mode) (.int .u32) (.copy 0) (.copy 1)
+#guard (expression F (add .wrapping)).isSome
+#guard (expression F (add .strict)).isNone
+end OpChecks

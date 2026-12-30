@@ -5,9 +5,84 @@ use mir::interpret::{AllocId, GlobalAlloc, Scalar};
 use rustc_middle::ty::{consts::ConstExt, TypeVisitableExt};
 use rustc_span::sym;
 
+// A contract can have a conflict before substitution. Keep the original
+// clause indices. The diagnostic strings have no role in dispatch or in
+// checking the conflict. Never infer an empty domain from MIR alone.
+fn clause_conflict(tcx: TyCtxt<'_>, id: DefId) -> Option<Value> {
+    use rustc_trait_selection::traits;
+    let clauses = tcx.clauses_of(id).instantiate_identity(tcx);
+    let clauses: Vec<_> = clauses
+        .clauses
+        .into_iter()
+        .map(ty::Unnormalized::skip_norm_wip)
+        .collect();
+    if clauses.is_empty() || clauses.references_error() {
+        return None;
+    }
+    let evidence = |keys: Vec<usize>| {
+        let labels: Vec<_> = clauses.iter().map(|c| format!("{c}")).collect();
+        json!([labels, keys])
+    };
+    if let Some(sized) = tcx.lang_items().sized_trait() {
+        for (k, c) in clauses.iter().enumerate() {
+            let Some(tr) = c.as_trait_clause() else {
+                continue;
+            };
+            let tr = tr.skip_binder();
+            if tr.def_id() == sized
+                && tr.polarity == ty::ClausePolarity::Positive
+                && matches!(
+                    tr.self_ty().kind(),
+                    ty::Dynamic(..) | ty::Slice(_) | ty::Str | ty::Foreign(_)
+                )
+            {
+                return Some(evidence(vec![k]));
+            }
+        }
+    }
+    let keys: Vec<_> = (0..clauses.len())
+        .filter(|i| {
+            !clauses[*i].has_type_flags(
+                ty::TypeFlags::HAS_FREE_LOCAL_NAMES | ty::TypeFlags::HAS_CONST_ALIAS,
+            )
+        })
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    let global: Vec<_> = traits::elaborate(tcx, keys.iter().map(|i| clauses[*i])).collect();
+    (!global.references_error() && traits::impossible_clauses(tcx, global)).then(|| evidence(keys))
+}
+
 // A DefId is unique within this compilation, including external crates.
 pub fn definition(d: DefId) -> u64 {
     u64::from(d.krate.as_u32()) << 32 | u64::from(d.index.as_u32())
+}
+
+// The signature still distinguishes lifetime parameters that coincide
+// after MIR erasure. Only suggest a lender for a single output lifetime
+// occurring at the root of exactly one input. This is a contract hint,
+// never an assertion that the result points into that argument.
+fn return_lender(tcx: TyCtxt<'_>, id: DefId) -> Option<usize> {
+    if !matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) {
+        return None;
+    }
+    let sig = tcx.fn_sig(id).instantiate_identity().skip_binder();
+    let mut regions = sig.output().walk().filter_map(|arg| arg.as_region());
+    let lifetime = regions.next()?;
+    if !matches!(lifetime.kind(), ty::ReBound(..) | ty::ReEarlyParam(_))
+        || regions.any(|r| r != lifetime)
+    {
+        return None;
+    }
+    let mut candidates = sig
+        .inputs()
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.walk().any(|arg| arg.as_region() == Some(lifetime)));
+    let (i, input) = candidates.next()?;
+    (candidates.next().is_none() && matches!(input.kind(), ty::Ref(r, _, _) if *r == lifetime))
+        .then_some(i)
 }
 
 pub type Allocations = std::collections::HashMap<AllocId, usize>;
@@ -444,6 +519,9 @@ impl<'tcx> Export<'_, 'tcx> {
                 && tcx.intrinsic(id).is_none()
                 && tcx.codegen_fn_attrs(id).linkage.is_none();
             let mut result = json!({"definition":definition(id),"path":tcx.def_path_str(id)});
+            if let Some(lender) = return_lender(tcx, id) {
+                result["returnLender"] = json!(lender);
+            }
             if let Some(effect) = effect {
                 result["effect"] = json!(effect);
             }
@@ -465,8 +543,16 @@ impl<'tcx> Export<'_, 'tcx> {
         let (original, slot) = self.ids[i];
         let tcx = self.tcx;
         let t = original;
-        if matches!(t.kind(), ty::Param(_) | ty::Alias(..))
-            && !t.has_escaping_bound_vars()
+        // Keep the nominal field in the borrow projection. The value
+        // lowering also needs the compiler's transparent wrapper identity.
+        if matches!(t.kind(), ty::Adt(d, _) if types::library_type(tcx, d.did()) == Some("ManuallyDrop"))
+        {
+            self.types[slot]["manuallyDrop"] = json!(true);
+        }
+        if matches!(
+            t.kind(),
+            ty::Param(_) | ty::Alias(..) | ty::Adt(..) | ty::Closure(..) | ty::CoroutineClosure(..)
+        ) && !t.has_escaping_bound_vars()
             && tcx.type_is_copy_modulo_regions(self.body.typing_env(tcx), t)
         {
             self.types[slot]["copyable"] = json!(true);
@@ -482,9 +568,15 @@ impl<'tcx> Export<'_, 'tcx> {
                 }
                 Some(json!("borrowFamily"))
             }
-            // A validity pattern (e.g. NonNull's non-null pointer) does
-            // not change the base type's borrow paths.
-            ty::Pat(base, _) => self.common_shape(base).ok().flatten(),
+            // Keep the borrow shape of the base type. Value lowering
+            // can separately use rustc's non-null pattern on the data address.
+            ty::Pat(base, pat) => {
+                if matches!(*pat, ty::PatternKind::NotNull) && matches!(base.kind(), ty::RawPtr(..))
+                {
+                    self.types[slot]["nonNullRaw"] = json!(true);
+                }
+                self.common_shape(base).ok().flatten()
+            }
             ty::Array(element, n) => match self.array_length(n).kind() {
                 ty::ConstKind::Value(n) => {
                     let length = n.try_to_target_usize(tcx)?;
@@ -541,9 +633,36 @@ impl<'tcx> Export<'_, 'tcx> {
             ty::Coroutine(id, a) if id.is_local() => {
                 Some(self.frame(id, a).unwrap_or_else(|_| json!("borrowFamily")))
             }
-            ty::Dynamic(..) | ty::Coroutine(..) | ty::Foreign(..) => Some(json!("borrowFamily")),
+            ty::Dynamic(preds, _) => {
+                // Keep the origin family opaque in borrow projection. Representation
+                // and method lookup use separate compiler evidence.
+                if let Some(principal) = preds.principal() {
+                    let tr = principal.skip_binder().def_id;
+                    let methods = tcx
+                        .associated_items(tr)
+                        .in_definition_order()
+                        .filter(|item| item.is_fn())
+                        .count();
+                    self.types[slot]["objectInterface"] = json!([definition(tr), methods]);
+                } else if let Some(marker) = preds.auto_traits().next() {
+                    // Auto-trait-only objects still carry a table. The
+                    // complete object type is identified by its slot.
+                    self.types[slot]["objectInterface"] = json!([definition(marker), 0]);
+                }
+                Some(json!("borrowFamily"))
+            }
+            ty::Coroutine(..) | ty::Foreign(..) => Some(json!("borrowFamily")),
             ty::Adt(..) if self.expanding(i, parents) => Some(json!("borrowFamily")),
             ty::Adt(d, a) if d.is_union() => {
+                // A zero-length alignment field can represent padding only
+                // when the compiler supplied the concrete size and alignment.
+                // Packed and natural unions can have identical member tables.
+                if !t.has_param() && !t.has_escaping_bound_vars() {
+                    if let Ok(layout) = tcx.layout_of(self.body.typing_env(tcx).as_query_input(t)) {
+                        self.types[slot]["unionLayout"] =
+                            json!([layout.size.bytes(), layout.align.abi.bytes()]);
+                    }
+                }
                 let fields = d
                     .non_enum_variant()
                     .fields
@@ -607,7 +726,16 @@ impl<'tcx> Export<'_, 'tcx> {
         let mut parents = vec![None; self.ids.len()];
         while next < self.ids.len() {
             if let Some(shape) = self.borrow_shape(next, &parents) {
-                self.types[self.ids[next].1]["shape"] = shape;
+                let (ty, slot) = self.ids[next];
+                if shape == "borrowFamily"
+                    && !ty.has_escaping_bound_vars()
+                    && ty.is_sized(self.tcx, self.body.typing_env(self.tcx))
+                {
+                    // Opaque loan families can carry values when the
+                    // compiler establishes a sized representation.
+                    self.types[slot]["sizedFamily"] = json!(true);
+                }
+                self.types[slot]["shape"] = shape;
             }
             parents.resize(self.ids.len(), Some(next));
             next += 1;
@@ -632,6 +760,30 @@ impl<'tcx> Export<'_, 'tcx> {
         let mut item = json!({"name":name,"definition":definition(id),"dropBody":drop_body,
             "types":self.types,"constants":constants,"storage":self.open.storage,
             "spans":self.spans,"scopes":self.body.source_scopes.len(),"body":body});
+        // Query the static environment for declarations without a
+        // returning body. A trap under satisfiable clauses needs the
+        // same ordinary safety proof as any other instruction.
+        if !drop_body
+            && matches!(self.tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+            && self
+                .body
+                .basic_blocks
+                .iter()
+                .all(|b| matches!(b.terminator().kind, mir::TerminatorKind::Unreachable))
+        {
+            if let Some(conflict) = clause_conflict(self.tcx, id) {
+                item["clauseConflict"] = conflict;
+            }
+        }
+        // Preserve binding permissions independently of the reference type.
+        // MIR temporaries and the return place are included in this index space.
+        let mutable = self
+            .body
+            .local_decls
+            .iter_enumerated()
+            .filter_map(|(i, decl)| decl.mutability.is_mut().then_some(i.as_usize()))
+            .collect::<Vec<_>>();
+        item["mutableLocals"] = json!(mutable);
         if !self.open.static_refs.is_empty() {
             item["staticRefs"] = json!(self.open.static_refs);
         }

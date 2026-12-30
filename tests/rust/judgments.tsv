@@ -1,0 +1,62 @@
+capture	index	name	risk	blocks	projection	borrow	typed	imports
+0032	2	main	call	3	ok	proved	proved	test1,test2
+0072	1	main	call	2	ok	proved	proved	a
+0075	6	main	call	7	ok	proved	proved	a,b,b_slice,c,d,e
+0085	2	main	call	2	ok	proved	proved	-
+0091	2	assume_case1	call	2	ok	proved	proved	-
+0091	4	main	call	2	ok	proved	proved	-
+0212	0	f	deref	1	ok	proved	proved	-
+0241	0	<i32 as ToI32>::to_i32	deref	1	ok	proved	proved	-
+0241	1	<u32 as ToI32>::to_i32	deref	1	ok	proved	proved	-
+0241	2	<i32 as GetToI32>::get	deref	1	ok	proved	proved	-
+0241	3	<u32 as GetToI32>::get	deref	1	ok	proved	proved	-
+0249	1	<usize as UnifyKey>::to_index	deref	1	ok	proved	proved	-
+0250	1	<usize as UnifyKey>::to_index	deref	1	ok	proved	proved	-
+0339	0	foo	return-ref	2	ok	proved	proved	-
+0340	0	foo	return-ref	2	ok	proved	proved	-
+0412	0	<i32 as TheSuperTrait<u32>>::get	deref	1	ok	proved	proved	-
+0505	1	<i32 as SomeTrait>::get	deref	1	ok	proved	proved	-
+0525	0	<() as Trait<'a>>::foo	return-ref	1	ok	proved	proved	-
+0568	0	foo	deref	4	ok	proved	miss	-
+0769	0	foo	deref	1	ok	miss	miss	-
+1085	1	main	switch	5	ok	proved	proved	foo
+1173	0	main	switch	6	ok	miss	miss	-
+1503	1	id	return-ref	1	ok	proved	proved	-
+1555	0	negate	deref	2	ok	proved	miss	-
+1555	1	negate_mut	deref	2	ok	miss	miss	-
+1560	1	main	deref	5	ok	miss	miss	-
+1668	1	foo	return-ref	1	ok	proved	proved	-
+1892	0	label_break	switch	4	ok	proved	proved	-
+1892	1	break_value	switch	6	ok	proved	proved	-
+1912	0	main	switch	4	ok	proved	proved	-
+1965	0	<() as X>::m	return-ref	1	ok	proved	proved	-
+1965	3	h	return-ref	2	ok	proved	proved	-
+2800	0	main	deref	1	ok	miss	miss	-
+2844	0	foo	deref	1	ok	proved	proved	-
+2988	0	digits	switch	11	ok	proved	miss	-
+3026	1	define	return-ref	2	ok	proved	miss	-
+3154	0	main	move	1	ok	miss	miss	-
+3163	1	bar	return-ref	1	ok	proved	miss	-
+3173	0	foo	return-ref	2	ok	proved	miss	-
+3173	1	bar	return-ref	1	ok	proved	miss	-
+3175	0	foo	return-ref	2	ok	proved	miss	-
+3175	1	bar	return-ref	1	ok	proved	miss	-
+3340	3	<isize as Int>::get_from_ref	deref	1	ok	proved	proved	-
+3341	2	<isize as Int>::get_from_ref	deref	1	ok	proved	proved	-
+3342	3	<isize as Int>::get_from_ref	deref	1	ok	proved	proved	-
+3744	0	<&'a isize as get>::get	deref	1	ok	proved	proved	-
+3762	0	f	return-ref	1	ok	proved	proved	-
+3771	0	foo	deref	1	ok	proved	proved	-
+3774	0	foo	deref	1	ok	proved	proved	-
+3791	0	<&'a isize as SomeTrait>::get	deref	1	ok	proved	proved	-
+3811	0	foo	return-ref	1	ok	proved	proved	-
+3811	1	bar	deref	1	ok	proved	proved	-
+3824	0	test	return-ref	1	ok	proved	proved	-
+3855	0	foo	deref	1	ok	miss	proved	-
+3883	0	region_identity	return-ref	1	ok	proved	proved	-
+3883	2	parameterized	deref	2	ok	proved	miss	apply
+3904	1	static_id	return-ref	1	ok	proved	proved	-
+3904	2	static_id_indirect	return-ref	1	ok	proved	proved	-
+3904	3	ref_id	return-ref	1	ok	proved	proved	-
+4052	1	static_bound_set	deref	1	ok	proved	proved	-
+4158	0	set	deref	1	ok	proved	proved	-

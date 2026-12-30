@@ -9,6 +9,46 @@ open Miri.MIR
 
 private def info : SourceInfo := ⟨⟨0⟩,0⟩
 
+-- A forwarding assignment must be unique across all blocks. A loan
+-- can leave the assignment available only under the framed check.
+private def assigned (later : List StatementKind) : Rust.MIR.Function :=
+  let init := Statement.mk info (.Assign ⟨2,#[]⟩ (.Use (.Copy ⟨1,#[]⟩) .No))
+  let next := later.toArray.map (Statement.mk info)
+  ⟨"assigned",0,#[.unit,.int .u8,.ref .Mut 1,.raw .Mut 1],
+    ⟨.Runtime .Optimized,1,none,#[0,1,1,2,3],
+      #[⟨#[init],⟨info,.Goto 1 #[]⟩,false⟩,⟨next,⟨info,.Return⟩,false⟩]⟩,#[]⟩
+
+-- The suffix starts after the copy of 1. Reaching block zero
+-- again must recheck that copy, even on a cleanup or imaginary edge.
+private def lastRead (next : TerminatorKind) (kill := false) : Option Unit :=
+  let m := assigned []
+  let clear : Statement := ⟨info,.StorageDead 1⟩
+  let branch : BasicBlock := ⟨if kill then #[clear] else #[],⟨info,next⟩,false⟩
+  let done : BasicBlock := ⟨#[],⟨info,.Return⟩,false⟩
+  let blocks := (m.body.basicBlocks.set! 1 branch).push done
+  Projection.finalUse {m with body := {m.body with basicBlocks := blocks}} 0 1 (some 1)
+
+example : lastRead (.Goto 1 #[]) = some () := by decide +kernel
+example : lastRead (.FalseEdge 2 2) = some () := by decide +kernel
+example : lastRead (.FalseEdge 2 0) = none := by decide +kernel
+example : lastRead (.FalseUnwind 2 (.Cleanup 0)) = none := by decide +kernel
+example : lastRead (.FalseUnwind 2 (.Cleanup 0)) true = some () := by decide +kernel
+example : lastRead (.Goto 3 #[]) = none := by decide +kernel
+
+private def loanOfSecond : StatementKind :=
+  .Assign ⟨3,#[]⟩ (.Ref .Erased (.Mut .Default) ⟨2,#[]⟩)
+
+example : (localValue (assigned []) 2).isSome := by decide +kernel
+example : (localValue (assigned []) 1).isNone := by decide +kernel
+example : (localValue (assigned [.Assign ⟨2,#[]⟩ (.Use (.Copy ⟨1,#[]⟩) .No)]) 2).isNone :=
+  by decide +kernel
+example : (localValue (assigned [loanOfSecond]) 2).isNone := by decide +kernel
+example : (localValue (assigned [loanOfSecond]) 2 true).isSome := by decide +kernel
+example : (localValue (assigned [.Assign ⟨4,#[]⟩ (.RawPtr .Mut ⟨2,#[]⟩)]) 2 true).isNone :=
+  by decide +kernel
+example : (localValue (assigned [loanOfSecond,.Assign ⟨1,#[]⟩ (.Use (.Copy ⟨2,#[]⟩) .No)])
+    2 true).isNone := by decide +kernel
+
 def splitMir : Rust.MIR.Function :=
   let take (i : Nat) : Statement :=
     ⟨info,.Assign ⟨i + 2,#[]⟩ (.Ref .Erased (.Mut .Default) ⟨1,#[.Deref,.Field i 0]⟩)⟩
@@ -293,7 +333,7 @@ theorem safeTarget (crate : Rust.MIR.Crate) (idx callee : Nat) (f : Function)
     · exact ⟨[.giveBack 1],[],rfl,exit,by simp,by
         intro i u mem
         simp [Step.events] at mem
-        exact mem.1.symm ▸ bound,by simp,rfl,fun _ _ => by rw [arity]; rfl⟩
+        exact mem.1.symm ▸ bound,by simp,by with_unfolding_all rfl,fun _ _ => by rw [arity]; rfl⟩
   · let o : Origin := ⟨some (.input (0,[])),[],true⟩
     have lifetime : Outlives (contract callee).regions 0 1 := .declared rfl
     unfold Flow.initial
@@ -384,6 +424,33 @@ private def putField := Step.borrowField fieldLoan .left [.left]
 
 private def fieldSrc :=
   borrowSource #[replaceField] 0 (fun _ _ => ⟨True,True⟩) (fun _ => False)
+
+-- A shared reborrow through a program or thread constant may outlive
+-- its binding. The original lifetime and every enclosing loan survive.
+private def constantParent (root : Root) (keys : List Nat := []) : Environment where
+  active _ := none
+  lookup t := if t == (0,[]) then some ⟨some root,keys,true⟩ else none
+
+private def afterRebind (root : Root) :=
+  expire (issue (constantParent root [7]) fieldLoan false) fieldLoan.key
+
+example : ((afterRebind .static).origins 1).map Origin.keys = some [7] := by decide +kernel
+example : ((afterRebind .thread).origins 1).bind Origin.root = some .thread := by decide +kernel
+example : ((afterRebind .thread).origins 1).map Origin.valid = some true := by decide +kernel
+example : ((expire (afterRebind .static) 7).origins 1).map Origin.valid = some false := by decide +kernel
+example : ((afterRebind (.input (0,[]))).origins 1).map Origin.valid = some false := by decide +kernel
+example : (originOf (constantParent .fresh) fieldLoan).keys = [1] := by decide +kernel
+example : (originOf (constantParent .static) {fieldLoan with mutable := true}).keys = [1] :=
+  by decide +kernel
+example : (originOf (constantParent .static) {fieldLoan with path := []}).keys = [1] :=
+  by decide +kernel
+example : ¬ EscapesAt fieldSrc 2 (expire (issue (constantParent .thread) fieldLoan false) 1)
+    (1,[]) := by
+  rintro ⟨o,r,h,_,eq,_,bad,_⟩
+  have read : some (Origin.mk (some .thread) [] true) = some o := h
+  cases read
+  cases eq
+  exact bad
 
 private def fieldFn := (linkedFunction #[replaceField] 0).get (by decide +kernel)
 
@@ -945,7 +1012,7 @@ theorem shared_covered : LinkedCrateCoverage #[shared] facts := by
   have atChild : issued.lookup (2,[]) = some child := by
     change some (originOf (Flow.initial src f) take) = some child
     have fields : src.fields 0 = [(field 0,true)] := by decide +kernel
-    simp [originOf,take,get,parents,dereferences,field,Flow.initial,initialAt,arity,
+    simp [originOf,loanKeys,take,get,parents,dereferences,field,Flow.initial,initialAt,arity,
       Source.kind,fields, child,arg]
   have ready : Ready issued child := by
     refine ⟨rfl,?_⟩
@@ -965,7 +1032,7 @@ theorem shared_covered : LinkedCrateCoverage #[shared] facts := by
     · intro _ _; rw [arity]; rfl
   · change Follows src f (Flow.initial src f) steps
     refine ⟨⟨rfl,by decide,rfl,⟨?_,trivial⟩,trivial⟩,?_,⟨arity.symm,?_⟩,trivial⟩
-    · refine ⟨⟨some arg,[],true⟩,true,?_,⟨rfl,by simp⟩,argKind,fun _ => rfl⟩
+    · refine ⟨⟨some arg,[],true⟩,true,?_,⟨rfl,by simp⟩,Source.accessKind_of_kind argKind,fun _ => rfl⟩
       change (Flow.initial src f).lookup (0,field 0) = _
       simp [Flow.initial,initialAt,arity,argKind,arg]
     · refine ⟨?_,.inl (by decide),.inl (by decide),?_,?_,by simp [pack]⟩
@@ -1004,3 +1071,53 @@ theorem shared_covered : LinkedCrateCoverage #[shared] facts := by
     | _ + 3 => trivial
 
 end Tests.Rust.Routes.Wrapper
+
+namespace Tests.Rust.Routes.Projected
+
+open Rust.Borrow Rust.Borrow.Flow Rust.Borrow.Places
+open Rust.Coverage.Origins
+open Rattle.Typing (Side)
+
+private def receiver : Loan := ⟨0,1,4,field 0,true⟩
+
+private def view (p : Path) : Route :=
+  ⟨[⟨(1,[]),true⟩],(2,[]),[((1,[]),(2,[])),
+    ((1,.behind :: (field 1 ++ field 0)),(2,.behind :: field 0))],
+    [((1,[]),.views ⟨[((2,[]),p)],none⟩)],[],[],none⟩
+
+private def returned := view (field 1)
+
+private def places (different := false) : Source := {
+  accesses := fun _ _ => none
+  permissions := fun _ _ => ⟨True,True⟩
+  outlivesResult := fun _ => False
+  reference := fun i => if i == 1 || i == 2 then some true else none
+  fields := fun
+    | 0 => [(field 0 ++ field 1 ++ field 0,false)]
+    | 1 => [(.behind :: (field 1 ++ field 0),false)]
+    | 2 => [(.behind :: field 0,false)]
+    | _ => []
+  regions := {region := fun (i,_) => if different && i == 2 then some 1 else none} }
+
+private def permits (step : Step) (r := returned) (different := false)
+    (intervening : List Step := []) : Bool :=
+  let src := places different
+  let first := Flow.update (initialAt src 0) step
+  let after := Flow.update (intervening.foldl Flow.update first) (.route r)
+  ownerPath after 2 0 == field 0 ++ field 1 &&
+    (localStore src after (2,[.behind])).isSome
+
+example : permits (.borrow receiver) := by decide +kernel
+example : permits (.reserve receiver) (intervening := [.activate receiver]) := by decide +kernel
+example : !permits (.reserve receiver) := by decide +kernel
+example : !permits (.borrowParts receiver (field 1) []) := by decide +kernel
+example : !permits (.borrow receiver) (intervening := [.write 1 []]) := by decide +kernel
+example : !permits (.borrow receiver) (intervening := [.finish 0 4]) := by decide +kernel
+example : !permits (.borrow receiver) (different := true) := by decide +kernel
+example : !permits (.borrow receiver) (r := view (field 0)) := by decide +kernel
+example : !permits (.borrow receiver) (r := view [.behind]) := by decide +kernel
+example : !permits (.borrow receiver) (r := ⟨returned.arguments,returned.dest,returned.links,[],[],[],none⟩) := by decide +kernel
+example : !permits (.borrow receiver) (r :=
+    ⟨[⟨(1,[]),false⟩],returned.dest,returned.links,returned.requires,[],[],none⟩) := by decide +kernel
+
+end Tests.Rust.Routes.Projected

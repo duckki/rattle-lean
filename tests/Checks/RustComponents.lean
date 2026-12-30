@@ -58,7 +58,7 @@ private theorem ready (e : Environment) (s : Slot) : Ready e (input s) :=
 private theorem via {mir f} {s : Slot} (bound : s.1 < (Function.parameters f).length)
     (kind : (src mir).kind s = some false)
     : ViaSlot (src mir) (Flow.initial (src mir) f) s false := by
-  refine ⟨input s,false,?_,ready _ _,kind,id⟩
+  refine ⟨input s,false,?_,ready _ _,Source.accessKind_of_kind kind,id⟩
   simp [Flow.initial,initialAt,bound,kind,input]
 
 private theorem one {mir : Rust.MIR.Function} {f : Function} (r : Route) (n : Nat)
@@ -81,7 +81,7 @@ private theorem one {mir : Rust.MIR.Function} {f : Function} (r : Route) (n : Na
     f,
     present,
     single [.route r,.giveBack n],
-    single_checks ?_ ⟨transfer,escape,trivial⟩ ?_
+    single_checks ?_ ⟨joint_of_open rfl (transfer) CompatibleStorage.idle,escape,trivial⟩ ?_
   ⟩
   · refine ⟨fun i => i = 0,rfl,?_⟩
     rintro _ rfl
@@ -177,11 +177,12 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
   · refine ⟨?_,.inl (by simp),.inl (by simp),?_,?_,by simp⟩
     · intro op h
       obtain rfl := List.mem_singleton.mp h
+      rw [Moving,ite_eq_right (by decide)]
       unfold OperandOk
       rw [ite_eq_left (by simp [Source.contains,param])]
       refine ⟨trivial,?_⟩
       intro item h
-      simp [Source.components,param,arg,Under] at h
+      simp [Source.observed,Route.unread,Source.components,param,arg,Under] at h
       subst item
       exact ⟨via (by simp [args]) param,fun _ _ => rfl⟩
     · intro item h
@@ -197,7 +198,7 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
       obtain ⟨rfl,rfl⟩ := h
       refine ⟨⟨_,.head _,by decide⟩,by simp [Under],input (0,[]),false,?_,ready _ _,param,kind,trivial,by simp⟩
       simp [Flow.initial,initialAt,args,Source.kind,param,input]
-  · refine ⟨args.symm,?_⟩
+  · refine joint_of_open rfl (⟨args.symm,?_⟩) CompatibleStorage.idle
     intro q m h
     have hs : (q,m) ∈ (src mir).fields 1 := by
       cases q with
@@ -206,7 +207,7 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
     rw [fields] at hs
     simp at hs
     rcases hs with ⟨rfl,rfl⟩ | ⟨q,hq,rfl,rfl⟩
-    · rw [ite_eq_right (by simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,Flow.initial,initialAt])]
+    · rw [ite_eq_right (by simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,Flow.initial,initialAt,Environment.inactive])]
       refine ⟨
         input (0,[]),
         .input (0,[]),?_,
@@ -215,11 +216,14 @@ private theorem inject (mir : Rust.MIR.Function) (p : Path) (rest : List Path)
         by simp [Root.Within,args],?_,
         by
           simp [WithinRegion,Flow.update,writeThrough,installedFrom,guard,failure,view,
-            route, transferBounds,Route.views,Flow.initial,initialAt]
+            route,Route.liveSources,joinedBounds,Route.otherInputs,transferBounds,Route.views,Flow.initial,initialAt]
           trivial
       ⟩
-      · simp [Flow.update,writeThrough,installedFrom,guard,failure,view,route,
-          Flow.initial,initialAt,args,Source.kind, param, input]
+      · simp only [Flow.update,writeThrough,Flow.initial,replacedKeys.initial,Origin.rebind_empty,
+          changedOwner.initial,refresh.unchanged]
+        simp [installedFrom,guard,failure,view,route,Route.liveSources,
+          routedOrigin.eq_map,joinedOrigin,Route.otherInputs,Origin.protect,
+          initialAt,args,Source.kind,param,input]
       · change 0 < mir.body.argumentCount
         omega
     · obtain ⟨diff,optional⟩ := inactive q hq
@@ -475,10 +479,12 @@ example (f : Function) (arity : f.parameters.length = 2)
   simp at h
   rcases h with rfl | rfl
   · refine ⟨⟨input (0,[]),false,?_,ready _ _,rfl,id⟩,by simp⟩
-    change (Flow.initial (src array) f).lookup (0,[]) = _
-    simp [Flow.initial,initialAt,arity,input]; exact .inl rfl
+    change joinedOrigin (Flow.initial (src array) f) pair (0,[]) (2,elementSlot 0) = _
+    rw [joinedOrigin,show pair.otherInputs (0,[]) (2,elementSlot 0) = [] by decide +kernel]
+    simp [Flow.initial,initialAt,arity,input]; exact .inl (.inl rfl)
   · refine ⟨⟨input (1,[]),false,?_,ready _ _,rfl,id⟩,by simp⟩
-    change (Flow.initial (src array) f).lookup (1,[]) = _
-    simp [Flow.initial,initialAt,arity,input]; exact .inl rfl
+    change joinedOrigin (Flow.initial (src array) f) pair (1,[]) (2,elementSlot 1) = _
+    rw [joinedOrigin,show pair.otherInputs (1,[]) (2,elementSlot 1) = [] by decide +kernel]
+    simp [Flow.initial,initialAt,arity,input]; exact .inl (.inl rfl)
 
 end Tests.Rust.Components

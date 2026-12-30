@@ -1,7 +1,7 @@
 -- Local: Ownership transfer for typed exchanges, with a contract for unresolved calls.
 module
 
-public import Rust.Typing.References.Exchange
+public import Rust.Logic.Typing.References.Exchange
 public import Rust.Proofs.Compatibility.Instructions.Ownership
 public import Rust.Proofs.Compatibility.References.Safety
 public import Rust.Proofs.Compatibility.References.Bounds

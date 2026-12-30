@@ -1,3 +1,4 @@
+# Local: Driver for the Lean projection scanner.
 """Run the Lean projection scanner on pinned captures and rank outstanding contracts."""
 
 import argparse

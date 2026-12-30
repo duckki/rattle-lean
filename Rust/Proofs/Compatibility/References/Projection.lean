@@ -47,7 +47,7 @@ theorem Projection.locate (h : Projection F i place path c off)
       refine ⟨?_,fun _ => rfl⟩
       intro k
       simp [with_place,Denotation.read,ptr,as_pointer,target, Language.bind,offset_by]
-  | @fieldOf place path parent start n shape fields part types c _ layout shapeEq fieldsEq partEq typesEq ty ih
+  | @member place path parent start tag n shape fields part variants types c _ layout shapeEq fieldsEq partEq typesEq variant ty ih
     =>
       refine ⟨?_,ih.align⟩
       intro k
@@ -56,7 +56,7 @@ theorem Projection.locate (h : Projection F i place path c off)
       change (match layout_of D parent with | some l => _ | none => _) = _
       unfold HasLayout at layout
       rw [layout]
-      simp [context_for,shapeEq,fieldsEq,partEq,typesEq,ty,Language.bind,offset_by,
+      simp [context_for,shapeEq,fieldsEq,partEq,typesEq,variant,ty,Language.bind,offset_by,
         Nat.add_assoc]
 
 theorem Projection.relative {start : Nat} (h : Projection F i place path c off)

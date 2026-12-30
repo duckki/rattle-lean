@@ -1,10 +1,32 @@
 -- Local: Slice index identity, disjoint loans and reference updates in the borrow projection.
 module
 
+public import Rust.Logic.BorrowSafety.Indices
 public import Rust.Proofs.BorrowSafety.Places
 public import Rust.Translation.Projection.Routes
 
 @[expose] public section
+namespace Rust.Borrow.Slice
+
+theorem slot_eq {front back i m n : Nat} {side : Bool}
+    (ok : fixed front back i m side) (bound : m ≤ n)
+    (valid : if side then 0 < i ∧ i ≤ n else i < n) :
+    slot front back n (if side then n-i else i) = position front back i side := by
+  cases side <;> simp [slot,position,fixed] at ok valid ⊢ <;> split <;> omega
+
+/-- Coincident addresses cannot be assigned disjoint loans, even
+    when the offsets use opposite directions and different bounds. -/
+theorem coincident {front back i j m k n : Nat} {a b : Bool}
+    (u : fixed front back i m a) (v : fixed front back j k b)
+    (p : m ≤ n) (q : k ≤ n)
+    (x : if a then 0 < i ∧ i ≤ n else i < n)
+    (y : if b then 0 < j ∧ j ≤ n else j < n)
+    (same : (if a then n-i else i) = (if b then n-j else j)) :
+    position front back i a = position front back j b := by
+  rw [← slot_eq u p x,← slot_eq v q y,same]
+
+end Rust.Borrow.Slice
+
 namespace Rust.Translation.SliceIndices
 open Borrow Borrow.Places Borrow.Flow
 
@@ -48,6 +70,41 @@ theorem pattern_apart {front back i j mi mj n a b : Nat}
   split at right <;> simp [failure] at right
   split at right <;> simp at right
   omega
+
+theorem constant_position {front back i mi n a : Nat} {e : Bool}
+    (selected : (pattern front back).constant i mi e = some a) (len : mi ≤ n) :
+    if e then 0 < i ∧ i ≤ back ∧ i ≤ n ∧ a = front + (i - 1)
+    else i < front ∧ i < n ∧ a = i := by
+  cases e <;> simp [constant,guard] at selected ⊢ <;>
+    split at selected <;> simp [failure] at selected <;>
+    split at selected <;> simp at selected <;> omega
+
+/-- Every point within the residual interval is distinct from each
+    named position, for all lengths satisfying the point's own test. -/
+theorem residual_apart {back side : Bool} {count i m a lo hi j n : Nat}
+    (part : residual back count lo hi)
+    (selected : (positions back count).elements.constant i m side = some a)
+    (bound : m ≤ n) (left : lo ≤ j) (right : j + hi < n) :
+    (if side then n-i else i) ≠ j := by
+  cases back <;> cases side <;> simp [residual,elements] at part selected ⊢ <;>
+    have facts := constant_position selected bound <;> simp at facts <;> omega
+
+/-- The source slots agree exactly when the two indices select the
+    same element. The minimum lengths may come from different tests. -/
+theorem constant_eq_iff {front back i j mi mj n a b : Nat} {e f : Bool}
+    (left : (pattern front back).constant i mi e = some a)
+    (right : (pattern front back).constant j mj f = some b)
+    (li : mi ≤ n) (lj : mj ≤ n) :
+    a = b ↔ (if e then n - i else i) = (if f then n - j else j) := by
+  have ha := constant_position left li
+  have hb := constant_position right lj
+  cases e <;> cases f <;> simp at ha hb ⊢
+  · omega
+  · have apart := pattern_apart left right li
+    omega
+  · have apart := pattern_apart right left lj
+    omega
+  · omega
 
 private theorem codes {i j : Nat} (p q : Path)
     (h

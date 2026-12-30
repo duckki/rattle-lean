@@ -1,7 +1,7 @@
 -- Local: Interpret typed pointer loads by opening the existing Rattle input holder.
 module
 
-public import Rust.Typing.References.Nested
+public import Rust.Logic.Typing.References.Nested
 public import Rust.Proofs.Compatibility.Instructions.Ownership
 public import Rust.Proofs.Compatibility.References.Safety
 
@@ -39,7 +39,7 @@ private theorem CellReturn.run (typed : CellReturn F i off events code)
       rw [zero] at post
       apply Instructions.body_sound
       exact Instructions.body_return (op := .copy i) read (post ptr)
-  | project field dest =>
+  | address _ field dest =>
       rw [show ReferenceCell C D slot p ∗ P (.ptr p) ∗ carry
         = P (.ptr p) ∗ (ReferenceCell C D slot p ∗ carry) by ac_rfl]
       apply with_owned_fact (fits p ptr)
@@ -105,5 +105,60 @@ theorem CellInput.safe (input : CellInput Z s around f i off P)
   apply typed.run (m := claims) rfl located input.fits
   intro p valid view bank owns
   exact ⟨result.symm ▸ valid,input.result slot p view bank owns⟩
+
+theorem LoadBind.run {j c tail} {accept : Value → Prop} {exclusive : Bool}
+    (load : LoadBind F i c j tail code)
+    (machine : L.machine_state = machine_state C claims)
+    (read : l i = some (.ptr p)) (typed : ∀ v, accept v → HasType D c v)
+    (next : ∀ (l' : Locals) v, l' j = some v → accept v →
+      Triple L claim (ReferentAs C D c accept exclusive (.ptr p) ∗ carry)
+        (run_body (context_for F) F.locals tail l') Q) :
+    Triple L claim (ReferentAs C D c accept exclusive (.ptr p) ∗ carry)
+      (run_body (context_for F) F.locals code l) Q := by
+  cases load with
+  | @read ty t _ _ concrete layout scratch dest =>
+    have base := (Projection.base (F := F) (i := i) concrete).locate read
+    rw [show offset_by p 0 = p by cases p <;> simp [offset_by]] at base
+    rw [run_body]
+    simp only [late_method,is_some,reserving]
+    apply bind_when ((Read.load_as typed machine base layout scratch).sound)
+    rintro _ ⟨v,h,rfl⟩
+    have put : (run_statement (context_for F) F.locals (.assign j (.operand (.copy t)))
+        (Denotation.update l t v)).raw.out.1 =
+        .ret (.normally (Denotation.update (Denotation.update l t v) j v)) :=
+      assign_value dest (typed v h)
+        (by simp [evaluate,Denotation.read,Denotation.update,eqb]) (fun _ => rfl)
+    change Triple _ _ _ (run_body _ _ (.assign j (.operand (.copy t)) ⨾ tail)
+      (Denotation.update l t v)) _
+    rw [run_body]
+    simp only [late_method,is_some,reserving,bind_return put,and_then]
+    exact next _ v (by simp [Denotation.update,eqb]) h
+
+theorem IndirectInput.safe (input : IndirectInput Z s around f i)
+    (param : i < f.parameters.length)
+    (source : local_type Z.typing.frame i = some (.scalar .non_null))
+    (typed : Indirect Z.typing.frame i events f.body)
+    : Safe laws s around goal (.about .to_go_on (.before_body f.body .in_function)) := by
+  apply reference_body input.frame param source input.holder
+  intro l value located pointer _
+  obtain ⟨slot,rfl⟩ := pointer_of_non_null pointer
+  rw [NestedReference.frame]
+  apply unpack
+  intro p
+  generalize f.body = code at typed ⊢
+  cases typed with
+  | read first second =>
+    apply first.run (accept := fun v => HasType D (.scalar .non_null) v ∧ v = .ptr p)
+      (claims := claims) rfl located (fun _ h => h.1)
+    rintro l' _ read ⟨_,rfl⟩
+    let R := Readable C D Z.typing.frame.result (.ptr p)
+    let A := ReferenceCell C D slot p
+    erw [show A ∗ R ∗ Z.typing.carried = R ∗ (A ∗ Z.typing.carried) by ac_rfl]
+    apply second.run (claims := claims) rfl read (fun _ h => h)
+    intro l'' v dest valid
+    erw [show R ∗ (A ∗ Z.typing.carried) = A ∗ R ∗ Z.typing.carried by ac_rfl]
+    apply Instructions.body_sound
+    apply Instructions.body_return (op := .copy _) dest
+    exact fun view bank owns => ⟨valid,input.result slot p v valid view bank owns⟩
 
 end Rust.References

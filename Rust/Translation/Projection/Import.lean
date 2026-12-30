@@ -130,8 +130,10 @@ def OpenItem.checkRepeats (f : OpenItem) (args : BorrowArgs) (src : Rust.MIR.Fun
     : Result (Array Rust.MIR.Ty) := do
   let mut counts := Array.replicate f.constants.size (none : Option Nat)
   let mut used := false
-  for b in f.body.basicBlocks do
-    for s in b.statements do
+  -- Walk the underlying lists in order. Indexed Array iteration
+  -- makes the kernel traverse the preceding blocks at each step.
+  for b in f.body.basicBlocks.toList do
+    for s in b.statements.toList do
       let .Assign p (.Repeat _ i) := s.kind | continue
       let some table := f.repeatLengths? | throw "missing repeat length table"
       unless table.size == counts.size do
@@ -178,7 +180,33 @@ def recursiveReference (types : Array Rust.MIR.Ty) (index pointee : Nat) : Bool 
       pending := (children ++ rest).eraseDups.filter (fun i => !seen.contains i)
     return false
 
-def OpenItem.borrowTypes (f : OpenItem) (args : BorrowArgs := {})
+/-- A copyable, zero-sized marker for a shared reference can carry the
+    lender of a raw pointer to the same element type. Check every record
+    that uses that marker slot so a sibling in one record cannot change
+    the treatment of an unrelated record. The slot grants no access to
+    raw memory. The provider must justify transfers at the call boundary. -/
+def OpenItem.sharedRangeMarker (f : OpenItem) (marker payload : Nat) : Bool := Id.run do
+  unless f.types[marker]?.bind (·.copyable?) == some true && !f.body.locals.toList.contains marker do
+    return false
+  let some (.ref .Not elem) := f.types[payload]?.bind (·.shape?) | return false
+  let mut paired := false
+  for t in f.types do
+    match t.shape? with
+    | some (.aggregate kind fields) =>
+      unless fields.contains marker do continue
+      let .adt _ [n] := kind | return false
+      let matchesPtr := fun (i : Nat) => f.types[i]?.bind (·.shape?) == some (.raw .Not elem)
+      unless fields.length == n && fields.count marker == 1 &&
+          fields.countP matchesPtr == 1 do return false
+      paired := true
+    | some (.borrowUnion fields) => if fields.contains marker then return false
+    | some (.boxed i) | some (.ref _ i) | some (.raw _ i) | some (.array i _)
+    | some (.arrayParam i _) | some (.slice i) | some (.maybeUninit i) =>
+      if i == marker then return false
+    | _ => pure ()
+  return paired
+
+def OpenItem.borrowTable (f : OpenItem) (args : BorrowArgs := {})
     : Result (Array Rust.MIR.Ty) := do
   let table ←
     f.types.mapIdxM
@@ -191,11 +219,37 @@ def OpenItem.borrowTypes (f : OpenItem) (args : BorrowArgs := {})
         return result
   for ty in args.extra do
     checkBorrowShape ty f.types args.extra.size
-  let types := table ++ args.extra
+  return table ++ args.extra
+
+def OpenItem.withBorrowTypes (f : OpenItem) (types : Array Rust.MIR.Ty) : Rust.MIR.Function :=
+  {name := f.name, parameters := 0, types, body := f.body}
+
+def mapWithHidden {α β : Type} (source : Array TypeRef) (xs : Array α)
+    (visit : Nat → α → Option Nat → β) :=
+  let markers := source.toList.map (·.hidden?) ++ List.replicate (xs.size - source.size) none
+  ((xs.toList.zip markers).zipIdx.map fun ((x,m),i) => visit i x m).toArray
+
+/-- Pairing markers in one pass preserves all indexed lookups, including
+    missing markers and additional types supplied by the caller. -/
+theorem mapWithHidden_eq {α β : Type} (source : Array TypeRef) (xs : Array α)
+    (visit : Nat → α → Option Nat → β) :
+    mapWithHidden source xs visit = xs.mapIdx (fun i x => visit i x (source[i]?.bind (·.hidden?))) := by
+  have len : xs.size ≤ source.size + (xs.size - source.size) := by omega
+  apply Array.ext
+  · simp [mapWithHidden, Nat.min_eq_left len]
+  · intro k h h'
+    simp only [Array.size_mapIdx] at h'
+    by_cases hk : k < source.size
+    · simp [mapWithHidden, hk, List.getElem_append_left, getElem?_pos]
+    · simp [mapWithHidden, hk, List.getElem_append_right, getElem?_neg, Nat.le_of_not_lt hk]
+
+/-- Keep the hidden marker paired with its type during the traversal.
+    Lookup by index is still needed when following nested components.
+    Added types beyond the source table have no hidden marker. -/
+def OpenItem.markFamilies (f : OpenItem) (types : Array Rust.MIR.Ty) : Array Rust.MIR.Ty :=
   -- Traverse hidden edges before erasing any marker. A payload with
   -- possible loans is an indivisible family, including nested markers.
-  let src : Rust.MIR.Function :=
-    { name := f.name, parameters := 0, types, body := f.body }
+  let src := f.withBorrowTypes types
   let hidden := fun i => f.types[i]?.bind (·.hidden?)
   -- Keep the compiler's MaybeUninit payload path when the body
   -- reaches that storage through a pointer (e.g. Box::new_uninit).
@@ -205,54 +259,62 @@ def OpenItem.borrowTypes (f : OpenItem) (args : BorrowArgs := {})
         match ty with
         | .raw _ t => some t
         | _ => none
-  let projected :=
-    types.mapIdx
-      fun i ty =>
-        if let .borrowUnion fields := ty then
-          if fields.all (fun j => ownedOnly src j hidden)
-              || (shape src types.size i).isSome then
-            ty
-          else
-            .borrowFamily
-        else
-          let payload :=
-            match ty with
-            | .maybeUninit j => if exposed.contains i then none else some j
-            | _ => hidden i
-          if payload.any (fun j => !ownedOnly src j hidden) then
-            match ty, payload with
-            | .unit, _ => .borrowMarker
-            | .boxed e, some a => .borrowAllocated e a
-            | _, _ => .borrowFamily
-          else
-            ty
+  mapWithHidden f.types types fun i ty mark =>
+    if let .borrowUnion fields := ty then
+      if fields.all (fun j => ownedOnly src j hidden)
+          || (shape src types.size i).isSome then
+        ty
+      else
+        .borrowFamily
+    else
+      let payload :=
+        match ty with
+        | .maybeUninit j => if exposed.contains i then none else some j
+        | _ => mark
+      if payload.any (fun j => !ownedOnly src j hidden) then
+        match ty, payload with
+        | .unit, some j => if f.sharedRangeMarker i j then .borrowShared else .borrowMarker
+        | .boxed e, some a => .borrowAllocated e a
+        | _, _ => .borrowFamily
+      else
+        ty
+
+def OpenItem.finishTypes (f : OpenItem) (args : BorrowArgs) (projected : Array Rust.MIR.Ty) :
+    Result (Array Rust.MIR.Ty) := do
   let mut bounded := projected
   -- The finite box layouts cover specific recursive shapes. When a cycle
   -- has no such layout, retain the owning box as a whole family.
-  let refsBounded := bounded
-  let basis := {src with types := refsBounded}
-  for ty in refsBounded, i in [:refsBounded.size] do
+  let basis := f.withBorrowTypes projected
+  for ty in projected, i in [:projected.size] do
     if let .boxed t := ty then
-      if recursiveReference refsBounded i t
-          && (shape basis refsBounded.size i).isNone then
+      if recursiveReference projected i t
+          && (shape basis projected.size i).isNone then
         bounded := bounded.set! i .borrowFamily
-  f.checkRepeats args {src with types := bounded}
+  f.checkRepeats args {basis with types := bounded}
+
+def OpenItem.borrowTypes (f : OpenItem) (args : BorrowArgs := {})
+    : Result (Array Rust.MIR.Ty) := do
+  let types ← f.borrowTable args
+  f.finishTypes args (f.markFamilies types)
 
 /-- Read the compiler's type indices without changing any part of the MIR body.
     Function IDs in call summaries refer to this compiler session. -/
 def OpenItem.borrowFunction (f : OpenItem) (args : BorrowArgs := {})
     : Result Rust.MIR.Function := do
   let types ← (f.borrowTypes args).mapError fun e => s!"{f.name}: {e}"
-  return { name := f.name, parameters := 0, types, body := f.body }
+  return f.withBorrowTypes types
 
 /-- Attach compiler evidence for immutable allocations and library calls. Both kinds of
     indices belong to this item. An explicit call contract takes precedence. -/
 def OpenItem.borrowInfo (f : OpenItem) (info : BorrowInfo := {}) : BorrowInfo :=
   {
     info with
+      staticDomain := match f.clauseConflict? with
+        | none => info.staticDomain
+        | some (clauses,keys) => ⟨List.range clauses.size,[keys.toList]⟩
       inferActivations :=
         info.inferActivations
-        || f.body.basicBlocks.any
+        || f.body.basicBlocks.toList.any
             (fun block =>
               block.statements.any
                 (fun stmt =>

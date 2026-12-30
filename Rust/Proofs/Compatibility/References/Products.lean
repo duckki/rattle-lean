@@ -1,7 +1,7 @@
 -- Local: derive the byte representation of products from the layouts of their fields.
 module
 
-public import Rust.Typing.References.Contracts
+public import Rust.Logic.Typing.References.Contracts
 public import Rust.Proofs.Compatibility.References.Scalars
 
 @[expose] public section
@@ -64,7 +64,7 @@ private theorem field_bytes (f : Field) (xs rest : Bytes) (i : Nat)
   rw [overwrite,inside]
   simp [field_range,range]
 
-private theorem fields_roundtrip {fs : List Field} {vs : Values} {bytes : Bytes}
+theorem fields_roundtrip {fs : List Field} {vs : Values} {bytes : Bytes}
     (fields : ∀ f ∈ fs, RoundTrip f.layout) (separate : fs.Pairwise Disjoint)
     (enc : encode_fields 0 fs vs = some bytes) (nans : Nat)
     : ∃ xs,

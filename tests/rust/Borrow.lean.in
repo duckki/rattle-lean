@@ -166,5 +166,5 @@ example : Verified RustMir.source[28] := ok_safe
 -- rustc materializes the first dereference before reading the second.
 open Rust.Translation in
 example : routesAt RustMir.source[23] {} 0 =
-    some [(0,⟨[⟨(0,[.behind]),false⟩],(2,[]),[((0,[.behind]),(2,[]))],[],[],[]⟩)] :=
+    some [(0,⟨[⟨(0,[.behind]),false⟩],(2,[]),[((0,[.behind]),(2,[]))],[],[],[],none⟩)] :=
   by decide +kernel

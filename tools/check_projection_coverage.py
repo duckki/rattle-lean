@@ -1,3 +1,4 @@
+# Local: Regression checks for projection profiles.
 """Check the pinned MIR corpus across the four projection profiles."""
 
 import argparse

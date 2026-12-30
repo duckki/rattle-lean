@@ -80,7 +80,7 @@ private theorem follows
       exact rfl
     · intro dst h
       obtain rfl := List.mem_singleton.mp h
-      exact ⟨by decide,rfl,by decide,by decide,by intro h; contradiction,by decide⟩
+      exact ⟨by decide,rfl,by decide,.inl (by decide),by intro h; contradiction,by decide⟩
   · intro p m kind
     cases p with
     | cons => contradiction
