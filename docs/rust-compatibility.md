@@ -395,6 +395,27 @@ connect the translated types to Rattle's memory operations.
 | `ValidInputs` | Parameter types describe the caller's obligations | Interpret the actual arguments as holders. Dereferencing a reference cell requires its initialized bytes and the ownership of the stored reference. |
 | `SoundCalls` | Resolved callee and instantiated signature | Justify the callee's resource contract. Ownership-changing calls also need the relation between the input resources and each outcome. A signature does not identify which reference is returned or which cell is overwritten. |
 
+The [open exporter](../tools/mir-export/src/main.rs) reads instance MIR.
+Its fields need to be distinguished from information available elsewhere
+in rustc.
+
+| Evidence | Where it comes from in the current pipeline |
+|---|---|
+| Places, operand modes, executable edges, and drop sites | The runtime body supplies the surviving operations. Lean checks the translated frame, paths, and control flow. A fact about a move or loan erased before export needs separate justification. |
+| `Copy`, binding mutability, and assignments to reused storage | The exporter queries `Copy` and records local mutability. `--binding-storage` can correlate assignments and bindings from earlier drop-elaborated MIR with runtime slots. Missing or ambiguous matches give no additional permission. [Type queries](../tools/mir-export/src/open.rs) · [Binding recovery](../tools/mir-export/src/bindings.rs) |
+| Inferred regions, outlives bounds, and activation sites | Rust computes these during borrow checking. The runtime wire has no full region solution. The exporter can record a result-lifetime hint from a signature, and the projection can recover some activations from retained two-phase borrows and call operands. Other bounds and activations remain explicit evidence. [Region inference](https://rustc-dev-guide.rust-lang.org/borrow-check/region-inference.html) · [Signature hint](../tools/mir-export/src/open.rs) · [Projection rules](../Rust/Translation/Projection/Routes.lean) |
+| Source rows and loan ends | The projection fixes the source rows. A replay using `--source-rows` checks a supplied table and relies on the driver for its correspondence to the input MIR. `BorrowSafe` checks a separate witness for the placement of loan ends against those rows on all finite prefixes. [Replay tool](../tools/replay_rust_corpus.py) · [Borrow rules](../Rust/Logic/BorrowSafety/Function.lean) |
+| Result origin, installed values, or storage granted by a provider | The instantiated signature constrains the shape and lifetimes. These stronger relationships appear as explicit call effects and resource requirements. A linked proof must establish them for the callee's implementation. [Site obligations](../Rust/Translation/Projection/Obligations.lean) · [Linking](#linking-and-execution) |
+
+Start with the typed MIR and reconstruct any witness that Lean can check
+from it. For example, the guard regression below uses the captured `Ref`,
+`Move`, and `Drop` instructions and infers a loan schedule from the uses.
+An erased region cannot name a particular source lifetime. If a witness
+depends on that relationship, its proof needs a constraint that survives
+in the input or an explicit interface bound. A proof about the lowered
+body can choose any coherent loan schedule. An implication from rustc
+acceptance also has to justify the projected source requirements.
+
 [`memory_type_soundness`](../Rust/Proofs/Compatibility/Boundary.lean)
 specializes the main theorem further when a typed return and recovery
 of the empty ledger suffice. Two inputs replace the general contracts.
@@ -432,6 +453,111 @@ after the call must justify that stronger behavior separately. The
 signature table omits ownership-changing returns. Those require
 [explicit effect contracts](#calls-that-change-ownership). A typed Rattle
 pointer result alone gives no permission to dereference it.
+
+### Borrow Calculus comparison cases
+
+The Borrow Calculus artifact reports that Charon-BC accepts all three
+cases below. We checked the compiler outcomes with Rust 1.100.1. Of the
+four compiled variants, only the edition 2024 guard produces a runtime
+capture for our importer. [Published comparison](https://github.com/AeneasVerif/charon-borrow-checker/blob/163935518103d91a05fc38cb2ab36c2c56d86f29/docs/borrow-check-evaluation.md#sound-3)
+
+| Case | Rust 1.100.1 outcome | What it tests |
+|---|---|---|
+| `lifetimes/refcell-in-tail-expr.rs` | Edition 2021 rejects with E0597. Edition 2024 accepts. | A model must identify which values still carry a live guard at scope exit and what the guard's destructor can access. |
+| `nll/maybe-initialized-drop-with-uninitialized-fragments.rs` | Rejects with E0506 after both fields have been moved out. | A model must distinguish a possibly live aggregate from its initialized fields and identify what any remaining destructor can access. |
+| `lifetimes/lifetime-errors/e0621-mut-ref-aliases-pointee-lifetime.rs` | Rejects both functions with E0621. | A model must track a reborrow of a stored slice written back through a receiver whose lifetime may be shorter than the stored reference's lifetime. |
+
+For the 2021 guard, Charon-BC reports that it can establish that no value
+borrowing the cell remains in the temporary. The 2024 edition shortens
+the drop scope of the temporary itself.
+[Artifact analysis](https://github.com/AeneasVerif/charon-borrow-checker/blob/163935518103d91a05fc38cb2ab36c2c56d86f29/docs/borrow-check-evaluation.md#lifetimesrefcell-in-tail-exprrsedition2021) · [Edition Guide](https://doc.rust-lang.org/edition-guide/rust-2024/temporary-tail-expr-scope.html)
+
+The [guard fixture](../tests/rust/editions/refcell_guard.rs) makes the first row a
+regression independent of the saved corpus. `make rust-import-check` checks
+E0597 in edition 2021, exports edition 2024 without `--binding-storage`,
+and removes the optional `returnLender` signature hints before the Lean
+replay. [The proof](../tests/rust/RefCellGuard.lean.in) checks both judgments
+with a reconstructed loan schedule and explicit call requirements.
+The Lean replay, including the linked proof below, also succeeds on
+the Rust 1.100.1 capture of corpus case `2522:0`. Removing binding
+mutability from that capture makes the loan search fail.
+The needed mutability is in the runtime MIR local declarations.
+The original MIR still has the guard drop on normal return and during
+cleanup. The [open caller emitter](../Rust/Translation/Projection/Caller.lean)
+preserves both as destructor imports.
+
+| Library entry | Required effect |
+|---|---|
+| `RefCell::new` | Return the initialized cell with an unused borrow flag and the supplied value. |
+| `RefCell::try_borrow_mut` | On success, set the flag and give the guard a view of the same cell. Failure issues no guard. The source projection records the returned guard's lender and the absent marker. |
+| `DerefMut::deref_mut` | Grant a writable view of the payload selected by the live guard. Removing this view makes the caller's typing replay fail. |
+| `RefMut` drop | Release the guard's borrow by updating its flag and preserve the payload. |
+
+The [library model](../Rust/Logic/Typing/Library/RefCell.lean) takes the
+lowered payload type, aggregate types and payload offset as parameters.
+The linker supplies import IDs and registers explicit effects. Lean
+checks that the results encode in the instantiated layouts and that the
+owned guard bytes decode to the guard for the original cell. The
+[provider proof](../Rust/Proofs/Compatibility/Library/RefCell.lean) checks
+these effect rows in Rattle's memory model for one unsplit mutable guard
+on x86-64. The constructor initializes the cell. Acquisition implements
+the 0 to -1 transition and the busy result. Dereferencing preserves
+pointer provenance. Both destructor entries implement the -1 to 0
+transition. Payload resources remain available in the call frame.
+[Pinned library implementation](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/cell.rs)
+
+The direct resource proof splits the caller's stack cell into the borrow
+flag, payload and padding. It uses those pieces through the calls and
+rejoins the original allocation after either guard drop.
+`normal_restores_cell` verifies that the flag is clear and the payload is
+1, so the caller can free the stack slot. `cleanup_restores_cell`
+verifies that the flag is clear and the original payload is 0 before the
+lowered caller executes its terminal user abort.
+
+`caller_no_fault` applies Rattle adequacy to the actual lowered caller and
+the five linked imports, starting from the loader's empty memory.
+The same regression proof instantiates the library contracts at both
+`RefCell<u8>` and [`RefCell<u16>`](../tests/rust/editions/refcell_word.rs)
+using the layouts from their emitted callers. It checks the normal
+library implementation and a reporting variant of `DerefMut` that
+exercises the caller's cleanup edge. The reporting variant preserves the
+same resources before handing control to cleanup. Semantic
+correspondence with the compiled standard library remains a separate
+question.
+
+The [linked exchange fixture](#calls-that-change-ownership) checks the
+resource effects of `mem::replace` and `mem::swap` against their lowered
+callee bodies and combines those proofs with the callers' typing and loan
+proofs.
+
+### Shared `RefCell` guards
+
+Rust checks the lifetimes of the guards statically. `RefCell` checks for
+conflicting access at runtime because its payload can change through a
+shared reference. `Typing/Library` supplies ordinary Rattle call contracts
+for this protocol. The static caller evidence describes the returned
+guard's lender through the existing projection rules. Linking requires an
+implementation proof for any external effect the caller relies on.
+
+The [shared library model](../Rust/Logic/Typing/Library/RefCell/Shared.lean)
+records a distinct, exclusive permit for each live `Ref`. The
+[provider proofs](../Rust/Proofs/Compatibility/Library/RefCell/Shared.lean)
+show that the stored reader count is the length of the live-permit list.
+Acquiring a reader transfers an unused permit to the guard. Dropping any
+live reader takes its permit back and decrements the count. A mutable
+acquisition attempt leaves a positive count unchanged. With no live
+readers, it sets the flag to -1 and returns a `RefMut`. The successful
+shared-borrow contract requires space in the signed counter.
+
+The [lowered caller regression](../tests/rust/RefCellReaders.lean.in) links
+explicit providers to the runtime MIR emitted for the
+[Rust fixture](../tests/rust/editions/refcell_readers.rs), captured with
+Rust 1.100.1 and `-Cpanic=abort`. It backs its two accounting permits with
+separate padding bytes in the caller's stack cell. Lean checks that
+writer attempts fail at counts two and one and succeed at zero, and that
+dropping the writer restores the cell so the caller can free it. Rattle
+adequacy proves `NoFault` and that every return is `true`. The regression
+runs as part of `make rust-import-check`.
 
 ### Linking and execution
 

@@ -234,7 +234,7 @@ passing and futex programs and omit the full memory and continuations.
 A fault is an outcome. Both whole-program runners can give `none` for
 exhausted fuel or an impossible choice. The memory probes distinguish
 `undefined` from `impossible` directly. See the
-[planned execution comparisons](plan.md#4-extend-rattle-execution-comparisons).
+[deferred execution comparisons](plan.md#5-deferred-extended-rattle-execution-comparisons).
 
 ### Independent validation of `AnTT.M`
 
@@ -356,6 +356,8 @@ the ordinary file adapter and compiles the dumped source. Checksums and
 outer framing are covered by [file regressions](../tests/Tests.lean).
 
 ### Compiler-produced files
+
+This validation milestone is [deferred](plan.md#4-deferred-compiler-produced-rattle-mir-validation).
 
 On x86-64 Linux, use a self-hosted compiler built from the pinned checkout.
 The [compiler check](../tools/verify/compiler.py) defaults to

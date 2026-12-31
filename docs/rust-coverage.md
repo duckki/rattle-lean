@@ -1,8 +1,9 @@
 <!-- Local: Source coverage and recursive ownership in the Rust borrow projection. -->
 # Does rustc acceptance imply BorrowSafe?
 
-**The general implication still requires more than a compiler verdict.**
-Lean proves coverage from [source diagnostics](#what-lean-proves-for-all-source-checked-programs).
+The Rust 1.100.1 corpus below sets the scope of project validation.
+Lean proves the conditional implication from
+[source diagnostics](#what-lean-proves-for-all-source-checked-programs).
 The projection needs source facts such as last uses and lifetime bounds,
 and it can reject an unsupported type or access. An earlier example of
 that failure, a move of a recursive tree with mutable leaves, now has

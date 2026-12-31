@@ -495,7 +495,7 @@ predicate at every source index in the linked crate. Lean proves
 moves of recursive owners with mutable reference fields.
 The [static reference example](#review-of-universal-coverage) illustrates
 how a program with no input lifetimes can meet the obligations.
-The separate `PerLocalCoverage` goal uses per-local descriptions.
+The `PerLocalCoverage` specification uses per-local descriptions.
 **Equivalence** asks whether two specifications agree on the same evidence.
 Lean proves the local equivalence below for the modeled accesses.
 

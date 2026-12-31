@@ -51,7 +51,7 @@ rust-exporter:
 	RUSTC_BOOTSTRAP=mir_export cargo +$(shell cat tests/rust/rust-toolchain) build --locked --manifest-path tools/mir-export/Cargo.toml --target-dir build/mir-export
 
 rust-import-check: rust-exporter
-	lake build Rust Rust.Tools.RattleImport Rust.Translation.Projection.Extract Rust.Proofs Checks.Rust Checks.RustBounds
+	lake build Rust Rust.Tools.RattleImport Rust.Translation.Projection.Extract Rust.Proofs Checks.Rust Checks.RustBounds Checks.RefCellTrace
 	python3 tools/check_rust_import.py
 
 .PHONY: rust-judgments

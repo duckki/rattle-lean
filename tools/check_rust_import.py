@@ -266,6 +266,49 @@ def check_cursor(out):
         raise ValueError(f"expected the direct cursor to fail its lifetime check: {result.stderr}")
 
 
+def refcell_capture(source, *flags):
+    capture = json.loads(run(EXPORTER, source, "--open", "--edition=2024", *flags))
+    # Replay with runtime MIR and explicit call requirements.
+    for body in capture["bodies"]:
+        for ty in body["types"]:
+            if ty["function"] is not None:
+                ty["function"].pop("returnLender", None)
+    return json.dumps(capture)
+
+
+def check_refcell_guard(out):
+    source = FIXTURES / "editions" / "refcell_guard.rs"
+    result = subprocess.run(
+        [*RUSTC, "--edition=2021", "--crate-type=lib", "--emit=metadata", "--error-format=json",
+         source, "-o", out / "refcell_guard.rmeta"],
+        capture_output=True, text=True, cwd=ROOT,
+    )
+    errors = [d["code"]["code"] for d in map(json.loads, result.stderr.splitlines())
+              if d["level"] == "error" and d["code"]]
+    if not result.returncode or errors != ["E0597"]:
+        raise ValueError(f"expected the 2021 tail guard to fail its lifetime check: {result.stderr}")
+    word_dir = out / "refcell_word"
+    word_dir.mkdir()
+    for directory, fixture in (
+        (out, source),
+        (word_dir, FIXTURES / "editions" / "refcell_word.rs"),
+    ):
+        (directory / "refcell_guard.json").write_text(refcell_capture(fixture))
+        proof = directory / "RefCellGuard.lean"
+        proof.write_text((FIXTURES / "RefCellGuard.lean.in").read_text())
+        subprocess.run(["lake", "env", "lean", proof], cwd=ROOT, check=True)
+    print("Verified the reusable RefCell writer contracts for the u8 and u16 callers")
+
+
+def check_refcell_readers(out):
+    source = FIXTURES / "editions" / "refcell_readers.rs"
+    (out / "refcell_readers.json").write_text(refcell_capture(source, "-Cpanic=abort"))
+    proof = out / "RefCellReaders.lean"
+    proof.write_text((FIXTURES / "RefCellReaders.lean.in").read_text())
+    subprocess.run(["lake", "env", "lean", proof], cwd=ROOT, check=True)
+    print("Verified RefCell writer attempts at two, one, and zero live readers")
+
+
 def check_binding_storage(out):
     """Coroutine analysis can consume the early MIR before ordinary export."""
     path = out / "loop_storage.rs"
@@ -437,6 +480,8 @@ def open_captures(out):
     run(*RUSTC, "--edition=2021", "--test", FIXTURES / "drop_outcomes.rs", "-o", outcome_test)
     run(outcome_test)
     check_cursor(out)
+    check_refcell_guard(out)
+    check_refcell_readers(out)
     capture("permissions", ["indicator", "reading"], out)
     (out / "cell-effects.json").write_text(run(
         EXPORTER, FIXTURES / "permissions.rs", "hand_off", "rotate_ports", "test_lamps", "update_lamp",

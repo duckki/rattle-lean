@@ -55,6 +55,25 @@ private theorem exit_eq (body : A → Code (A ⊕ B)) (b : B)
   rw [← rebuild (resume body (.inr b)),resume,generated]
   rfl
 
+/-- Prove one iteration, then prove its actual continuation. This rule is
+    useful for finite paths through a dispatcher with distinct resources at each block. -/
+theorem iterate_once {post : A ⊕ B → Assertion R}
+    (one : Triple L c P (body a) post)
+    (more : ∀ x, Triple L c (post (.inl x)) (iterate body x) Q)
+    (done : ∀ x, Entails (post (.inr x)) (Q x))
+    : Triple L c P (iterate body a) Q := by
+  constructor
+  apply unroll one
+  rintro (x|x)
+  · apply Leads.by_way_of _ (more x).leads
+    apply Leads.by_step
+    rintro _ v r ⟨rfl,p⟩
+    rw [tree_rule,again]
+    exact fun _ => ⟨rfl,p⟩
+  · apply skip
+    rintro _ v r ⟨rfl,h⟩
+    exact ⟨x,(exit_eq body x).symm,done x v r h⟩
+
 /-- The empty ledger is required on every back edge, even when the
     first iteration starts with a machine request or a call. -/
 theorem iterate_partial (partialClaim : ¬ IsTotal c.fold)

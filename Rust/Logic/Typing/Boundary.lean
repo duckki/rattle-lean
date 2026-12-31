@@ -42,8 +42,7 @@ inductive InputsAt (Z : Scene D S) (s : Checker.State) (around : Around)
     : Storage.ParameterOwnership Z s around f first.taken
         (fun i : InputCase first rest => i.val) Q P
       → InputsAt Z s around f (.family first rest)
-  | indirect {i}
-    : IndirectOwnership Z s around f i → InputsAt Z s around f (.indirect i)
+  | indirect {i} : IndirectOwnership Z s around f i → InputsAt Z s around f (.indirect i)
   | cell {i off P}
     : CellOwnership Z s around f i off P → InputsAt Z s around f (.cell i off)
   | exchange {effect}
@@ -130,6 +129,16 @@ structure Effect (C : Type) where
   rule : ResultRule
   pre : List Value → Pred C
   post : List Value → Value → Pred C
+
+/-- An effect at exact argument and result values with a resource transition. -/
+def Effect.exact (params : List Concrete) (result : Concrete) (args : List Value)
+    (value : Value) (before after : Pred C)
+    : Effect C where
+  params := params
+  result := result
+  rule := .related (fun _ v => v = value)
+  pre vs := given (vs = args) before
+  post _ _ := after
 
 /-- Register one exchange at its actual arguments and old cell contents.
     The rest of the caller's ownership is framed around this contract. -/

@@ -29,4 +29,5 @@ public import Rust.Proofs.Compatibility.Function
 public import Rust.Proofs.Compatibility.Typing
 public import Rust.Proofs.Compatibility.RuntimeEntry
 public import Rust.Proofs.Compatibility.Link
+public import Rust.Proofs.Compatibility.Library.RefCell.Shared
 public import Rust.Proofs.Adequacy

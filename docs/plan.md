@@ -1,33 +1,29 @@
 <!-- Local: Milestones for Rust projection, safety coverage and Rattle verification. -->
 # Project plan
 
-## 1. Complete Rust MIR projection coverage
+## 1. Completed Rust MIR projection corpus
 
 **Complete for parameterized projection on Rust 1.100.1.** The
 [open projection](rust-coverage.md#parameterized-projection) covers
 all 7,027 imported bodies and 51,094 rows with zero local gaps under
 the scoped profile. Unresolved effects remain explicit parameters.
 
-A body reaches full projection with concrete summaries only when every
-row resolves with the supplied effects. The [measured profiles](rust-coverage.md#measured-coverage-with-explicit-contracts)
-raised this count from 4,630 to 5,810 (+1,180). The other 1,217 bodies
-require interpretations for 2,226 sites. The scan reports remaining
-sites by callee and checks that no unresolved local dispatch, function
-pointer or assembly site disappears. Validating the supplied effects
-and establishing borrow safety remain separate obligations.
+In the [measured profiles](rust-coverage.md#measured-coverage-with-explicit-contracts),
+supplying more effect summaries raised concrete projection coverage from
+4,630 to 5,810 bodies. The other 1,217 bodies had 2,226 sites with
+explicit effect parameters. Retain these counts as the baseline for the
+pinned corpus.
 
-## 2. Prove typing and borrow safety for the positive corpus
+## 2. Completed typing and borrow-safety corpus
 
 **Complete for the archived positive-corpus replays.** Every body labeled
 `pass` has kernel proofs of both judgments with its recorded caller evidence
-and explicit external contracts. The 61-body sample is a regression test.
+and explicit external contracts. Corpus validation ends with this pinned
+set. Keep the 61-body sample as a regression test.
 
-Compare `WellTyped` and `BorrowSafe` with accepted Rust programs and
-representative rejected patterns. Use the projected MIR to identify missing
-evidence and use concrete examples to distinguish projection failures
-from gaps in the judgments. Keep the definition independent of a particular
-borrow checker. The current coverage theorem takes checked source evidence
-as a premise. [Source coverage criterion](rust-coverage.md#what-lean-proves-for-all-source-checked-programs)
+The suite compares `WellTyped` and `BorrowSafe` with accepted Rust
+programs and representative rejected patterns. The coverage theorem takes
+checked source evidence as a premise. [Source coverage criterion](rust-coverage.md#what-lean-proves-for-all-source-checked-programs)
 
 The [first judgment sample](rust-coverage.md#judgment-sample) exercises both
 judgments. The [judgment checks](rust-judgments.md) scan all 7,027 bodies and replay
@@ -68,20 +64,44 @@ record the other 17. With the enriched caller evidence, all 61 have
 kernel proofs, including 14 with result lifetime bounds. Replay them with
 `make rust-corpus-proofs REPLAY_ARGS="--sample --rattle"`.
 
-## 3. Check compiler-produced Rattle MIR
+## 3. Completed RefCell library contracts
 
-Run `make compiler-check` with the pinned self-hosted compiler on x86-64
-Linux. Verify that Lean can decode, link and re-encode the compiler's
-crate and whole-program outputs and that execution agrees on the return
-value and trace. Preserve the compiler identity and outputs with the run.
+**Complete for the shared-reader and single-writer contracts and their
+lowered-caller regressions.** The
+[premise audit](rust-compatibility.md#what-the-compiler-supplies) separates
+information in runtime MIR, facts from earlier compiler stages, and
+explicit call contracts. The [Borrow Calculus comparisons](rust-compatibility.md#borrow-calculus-comparison-cases)
+include a `RefCell` caller that replays from runtime MIR with its guard and
+exclusive-view requirements visible. Its linked safety proof checks
+all five specialized library imports and restores the stack cell on both
+paths. The [single-guard library proof](../Rust/Proofs/Compatibility/Library/RefCell.lean)
+takes the instantiated payload layout and import bindings as inputs.
+The `u8` and `u16` regressions use the same proof with their emitted
+layouts. This provides a pattern for verifying explicit library effects
+independently of the caller's `WellTyped` and `BorrowSafe` proofs.
+
+The [shared-guard contracts](rust-compatibility.md#shared-refcell-guards)
+prove that the reader count tracks one permit per live guard. A second
+lowered caller verifies that writer acquisition fails with two and then
+one live reader, succeeds after the final reader drops, and leaves the
+stack cell ready to free after dropping the writer.
+
+## 4. Deferred compiler-produced Rattle MIR validation
+
+**Deferred.** When this milestone resumes, run `make compiler-check` with
+the pinned self-hosted compiler on x86-64 Linux. Verify that Lean can
+decode, link and re-encode the compiler's crate and whole-program outputs
+and that execution agrees on the return value and trace. Preserve the
+compiler identity and outputs with the run.
 [Compiler check procedure](rattle-verification.md#compiler-produced-files)
 
-## 4. Extend Rattle execution comparisons
+## 5. Deferred extended Rattle execution comparisons
 
-Distinguish exhausted fuel from impossible choices in whole-program runs.
-Extend the differential checks to longer tree prefixes, divergence,
-function-level memory effects and platform exchanges. Run the reference
-checks in CI when the pinned toolchain and fixtures are available there.
+**Deferred.** When this milestone resumes, distinguish exhausted fuel
+from impossible choices in whole-program runs. Extend the differential
+checks to longer tree prefixes, divergence, function-level memory effects
+and platform exchanges. Run the reference checks in CI when the pinned
+toolchain and fixtures are available there.
 [Execution observations](rattle-verification.md#execution-observations-and-limits)
 
 The [Rattle verification guide](rattle-verification.md) records established

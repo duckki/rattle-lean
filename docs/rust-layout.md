@@ -33,6 +33,7 @@ defines `Rust.BorrowSafe` and `Rust.Proofs.BorrowSafety.Function` proves
 | [Translation/Projection](../Rust/Translation/Projection) | `Rust.Translation.Projection` extracts accesses and paths. `Rust.Translation` supplies routes and evidence. Reborrow expansion is a method on `Rust.MIR.Function`. |
 | [Logic/BorrowSafety](../Rust/Logic/BorrowSafety) | `Rust.Borrow` for whole locals, `Rust.Borrow.Places` for projected places and `Rust.Borrow.Flow` for reference flow across the function |
 | [Logic/Typing](../Rust/Logic/Typing) | `Rust.Instructions` defines structural obligations. `Rust.FrameTyping`, `Rust.WellTyped`, `Rust.ValidInputs`, `Rust.SoundCalls` and `Rust.DispatchProgress` use the rules in `Rust.Transfers`, `Rust.References` and `Rust.Storage`. |
+| [Logic/Typing/Library](../Rust/Logic/Typing/Library) and [Proofs/Compatibility/Library](../Rust/Proofs/Compatibility/Library) | `Rust.Library.RefCell` specifies the parameterized reader and writer models and proves that their providers satisfy registered effects. |
 | [Logic/StaticDomain](../Rust/Logic/StaticDomain.lean) | `Rust.StaticDomain` specifies admissible function instantiations. Projection attaches the requirements to the source and typing checks them at entry. |
 | [Correctness](../Rust/Correctness) | `Rust.Correctness` for the principal claims. Supporting predicates live with their subjects, including `Rust.Coverage`, `Rust.Embedding` and `Rust.Compatibility`. |
 | [Proofs/Typing](../Rust/Proofs/Typing) and [Proofs/BorrowSafety](../Rust/Proofs/BorrowSafety) | Derived rules, state and contract lemmas, and borrow-safety characterizations. Declarations use the namespaces of the judgments they support. |
@@ -323,8 +324,9 @@ The invocation property `Rust.NoFault` lives with its
 
 `import Rust.Correctness` exposes the following claims in the
 `Rust.Correctness` namespace. `import Rust.Proofs` loads the proofs listed below.
-**`LinkedProgramCoverage` is a goal parameterized by an acceptance predicate, importer
-and source evidence.** Its unrestricted instance for safe Rust remains open.
+`LinkedProgramCoverage` states a coverage property parameterized by an
+acceptance predicate, importer and source evidence. The pinned corpus
+sets the scope of project validation.
 
 | File | Claim | Scope and status |
 |---|---|---|
@@ -332,7 +334,7 @@ and source evidence.** Its unrestricted instance for safe Rust remains open.
 | Embedding | `LoweringErasures` | [Proved](../Rust/Proofs/Embedding/Lowering.lean) for copy and move, read and take, and borrow and address. |
 | [BorrowSafety](../Rust/Correctness/BorrowSafety.lean) | `FunctionCharacterization` | [Proved](../Rust/Proofs/BorrowSafety/Function.lean) using one coherent graph, per-local Rattle loan guards and source permissions. |
 | BorrowSafety | `AnalysisCharacterization` | [Proved](../Rust/Proofs/BorrowSafety/Dataflow.lean) for every annotated graph, including cycles. |
-| [Coverage](../Rust/Correctness/Coverage.lean) | `LinkedProgramCoverage` | [Proved conditionally](../Rust/Proofs/Coverage/Diagnostics.lean) if every accepted input imports to a crate satisfying `LinkedFrames` and `SourceChecked`. [Open for rustc](rust-coverage.md). |
+| [Coverage](../Rust/Correctness/Coverage.lean) | `LinkedProgramCoverage` | [Proved conditionally](../Rust/Proofs/Coverage/Diagnostics.lean) if every accepted input imports to a crate satisfying `LinkedFrames` and `SourceChecked`. [Corpus evidence](rust-coverage.md). |
 | Coverage | `CoverageCriterion` | [Proved](../Rust/Proofs/Coverage/LinkedCrate.lean). Coverage is equivalent to total import on accepted inputs, successful translation and a block certificate for each function. |
 | Coverage | `SourceCheckedImpliesOpenCoverage` | [Proved](../Rust/Proofs/Coverage/Diagnostics.lean) for every source-checked crate and every choice of external bindings. |
 | [Compatibility](../Rust/Correctness/Compatibility.lean) | `SafetyCompatibility` | [Proved](../Rust/Proofs/Compatibility/Typing.lean) for the single-threaded partial claim from `WellTyped`, `BorrowSafe`, `ValidInputs` and `SoundCalls`. |

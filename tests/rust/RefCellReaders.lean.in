@@ -1,0 +1,1420 @@
+-- Local: Verify the emitted Rust 1.100.1 RefCell caller with two reader permits.
+import Checks.RefCellTrace
+import Rust.Proofs.Adequacy
+import Rust.Tools.RattleImport
+import Rust.Proofs.Coverage.LinkedFrame
+import Rust.Proofs.Compatibility.References.Share
+import Rattle.Tools.Run
+
+namespace Tests.RefCellReaders
+
+open Rattle Rattle.Assertions Rattle.Denotation Rattle.Language Rattle.Ownership
+open Rattle.Sep.Statements Rattle.Trees Rattle.Triples Rattle.Triples.State
+open Rust.Boundary Rust.Coverage Rust.Instructions Rust.Library Rust.Proofs Rust.References
+open Rust.Transfers Checks.RefCellTrace
+
+set_option maxRecDepth 65536
+set_option maxHeartbeats 1500000
+
+private def caller := rattle_caller% "refcell_readers.json" 0
+private def target := (Rust.Tools.Import.entry caller.image).get (by decide +kernel)
+private def D := Linked.declarations caller.image
+private def frame := Linked.frame caller.image target
+  ((instantiate D target.generics []).get (by decide +kernel)) (.scalar .bool)
+private abbrev ctx := context_for frame
+private abbrev run := run_body ctx frame.locals
+private abbrev step := run_statement ctx frame.locals
+private abbrev InBounds := Checks.RefCellTrace.InBounds D
+
+private def ty (i : Nat) : Concrete :=
+  (concrete_type D.target frame.environment (.generic i)).getD (.scalar .unit)
+
+private abbrev payloadInt : IntTy := .u8
+private abbrev payloadTy : Ty := .int payloadInt
+private abbrev payloadType := Concrete.scalar payloadTy
+private abbrev payloadSize := 1
+private abbrev payloadCapacity := 256
+private abbrev cellType := ty 12
+private abbrev resultType := ty 15
+private def guardType (reader : Bool) := ty (if reader then 13 else 14)
+private def abi : RefCell.Abi :=
+  ⟨payloadType,cellType,ty 7,ty 8,ty 4,guardType false,ty 9,ty 11,resultType,ty 5,.scalar .unit,8⟩
+private def shared : RefCell.SharedAbi := ⟨abi,guardType true,ty 9,ty 10⟩
+
+private def guardValue (reader : Bool) (p : Pointer) :=
+  if reader then shared.guardValue p else abi.guardValue p
+
+private abbrev newCell := abi.init
+private abbrev borrowResult := abi.borrowResult
+
+private def aggregate (c : Concrete) (tag : Nat) (fields : List Value) : Value :=
+  .aggregate c tag (to_values fields)
+
+private def scalarBytes (n : Nat) : Bytes :=
+  number_bytes x86_64.endianness 1 n .no_provenance
+
+private def payloadValue (n : Nat) : Value := .int .u8 (.pos n)
+private abbrev unset : Bytes := fun _ => .uninit
+
+private def ptrBytes (p : Pointer) : Bytes :=
+  number_bytes x86_64.endianness 8 p.address p.provenance
+
+private def guardBytes (p : Pointer) : Bytes :=
+  overwrite (range 0 8) (ptrBytes (offset_by p 8))
+    (overwrite (range 8 8) (ptrBytes p) unset)
+
+private def cellEncoding (busy : Bool) (bytes : Bytes) : Bytes :=
+  overwrite (range 0 8) (RefCell.flagBytes busy) (overwrite (range 8 payloadSize) bytes unset)
+
+private def cellBytes (busy : Bool) (n : Nat) := cellEncoding busy (scalarBytes n)
+
+private theorem encode_ptr (p : Pointer) (pos : 0 < p.address)
+    (fits : p.address < address_space x86_64) :
+    (pointer_layout x86_64 1).encode 0 (.ptr p) = some (ptrBytes p) := by
+  change only_if (leb 1 p.address && ltb p.address (address_space x86_64)) _ = _
+  simp [only_if,leb,ltb,show 1 ≤ p.address from pos,fits,ptrBytes]; rfl
+
+private theorem within_range {a n i : Nat} (lo : a ≤ i) (hi : i < a + n) :
+    in_range (range a n) i = true :=
+  Bool.and_eq_true_iff.mpr ⟨Nat.ble_eq.mpr lo,Nat.blt_eq.mpr hi⟩
+
+private theorem after_range {a n i : Nat} (hi : a + n ≤ i) :
+    in_range (range a n) i = false :=
+  Bool.and_eq_false_iff.mpr (.inr (Bool.eq_false_iff.mpr fun h =>
+    (Nat.not_lt_of_ge hi) (Nat.blt_eq.mp h)))
+
+private theorem no_tag_encode (t : Concrete) (s : Shape) (fields : List Field)
+    (f : s.variants[0]? = some fields) (tags : s.tags[0]? = some none)
+    (untagged : s.untagged = some 0) (values : List Value) :
+    (aggregate_layout x86_64 t s).encode 0 (aggregate t 0 values) =
+      encode_fields 0 fields (to_values values) := by
+  simp only [aggregate_layout,aggregate,same_type,decide_true,cond,encode_variant,f,
+    tag_of_variant,Language.bind,tags,with_tag,untagged,is_number]
+  cases h : encode_fields 0 fields (to_values values) <;> simp [h,eqb,only_if]
+
+private def shape (t : Concrete) : Shape :=
+  (shape_of D t).getD (array_shape unit_layout 0)
+
+private def guardFields : Bool → List Field
+  | true => [⟨0,layout_for D (ty 9)⟩,⟨8,layout_for D (ty 10)⟩]
+  | false => [⟨0,layout_for D (ty 9)⟩,⟨8,layout_for D (ty 11)⟩,⟨16,unit_layout⟩]
+
+private def cellFields : List Field :=
+  [⟨0,layout_for D (ty 8)⟩,⟨8,layout_for D (ty 4)⟩]
+
+private theorem encode_wrapper (i : Nat) (v : Value) (f : Field)
+    (enc : (layout_for D (ty i)).encode = (aggregate_layout x86_64 (ty i) (shape (ty i))).encode)
+    (fs : (shape (ty i)).variants[0]? = some [f])
+    (tag : (shape (ty i)).tags[0]? = some none)
+    (u : (shape (ty i)).untagged = some 0)
+    {x : Bytes} (ok : f.layout.encode 0 v = some x) :
+    (layout_for D (ty i)).encode 0 (aggregate (ty i) 0 [v]) =
+      some (overwrite (field_range f) x (fun _ => .uninit)) := by
+  rw [enc,no_tag_encode _ _ _ fs tag u]
+  simp only [to_values,encode_fields]
+  change (do
+    let first ← f.layout.encode (0 / 256 ^ f.offset) v
+    return overwrite (field_range f) first (fun _ => .uninit)) = _
+  rw [Nat.zero_div,ok]
+  rfl
+
+private theorem encode_guard (bounds : InBounds p) (reader : Bool) :
+    (layout_for D (guardType reader)).encode 0 (guardValue reader p) = some (guardBytes p) := by
+  have ptr := encode_ptr p bounds.1 (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
+  have val := encode_ptr (offset_by p 8)
+    (Nat.lt_of_lt_of_le bounds.1 (Nat.le_add_right ..))
+    (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 8 ≤ 16) _) bounds.2)
+  have first := encode_wrapper 9 (.ptr (offset_by p 8)) ⟨0,pointer_layout x86_64 1⟩
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) val
+  have secondMut := encode_wrapper 11 (.ptr p) ⟨0,pointer_layout x86_64 1⟩
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) ptr
+  have secondRef := encode_wrapper 10 (.ptr p) ⟨0,pointer_layout x86_64 1⟩
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) ptr
+  have enc : (layout_for D (guardType reader)).encode =
+      (aggregate_layout x86_64 (guardType reader) (shape (guardType reader))).encode := by
+    cases reader <;> with_unfolding_all rfl
+  rw [enc]
+  cases reader
+  · with_unfolding_all
+      change (aggregate_layout x86_64 (guardType false) (shape (guardType false))).encode 0
+        (aggregate (guardType false) 0 [aggregate (ty 9) 0 [.ptr (offset_by p 8)],
+          aggregate (ty 11) 0 [.ptr p],.unit]) = _
+    rw [no_tag_encode _ _ (guardFields false)
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by with_unfolding_all rfl)]
+    simp only [guardFields,to_values,encode_fields,Nat.zero_div,first,secondMut,
+      unit_layout,field_range]
+    with_unfolding_all
+      change some (overwrite (range 0 8) (overwrite (range 0 8) _ _)
+        (overwrite (range 8 8) (overwrite (range 0 8) _ _)
+          (overwrite (range 16 0) _ _))) = _
+    congr 1
+    funext i
+    simp only [guardBytes,overwrite,range,in_range,end_of]
+    split <;> rename_i hit
+    · simp [hit]
+    · split <;> rename_i tail
+      · have inner : (leb 0 (i - 8) && ltb (i - 8) (0 + 8)) = true := by
+          simp [leb,ltb] at tail ⊢
+          omega
+        simp [inner]
+      · have empty : (leb 16 i && ltb i (16 + 0)) = false := by
+          apply Bool.and_eq_false_iff.mpr
+          by_cases low : 16 ≤ i
+          · exact .inr (Bool.eq_false_iff.mpr fun h => (Nat.not_lt_of_ge low) (Nat.blt_eq.mp h))
+          · exact .inl (Bool.eq_false_iff.mpr fun h => low (Nat.ble_eq.mp h))
+        simp [empty]
+  · with_unfolding_all
+      change (aggregate_layout x86_64 (guardType true) (shape (guardType true))).encode 0
+        (aggregate (guardType true) 0 [aggregate (ty 9) 0 [.ptr (offset_by p 8)],
+          aggregate (ty 10) 0 [.ptr p]]) = _
+    rw [no_tag_encode _ _ (guardFields true)
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by with_unfolding_all rfl)]
+    simp only [guardFields,to_values,encode_fields,Nat.zero_div,first,secondRef,field_range]
+    with_unfolding_all
+      change some (overwrite (range 0 8) (overwrite (range 0 8) _ _)
+        (overwrite (range 8 8) (overwrite (range 0 8) _ _) (fun _ => .uninit))) = _
+    congr 1
+    funext i
+    simp only [guardBytes,overwrite,range,in_range,end_of]
+    split <;> rename_i hit
+    · simp [hit]
+    · split <;> rename_i tail
+      · have inner : (leb 0 (i - 8) && ltb (i - 8) (0 + 8)) = true := by
+          simp [leb,ltb] at tail ⊢
+          omega
+        simp [inner]
+      · rfl
+
+private theorem typed_guard (bounds : InBounds p) (reader : Bool) :
+    HasType D (guardType reader) (guardValue reader p) :=
+  ⟨by cases reader <;> unfold HasLayout <;> with_unfolding_all rfl,_,encode_guard bounds reader⟩
+
+private theorem encode_payload (n : Nat) (fits : n < payloadCapacity) :
+    (layout_for D payloadType).encode 0 (payloadValue n) = some (scalarBytes n) := by
+  with_unfolding_all
+    change only_if (Rattle.Language.fits payloadInt (.pos n))
+      (number_bytes x86_64.endianness payloadSize (n % payloadCapacity) .no_provenance) = _
+  have ok : Rattle.Language.fits payloadInt (.pos n) = true := by
+    have bound : n ≤ payloadCapacity - 1 := by omega
+    with_unfolding_all change (decide (0 ≤ n) && decide (n ≤ payloadCapacity - 1)) = true
+    simpa only [decide_eq_true_eq,Bool.and_eq_true,Nat.zero_le,true_and] using bound
+  rw [ok,Nat.mod_eq_of_lt fits]; rfl
+
+private theorem encode_init (v : Value) {xs : Bytes}
+    (encoded : (layout_for D payloadType).encode 0 v = some xs) :
+    (layout_for D cellType).encode 0 (newCell v) = some (cellEncoding false xs) := by
+  have arg := encode_wrapper 4 v ⟨0,layout_for D payloadType⟩
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) encoded
+  have enc : (layout_for D cellType).encode =
+      (aggregate_layout x86_64 cellType (shape cellType)).encode := by with_unfolding_all rfl
+  rw [enc]
+  with_unfolding_all
+    change (aggregate_layout x86_64 cellType (shape cellType)).encode 0
+      (aggregate cellType 0 [aggregate (ty 8) 0 [aggregate (ty 7) 0 [.int .i64 (.pos 0)]],
+        aggregate (ty 4) 0 [v]]) = _
+  rw [no_tag_encode _ _ cellFields (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by with_unfolding_all rfl)]
+  simp only [cellFields,to_values,encode_fields,Nat.zero_div,arg,field_range]
+  with_unfolding_all
+    change some (overwrite (range 0 8) (overwrite (range 0 8) (overwrite (range 0 8) _ _) _)
+      (overwrite (range 8 payloadSize) (overwrite (range 0 payloadSize) xs _) _)) = _
+  congr 1
+  funext j
+  simp only [cellEncoding,overwrite,range,in_range,end_of]
+  split <;> rename_i h
+  · simp [h]; with_unfolding_all rfl
+  · split <;> rename_i k
+    · have k' : (leb 0 (j - 8) && ltb (j - 8) payloadSize) = true := by
+        simp [leb,ltb,payloadSize] at k ⊢
+        omega
+      simp [k']
+    · rfl
+
+private theorem encode_new (n : Nat) (fits : n < payloadCapacity) :
+    (layout_for D cellType).encode 0 (newCell (payloadValue n)) = some (cellBytes false n) :=
+  encode_init _ (encode_payload n fits)
+
+private theorem encode_result (bounds : InBounds p) :
+    (layout_for D resultType).encode 0 (borrowResult p false) = some (guardBytes p) := by
+  have enc : (layout_for D resultType).encode =
+      (aggregate_layout x86_64 resultType (shape resultType)).encode := by with_unfolding_all rfl
+  have fs : (shape resultType).variants[0]? = some [⟨0,layout_for D (guardType false)⟩] := by
+    with_unfolding_all rfl
+  have tag : (shape resultType).tags[0]? = some none := by with_unfolding_all rfl
+  have u : (shape resultType).untagged = some 0 := by with_unfolding_all rfl
+  rw [enc]
+  change (aggregate_layout x86_64 resultType (shape resultType)).encode 0
+    (aggregate resultType 0 [guardValue false p]) = _
+  rw [no_tag_encode _ _ _ fs tag u]
+  simp only [to_values,encode_fields,Nat.zero_div,encode_guard bounds false,field_range]
+  with_unfolding_all
+    change some (overwrite (range 0 16) (guardBytes p) (fun _ => .uninit)) = _
+  congr 1
+  funext i
+  have off : ∀ i, 16 ≤ i → guardBytes p i = .uninit := by
+    intro i large
+    simp [guardBytes,overwrite,after_range (a := 0) (n := 8) (by omega : 0 + 8 ≤ i),
+      after_range (a := 8) (n := 8) large]
+  by_cases fit : i < 16
+  · rw [overwrite,within_range (n := 16) (Nat.zero_le i) (by omega)]; simp [range]
+  · simp [overwrite,after_range (a := 0) (n := 16) (by omega : 0 + 16 ≤ i),off i (by omega)]
+
+
+private theorem typed_result (bounds : InBounds p) (busy : Bool) :
+    HasType D resultType (borrowResult p busy) := by
+  cases busy
+  · exact ⟨by unfold HasLayout; with_unfolding_all rfl,_,encode_result bounds⟩
+  · exact ⟨by unfold HasLayout; with_unfolding_all rfl,_,by with_unfolding_all rfl⟩
+
+private theorem guard_pointer_at (p : Pointer) (i : Nat) (hi : i < 8) :
+    guardBytes p i = ptrBytes (offset_by p 8) i := by
+  rw [guardBytes,overwrite,within_range (n := 8) (Nat.zero_le i) (by omega)]
+  simp [range]
+
+private theorem guard_flag_at (p : Pointer) (i : Nat) (hi : i < 8) :
+    guardBytes p (8 + i) = ptrBytes p i := by
+  rw [guardBytes,overwrite,after_range (a := 0) (n := 8) (Nat.le_add_right 8 i)]
+  change overwrite (range 8 8) (ptrBytes p) (fun _ => .uninit) (8 + i) = _
+  rw [overwrite,within_range (Nat.le_add_right 8 i) (by omega : 8 + i < 8 + 8)]
+  simp [range]
+
+private theorem decode_ptr {p : Pointer} (pos : 0 < p.address)
+    (fits : p.address < address_space x86_64) {xs : Bytes}
+    (agrees : ∀ i, i < 8 → xs i = ptrBytes p i) :
+    (pointer_layout x86_64 1).decode xs = some (.ptr p) := by
+  have r := Rust.References.Write.pointer_roundtrip x86_64 1 _ _ (encode_ptr p pos fits) 0
+  obtain ⟨bytes,enc,dec⟩ := r
+  rw [encode_ptr p pos fits] at enc
+  cases enc
+  exact dec _ (fun i hi => agrees i hi)
+
+private theorem decode_guard (bounds : InBounds p) (reader : Bool) {xs : Bytes}
+    (agree : ∀ i, i < 16 → xs i = guardBytes p i) :
+    (layout_for D (guardType reader)).decode xs = some (guardValue reader p) := by
+  have left : (pointer_layout x86_64 1).decode (from_offset 0 xs) =
+      some (.ptr (offset_by p 8)) :=
+    decode_ptr (Nat.lt_of_lt_of_le bounds.1 (Nat.le_add_right ..))
+      (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 8 ≤ 16) _) bounds.2)
+      (fun i hi => by
+        rw [from_offset,Nat.zero_add,agree i (by omega),guard_pointer_at p i hi])
+  have right : (pointer_layout x86_64 1).decode (from_offset 8 xs) = some (.ptr p) :=
+    decode_ptr bounds.1 (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
+      (fun i hi => by rw [from_offset,agree (8 + i) (by omega),guard_flag_at p i hi])
+  have inner (i : Nat) (data : Bytes) (ptr : Pointer)
+      (decode : (pointer_layout x86_64 1).decode (from_offset 0 data) = some (.ptr ptr))
+      (fields : (shape (ty i)).variants[0]? = some [⟨0,pointer_layout x86_64 1⟩])
+      (tag : (shape (ty i)).tag.start = 0)
+      (variant : read_variant (shape (ty i)) x86_64 (from_offset 0 data) = some 0)
+      (layout : (layout_for D (ty i)).decode =
+        (aggregate_layout x86_64 (ty i) (shape (ty i))).decode) :
+      (layout_for D (ty i)).decode data = some (aggregate (ty i) 0 [.ptr ptr]) := by
+    rw [layout]
+    simp only [aggregate_layout,decode_aggregate,tag,variant,Bind.bind,Option.bind,fields,
+      decode_fields,decode,aggregate,to_values]
+  have leftField := inner 9 (from_offset 0 xs) (offset_by p 8) left
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  have layout : (layout_for D (guardType reader)).decode =
+      (aggregate_layout x86_64 (guardType reader) (shape (guardType reader))).decode := by
+    cases reader <;> with_unfolding_all rfl
+  have fields : (shape (guardType reader)).variants[0]? = some (guardFields reader) := by
+    cases reader <;> with_unfolding_all rfl
+  have variant : read_variant (shape (guardType reader)) x86_64 (from_offset 0 xs) = some 0 := by
+    cases reader <;> with_unfolding_all rfl
+  have tag : (shape (guardType reader)).tag.start = 0 := by cases reader <;> with_unfolding_all rfl
+  rw [layout]
+  cases reader
+  · have rightField := inner 11 (from_offset 8 xs) p right
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    simp only [aggregate_layout,decode_aggregate,tag,variant,Bind.bind,Option.bind,fields,
+      guardFields,decode_fields,leftField,rightField,unit_layout]
+    rfl
+  · have rightField := inner 10 (from_offset 8 xs) p right
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+      (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    simp only [aggregate_layout,decode_aggregate,tag,variant,Bind.bind,Option.bind,fields,
+      guardFields,decode_fields,leftField,rightField]
+    rfl
+
+private def errorBytes : Bytes :=
+  overwrite (range 0 8) (number_bytes x86_64.endianness 8 0 .no_provenance) unset
+
+private theorem errorEncoding (p : Pointer) :
+    (layout_for D resultType).encode 0 (borrowResult p true) = some errorBytes := by
+  with_unfolding_all rfl
+
+private theorem abi_bounds (p : Pointer) : InBounds p ↔ abi.InBounds D p := by
+  with_unfolding_all rfl
+
+private def sharedImports : Nat → Option RefCell.SharedEntry
+  | 13 => some .borrow
+  | 16 | 18 | 20 | 21 => some .drop
+  | 14 => some .tryWriter
+  | _ => none
+
+-- The fixture backs two independent, linear permits with unused padding bytes.
+-- These bytes remain uninitialized and no provider reads or writes them.
+private def permit (C : Type) (p : Pointer) : RefCell.ReaderPermits C where
+  own i := bytes_at C .whole (offset_by p (9 + i)) 1 unset
+  exclusive _ := Rust.References.exclusive_bytes (i := 0) (j := 0) (by decide) (by decide) rfl
+
+private def emptyTail (C : Type) (p : Pointer) : Pred C :=
+  bytes_at C .whole (offset_by p 8) 1 (scalarBytes 0) ∗
+    bytes_at C .whole (offset_by p 11) 5 unset
+
+private theorem permit_cell (C : Type) (p : Pointer) (aligned : p.address % 8 = 0) :
+    contents C p (cellBytes false 0) =
+      RefCell.readers (permit C p) p [0,1] [] ∗ emptyTail C p := by
+  rw [contents,Rust.References.bytes_append C .whole p 8 8,
+    Rust.References.bytes_append C .whole (offset_by p 8) 1 7,
+    Rust.References.bytes_append C .whole (offset_by (offset_by p 8) 1) 1 6,
+    Rust.References.bytes_append C .whole (offset_by (offset_by (offset_by p 8) 1) 1) 1 5]
+  have front : bytes_at C .whole p 8 (cellBytes false 0) = RefCell.counterAt C p 0 := by
+    have eq : bytes_at C .whole p 8 (cellBytes false 0) =
+        bytes_at C .whole p 8 (RefCell.counterBytes 0) := by
+      apply bytes_congr
+      intro i hi
+      rw [cellBytes,cellEncoding,overwrite,within_range (n := 8) (Nat.zero_le i) (by omega)]
+      with_unfolding_all rfl
+    rw [eq,RefCell.counterAt,given_eq_true _ aligned]
+  have payload : bytes_at C .whole (offset_by p 8) 1 (from_offset 8 (cellBytes false 0)) =
+      bytes_at C .whole (offset_by p 8) 1 (scalarBytes 0) := by
+    with_unfolding_all rfl
+  have pad (i n : Nat) (after : 9 ≤ i) :
+      bytes_at C .whole (offset_by p i) n (from_offset i (cellBytes false 0)) =
+        bytes_at C .whole (offset_by p i) n unset := by
+    apply bytes_congr
+    intro j _
+    change cellBytes false 0 (i + j) = _
+    rw [cellBytes,cellEncoding,overwrite,after_range (a := 0) (n := 8) (by omega : 0 + 8 ≤ i + j)]
+    change overwrite (range 8 1) _ _ (i + j) = _
+    rw [overwrite,after_range (a := 8) (n := 1) (by omega : 8 + 1 ≤ i + j)]
+  have pad0 : bytes_at C .whole (offset_by (offset_by p 8) 1) 1
+      (from_offset 8 (cellBytes false 0) |> from_offset 1) = permit C p 0 := pad 9 1 (by decide)
+  have pad1 : bytes_at C .whole (offset_by (offset_by (offset_by p 8) 1) 1) 1
+      (from_offset 1 (from_offset 1 (from_offset 8 (cellBytes false 0)))) = permit C p 1 := pad 10 1 (by decide)
+  have rest : bytes_at C .whole (offset_by (offset_by (offset_by (offset_by p 8) 1) 1) 1) 5
+      (from_offset 1 (from_offset 1 (from_offset 1 (from_offset 8 (cellBytes false 0))))) =
+      bytes_at C .whole (offset_by p 11) 5 unset := pad 11 5 (by decide)
+  rw [front,payload,pad0,pad1,rest,RefCell.readers]
+  simp only [List.append_nil,List.length_nil,
+    given_eq_true _ (by decide : ([0,1] : List Nat).Nodup ∧ 0 < 2 ^ 63)]
+  simp only [RefCell.permits,sep_emp,emptyTail]
+  ac_rfl
+
+private def mainEffect (C : Type) : Effect C :=
+  Effect.exact [] (.scalar .bool) [] (.bool true) emp emp
+
+private def api (C : Type) (callee : Callee) (e : Effect C) : Prop :=
+  (callee = ⟨0,[]⟩ ∧ e = mainEffect C)
+  ∨ (callee = ⟨12,[]⟩ ∧ e = abi.newEffect C (payloadValue 0))
+  ∨ (callee = ⟨19,[]⟩ ∧ ∃ p, e = abi.dropEffect C p)
+  ∨ ∃ p, RefCell.SharedRegistered shared (permit C p) D sharedImports callee e
+
+private def library (id : Nat) (vs : List Value) (_ : Concrete) : Code Value :=
+  if id = 12 then abi.construct vs
+  else if id = 19 then RefCell.dropGuard vs
+  else match sharedImports id with
+    | some method => shared.provider method vs
+    | none => node .fault
+
+private def program : Program := {caller.image.program with foreign := library}
+
+private abbrev logic (interpret : C → Pred C) (claims : RunClaims) :=
+  (Stored.setting interpret D claims (effectContracts D (api C))).logic
+
+private theorem no_local_body {id : Nat} (neq : id ≠ 0) :
+    program.functions id = none := by
+  change (Std.HashMap.ofList (caller.image.functions.map fun f => (f.id,f.item)))[id]? = none
+  apply Std.HashMap.getElem?_ofList_of_contains_eq_false
+  have ids : caller.image.functions.map (·.id) = [0] := by decide +kernel
+  simp [List.map_map,Function.comp_def,ids,neq]
+
+private theorem imported {C : Type} {p : Pointer} {callee : Callee} {e : Effect C}
+    (known : RefCell.SharedRegistered shared (permit C p) D sharedImports callee e) :
+    callee.id ≠ 0 ∧ callee.id ≠ 12 ∧ callee.id ≠ 19 := by
+  have nonempty : sharedImports callee.id ≠ none := by cases known <;> simp [*]
+  exact ⟨fun h => nonempty (h ▸ rfl),fun h => nonempty (h ▸ rfl),fun h => nonempty (h ▸ rfl)⟩
+
+private theorem provider_meets (interpret : C → Pred C) (claims : RunClaims) (me : Nat)
+    {callee : Callee} {vs : List Value} {result : Concrete}
+    (row : (effectContracts D (api C)).Ghost (.call callee vs result))
+    (selected : (callee = ⟨12,[]⟩ ∧ row.val = abi.newEffect C (payloadValue 0))
+      ∨ (callee = ⟨19,[]⟩ ∧ ∃ p, row.val = abi.dropEffect C p)
+      ∨ ∃ p, RefCell.SharedRegistered shared (permit C p) D sharedImports callee row.val) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ (L.pre me (.call callee vs result) row)
+      (enter program (.call callee vs result)) (L.post me (.call callee vs result) row) := by
+  intro L
+  let O := L.obligations me []
+  rcases selected with ⟨rfl,selected⟩ | ⟨rfl,p,selected⟩ | ⟨p,selected⟩
+  · obtain ⟨e,_,resultEq,_⟩ := row
+    change e = _ at selected
+    change result = e.result at resultEq
+    subst e result
+    rw [enter,no_local_body (by decide : 12 ≠ 0)]
+    apply Triple.reserve (room := .for_frame) (Bind.root_node _)
+    change Triple L ⟨me,partial_fold⟩ (given (vs = [payloadValue 0]) emp ∗ O)
+      (abi.construct vs) _
+    apply RefCell.meets_exact ⟨by unfold HasLayout; with_unfolding_all rfl,_,encode_new 0 (by decide)⟩
+    exact Triple.ret (fun _ _ h => ⟨rfl,h⟩)
+  · obtain ⟨e,_,resultEq,_⟩ := row
+    change e = _ at selected
+    change result = e.result at resultEq
+    subst e result
+    rw [enter,no_local_body (by decide : 19 ≠ 0)]
+    apply Triple.reserve (room := .for_frame) (Bind.root_node _)
+    change Triple L ⟨me,partial_fold⟩
+      (given (RefCell.flagPointer vs = some p) (RefCell.flag C p true) ∗ O)
+      (RefCell.dropGuard vs)
+      (fun w => given (HasType D (.scalar .unit) w ∧ w = .unit) (RefCell.flag C p false ∗ O))
+    rw [RefCell.factor_fact]
+    apply Rust.Proofs.with_fact
+    intro ok
+    simp only [RefCell.dropGuard,ok]
+    apply Bind.consequence (entails_refl _) (RefCell.release (claims := claims) rfl)
+    rintro _ _ _ ⟨rfl,h⟩
+    exact ⟨⟨⟨rfl,_,rfl⟩,rfl⟩,h⟩
+  · obtain ⟨outside,notNew,notDrop⟩ := imported selected
+    rw [enter,no_local_body outside]
+    apply Triple.reserve (room := .for_frame) (Bind.root_node _)
+    change Triple L _ _ (library callee.id vs result) _
+    simp only [library,notNew,notDrop,ite_false]
+    exact RefCell.shared_meets interpret
+      (fun p bounds busy => typed_result ((abi_bounds p).mpr bounds) busy)
+      (fun p bounds => typed_guard ((abi_bounds p).mpr bounds) true) row selected
+
+private def pc (l : Locals) (k : Nat) := put l 26 (.int .u32 (.pos k))
+
+private def scopes : List (Nat × Ty) :=
+  [(1,.generic 12),(2,.generic 13),(4,.generic 13),(6,.generic 15),(9,.generic 14),
+    (10,.generic 15),(13,.generic 14),(14,.generic 15),(17,.generic 14)]
+
+private def underScopes : List (Nat × Ty) → Body → Body
+  | [], b => b
+  | (i,t) :: tail, b => .seq (.with_storage i t (underScopes tail b)) .skip
+
+private def loopArms : Body → Arms
+  | .seq (.with_storage _ _ inner) .skip => loopArms inner
+  | .seq _ (.seq (.loop (.seq (.switch _ arms) .skip)) .skip) => arms
+  | _ => .otherwise .skip
+
+private def arms := loopArms target.body
+private def dispatchBody := Rust.Transfers.dispatch 26 arms
+private abbrev arm (k : Nat) := blockAt k arms
+
+private theorem exact_body :
+    target.body = underScopes scopes (.seq (toBlock 26 0) (.seq (.loop dispatchBody) .skip)) := by
+  with_unfolding_all rfl
+
+private theorem choose_arm {L : Logic (space C)} {c : Claim} {P : Pred C}
+    {Q : Flow → Pred C} {l : Locals} {n : Nat}
+    (read : l 26 = some (.int .u32 (.pos n))) (bound : n < 2 ^ 32)
+    (proof : Triple L c P (run (arm n) l) Q) :
+    Triple L c P (run dispatchBody l) Q := by
+  apply dispatch_step (F := frame) read _ proof
+  change some (n % 2 ^ 32) = some n
+  rw [Nat.mod_eq_of_lt bound]
+
+private theorem next_pc {L : Logic (space C)} {c : Claim} {P : Pred C} {l : Locals} {k : Nat}
+    (bound : k < 2 ^ 32) :
+    Triple L c P (run (.seq (toBlock 26 k) .skip) l) (exactFlow (.normally (pc l k)) P) := by
+  apply pure_step (frame := frame) rfl
+    (run_toBlock (F := frame) (l := l) (pc := 26) (by with_unfolding_all rfl) bound)
+  exact Triple.ret (fun _ _ h => ⟨rfl,h⟩)
+
+
+private def putBody (i dst slot id next : Nat) (t : Ty) : Body :=
+  .seq (.assign i (.address_of (home 1 (.generic 12))))
+    (.seq (.call dst (.function id []) [.copy i])
+      (.seq (.store (home slot t) (.copy dst)) (.seq (toBlock 26 next) .skip)))
+
+private def putLocals (l : Locals) (p : Pointer) (i dst next : Nat) (v : Value) : Locals :=
+  pc (put (put l i (.ptr p)) dst v) next
+
+private theorem call_store {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {P S R : Pred C} {l : Locals} {p q : Pointer} {old bytes : Bytes} {t : Ty} {ty : Concrete}
+    {i dst slot id next : Nat} {e : Effect C} {v : Value}
+    (cell : l 1 = some (.ptr p)) (destSlot : l slot = some (.ptr q))
+    (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (distinct : slot ≠ i ∧ slot ≠ dst)
+    (ptr : local_type frame i = some (.scalar .non_null))
+    (result : local_type frame dst = some e.result) (concreteTy : concrete ctx t = some ty)
+    (layout : HasLayout D ty) (shape : (layout_for D ty).size = 16 ∧ (layout_for D ty).align = 8)
+    (encode : (layout_for D ty).encode 0 v = some bytes)
+    (plain : has_nan v = false)
+    (registered : api C ⟨id,[]⟩ e) (args : ArgumentTypes D e.params [.ptr p])
+    (before : Entails P (e.pre [.ptr p]))
+    (after : ∀ w, e.rule.Holds D e.result [.ptr p] w → w = v ∧ Entails (e.post [.ptr p] w) S)
+    (k : next < 2 ^ 32) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ ((P ∗ (contents C q old ∗ R)) ∗ Ledger L me)
+      (run (putBody i dst slot id next t) l)
+      (exactFlow (.normally (putLocals l p i dst next v))
+        ((S ∗ (contents C q bytes ∗ R)) ∗ Ledger L me)) := by
+  intro L
+  let O := Ledger L me
+  let y := put l i (.ptr p)
+  let x := put y dst v
+  have place := locate_home (frame := frame) (ty := .generic 12) (t := cellType) cell
+    (by with_unfolding_all rfl)
+  have addr : evaluate ctx l (.address_of (home 1 (.generic 12))) = gives (.ptr p) := by
+    rw [evaluate,place.resolve]
+  have typedPtr := Rust.Storage.address_type (D := D) bounds.1
+    (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
+  unfold putBody
+  apply pure_step (frame := frame) (l' := y) rfl (assign_value ptr typedPtr addr (fun _ => rfl))
+  have call := call_step (frame := frame) (interpret := interpret) (claims := claims)
+    (l := y) (me := me) (dst := dst) (args := [.copy i]) (R := contents C q old ∗ R)
+    (value := v) (vs := [.ptr p])
+    (by simp [Denotation.read,y,put,Denotation.update,eqb,Language.traverse,Language.bind])
+    result registered args (Assertions.frame before (entails_refl _)) (fun w exactV =>
+      let ⟨same,back⟩ := after w exactV
+      ⟨same,Assertions.frame back (entails_refl _)⟩)
+  apply sequencing (frame := frame) rfl call
+  have loadSlot : x slot = some (.ptr q) := by
+    simpa [x,y,put,Denotation.update,eqb,distinct.1,distinct.2] using destSlot
+  have storedAt := locate_home (frame := frame) loadSlot concreteTy
+  have get : Denotation.read ctx x (.copy dst) = some v := by
+    simp [Denotation.read,x,put,Denotation.update,eqb]
+  have write := store_at (frame := frame) storedAt get encode layout shape.1 shape.2
+  let keep := S ∗ R ∗ O
+  have store := store_step (frame := frame) (L := L) (claims := claims)
+    (c := ⟨me,partial_fold⟩) (R := keep) (xs := old) rfl aligned
+    (by rw [get]; exact plain) write
+  have swap (b : Bytes) :
+      (S ∗ (contents C q b ∗ R)) ∗ O = contents C q b ∗ keep := by
+    unfold keep
+    ac_rfl
+  change Triple L _ ((S ∗ (contents C q old ∗ R)) ∗ O) _ _
+  rw [swap old]
+  apply sequencing (frame := frame) rfl store
+  change Triple L _ (contents C q bytes ∗ keep) _ _
+  rw [← swap bytes]
+  exact next_pc k
+
+private theorem init_block {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p : Pointer} {old : Bytes}
+    (cell : l 1 = some (.ptr p)) (align : p.address % 8 = 0) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ ((contents C p old ∗ R) ∗ Ledger L me)
+      (run (arm 0) l)
+      (exactFlow (.normally (pc (put l 25 (newCell (payloadValue 0))) 1))
+        ((contents C p (cellBytes false 0) ∗ R) ∗ Ledger L me)) := by
+  intro L
+  let P := contents C p old ∗ R
+  have arg : HasType D payloadType (payloadValue 0) :=
+    ⟨by unfold HasLayout; with_unfolding_all rfl,_,encode_payload 0 (by decide)⟩
+  have registered : api C ⟨12,[]⟩ (abi.newEffect C (payloadValue 0)) :=
+    .inr (.inl ⟨rfl,rfl⟩)
+  have call := call_step (frame := frame) (interpret := interpret) (claims := claims)
+    (l := l) (me := me) (dst := 25) (args := [.constant payloadTy 0]) (R := P)
+    (P := P) (S := P) (value := newCell (payloadValue 0))
+    (vs := [payloadValue 0]) (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    registered (.cons arg .nil)
+    (by
+      change Entails P (given ([payloadValue 0] = [payloadValue 0]) emp ∗ P)
+      rw [given_eq_true emp rfl,emp_sep]; exact entails_refl _)
+    (fun _ exactV => ⟨exactV,by change Entails (emp ∗ P) P; rw [emp_sep]; exact entails_refl _⟩)
+  with_unfolding_all
+    change Triple L _ _ (run (.seq (.call 25 (.function 12 []) [.constant payloadTy 0]) _) l) _
+  apply sequencing (frame := frame) rfl call
+  let x := put l 25 (newCell (payloadValue 0))
+  have access : Located frame x (home 1 (.generic 12)) p cellType :=
+    locate_home (by exact cell) (by with_unfolding_all rfl)
+  have write := store_at (frame := frame) access (op := .copy 25) (by with_unfolding_all rfl)
+    (encode_new 0 (by decide)) (by unfold HasLayout; with_unfolding_all rfl)
+    (n := 16) (by with_unfolding_all rfl) (a := 8) (by with_unfolding_all rfl)
+  have store := store_step (frame := frame) (L := L) (claims := claims) (c := ⟨me,partial_fold⟩)
+    (R := R ∗ Ledger L me) (xs := old) rfl align (by with_unfolding_all rfl) write
+  change Triple L _ ((contents C p old ∗ R) ∗ Ledger L me)
+    (run (.seq (.store (home 1 (.generic 12)) (.copy 25)) _) x) _
+  rw [sep_assoc]
+  apply sequencing (frame := frame) rfl store
+  change Triple L _ (contents C p (cellBytes false 0) ∗ (R ∗ Ledger L me)) _ _
+  rw [← sep_assoc]
+  exact next_pc (k := 1) (by decide)
+
+private def checkBody (slot tag intermediate index no yes : Nat) : Body :=
+  let branches := Arms.arm [1] (.seq (toBlock 26 no) .skip)
+    (.arm [0] (.seq (toBlock 26 yes) .skip) (.otherwise (.seq (toBlock 26 18) .skip)))
+  .seq (.assign tag (.variant_at (home slot (.generic 15))))
+    (.seq (.assign intermediate (.truncating_cast (.int .u32) .isize (.copy tag)))
+      (.seq (.assign index (.operand (.copy intermediate))) (Rust.Transfers.dispatch index branches)))
+
+private def checkLocals (l : Locals) (tag intermediate index variant next : Nat) : Locals :=
+  pc (put (put (put l tag (.int .u32 (.pos variant))) intermediate (.int .i64 (.pos variant)))
+    index (.int .i64 (.pos variant))) next
+
+private theorem choose_tag {p : Pointer} (bounds : InBounds p) (failed : Bool) :
+    read_variant (shape resultType) x86_64
+      (overwrite (range 0 8) (if failed then errorBytes else guardBytes p) unset) =
+        some (if failed then 1 else 0) := by
+  cases failed
+  · have read := Rust.References.Write.read_number_at x86_64.endianness 8 (p.address + 8)
+      p.provenance (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 8 ≤ 16) _) bounds.2)
+      (overwrite (range 0 8) (guardBytes p) unset) (fun i hi => by
+        rw [overwrite,within_range (n := 8) (Nat.zero_le i) (by omega)]
+        change guardBytes p i = _
+        exact guard_pointer_at p i hi)
+    have size : (shape resultType).tag.size = 8 := by with_unfolding_all rfl
+    have tags : (shape resultType).tags = [none,some 0] := by with_unfolding_all rfl
+    have u : (shape resultType).untagged = some 0 := by with_unfolding_all rfl
+    change read_variant (shape resultType) x86_64 (overwrite (range 0 8) (guardBytes p) unset) = _
+    rw [read_variant,size,read]
+    simp [Language.bind,variant_of_tag,tags,u,index_of_tag,is_number,eqb]
+  · with_unfolding_all rfl
+
+private theorem tag_load {L : Logic (space C)} {claims : RunClaims} {c : Claim}
+    {R : Pred C} {l : Locals} {p q : Pointer} {slot tag : Nat}
+    (machine : L.machine_state = machine_state C claims)
+    (stored : l slot = some (.ptr q)) (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (dest : local_type frame tag = some (.scalar (.int .u32))) (failed : Bool) :
+    let xs := if failed then errorBytes else guardBytes p
+    Triple L c (contents C q xs ∗ R) (step (.assign tag (.variant_at (home slot (.generic 15)))) l)
+      (exactFlow (.normally (put l tag (.int .u32 (.pos (if failed then 1 else 0)))))
+        (contents C q xs ∗ R)) := by
+  intro xs
+  let rv := Rvalue.variant_at (home slot (.generic 15))
+  let decode := fun data => Language.bind (read_variant (shape resultType) x86_64 data)
+    (fun n => some (Value.int .u32 (.pos n)))
+  have loc := locate_home (frame := frame) (ty := .generic 15) (t := resultType) stored
+    (by with_unfolding_all rfl)
+  have action : evaluate ctx l rv = Denotation.performs (on_memory (.load q 8 8)) decode := by
+    unfold rv
+    rw [evaluate,loc.resolve]
+    with_unfolding_all rfl
+  let rest := bytes_at C .whole (offset_by q 8) 8 (from_offset 8 xs) ∗ R
+  have read := read_step (frame := frame) (c := c) (R := rest) (i := tag) (xs := xs)
+    machine aligned action rfl (by
+      change decode _ = _
+      unfold decode
+      rw [choose_tag bounds failed]
+      rfl) dest (block_number (F := frame) (by cases failed <;> decide)).2
+  have split : contents C q xs ∗ R = bytes_at C .whole q 8 xs ∗ rest := by
+    rw [contents,Rust.References.bytes_append C .whole q 8 8,sep_assoc]
+  rw [split]
+  exact read
+
+private theorem check_block {L : Logic (space C)} {claims : RunClaims} {c : Claim}
+    {R : Pred C} {l : Locals} {p q : Pointer} {slot tag intermediate index no yes : Nat}
+    (machine : L.machine_state = machine_state C claims)
+    (stored : l slot = some (.ptr q)) (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (destTag : local_type frame tag = some (.scalar (.int .u32)))
+    (destCast : local_type frame intermediate = some (.scalar (.int .i64)))
+    (destIndex : local_type frame index = some (.scalar (.int .i64)))
+    (noBits : no < 2 ^ 32) (yesBits : yes < 2 ^ 32) (failed : Bool) :
+    let xs := if failed then errorBytes else guardBytes p
+    Triple L c (contents C q xs ∗ R) (run (checkBody slot tag intermediate index no yes) l)
+      (exactFlow (.normally (checkLocals l tag intermediate index (if failed then 1 else 0)
+        (if failed then no else yes))) (contents C q xs ∗ R)) := by
+  intro xs
+  let variant := if failed then 1 else 0
+  let value := Value.int .i64 (.pos variant)
+  let lt := put l tag (.int .u32 (.pos variant))
+  let li := put lt intermediate value
+  let ls := put li index value
+  unfold checkBody
+  apply sequencing (frame := frame) rfl (tag_load machine stored bounds aligned destTag failed)
+  have good : HasType D (.scalar (.int .i64)) value := by
+    cases failed <;> exact ⟨by unfold HasLayout; with_unfolding_all rfl,_,by with_unfolding_all rfl⟩
+  have conv : evaluate ctx lt (.truncating_cast (.int .u32) .isize (.copy tag)) = gives value := by
+    have v : lt tag = some (.int .u32 (.pos variant)) := by simp [lt,put,Denotation.update,eqb]
+    simp only [evaluate,cast_by,Denotation.read_as,Denotation.read,v,Language.bind]
+    cases failed <;> with_unfolding_all rfl
+  apply pure_step (frame := frame) rfl (assign_value destCast good conv (fun _ => rfl))
+  have copy : evaluate ctx li (.operand (.copy intermediate)) = gives value := by
+    simp [evaluate,Denotation.read,li,put,Denotation.update,eqb]
+  apply pure_step (frame := frame) rfl (assign_value destIndex good copy (fun _ => rfl))
+  have atIndex : ls index = some value := by simp [ls,put,Denotation.update,eqb]
+  cases failed
+  · apply dispatch_step (F := frame) (pc := index) (k := 0) atIndex rfl
+    exact next_pc yesBits
+  · apply dispatch_step (F := frame) (pc := index) (k := 1) atIndex rfl
+    exact next_pc noBits
+
+
+private def dropBody (slot loaded dst id next : Nat) (t : Ty) : Body :=
+  .seq (.assign loaded (.load (home slot t)))
+    (.seq (.call dst (.function id []) [.copy loaded]) (.seq (toBlock 26 next) .skip))
+
+private def dropLocals (l : Locals) (p : Pointer) (reader : Bool) (loaded dst next : Nat) : Locals :=
+  pc (put (put l loaded (guardValue reader p)) dst .unit) next
+
+private theorem load_guard {L : Logic (space C)} {claims : RunClaims} {c : Claim}
+    {R : Pred C} {l : Locals} {p q : Pointer} {pl : Place} {i : Nat}
+    (machine : L.machine_state = machine_state C claims)
+    (reader : Bool) (loc : Located frame l pl q (guardType reader)) (bounds : InBounds p)
+    (aligned : q.address % 8 = 0) (dest : local_type frame i = some (guardType reader)) :
+    Triple L c (contents C q (guardBytes p) ∗ R) (step (.assign i (.load pl)) l)
+      (exactFlow (.normally (put l i (guardValue reader p))) (contents C q (guardBytes p) ∗ R)) := by
+  apply read_step (frame := frame) machine aligned
+    (load_at (frame := frame) loc (by cases reader <;> unfold HasLayout <;> with_unfolding_all rfl)
+      (by cases reader <;> with_unfolding_all rfl) (by cases reader <;> with_unfolding_all rfl))
+    rfl _ dest (typed_guard bounds reader)
+  apply decode_guard bounds reader
+  intro i hi
+  rw [overwrite,within_range (n := 16) (Nat.zero_le i) (by omega)]
+  simp [range]
+
+private theorem drop_block {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R P S : Pred C} {l : Locals} {p q : Pointer} {slot loaded dst id next : Nat}
+    {t : Ty} {e : Effect C} (reader : Bool)
+    (stored : l slot = some (.ptr q)) (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (slotType : concrete ctx t = some (guardType reader))
+    (fromSlot : local_type frame loaded = some (guardType reader))
+    (result : local_type frame dst = some e.result)
+    (registered : api C ⟨id,[]⟩ e)
+    (args : ArgumentTypes D e.params [guardValue reader p])
+    (before : Entails P (e.pre [guardValue reader p]))
+    (after : ∀ w, e.rule.Holds D e.result [guardValue reader p] w → w = .unit ∧ Entails (e.post [guardValue reader p] w) S)
+    (k : next < 2 ^ 32) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ ((P ∗ (contents C q (guardBytes p) ∗ R)) ∗ Ledger L me)
+      (run (dropBody slot loaded dst id next t) l)
+      (exactFlow (.normally (dropLocals l p reader loaded dst next))
+        ((S ∗ (contents C q (guardBytes p) ∗ R)) ∗ Ledger L me)) := by
+  intro L
+  let O := Ledger L me
+  let G := contents C q (guardBytes p)
+  let x := put l loaded (guardValue reader p)
+  have loc := locate_home (frame := frame) stored slotType
+  have read := load_guard (L := L) (claims := claims) (c := ⟨me,partial_fold⟩) (R := P ∗ R ∗ O)
+    rfl reader loc bounds aligned fromSlot
+  have reorder : (P ∗ (G ∗ R)) ∗ O = G ∗ P ∗ R ∗ O := by ac_rfl
+  unfold dropBody
+  change Triple L _ ((P ∗ (G ∗ R)) ∗ O) _ _
+  rw [reorder]
+  apply sequencing (frame := frame) rfl read
+  change Triple L _ (G ∗ P ∗ R ∗ O) _ _
+  rw [← reorder]
+  have call := call_step (frame := frame) (interpret := interpret) (claims := claims)
+    (l := x) (me := me) (dst := dst) (args := [.copy loaded]) (R := G ∗ R)
+    (value := .unit)
+    (by simp [Denotation.read,x,put,Denotation.update,eqb,Language.traverse,Language.bind])
+    result registered args (Assertions.frame before (entails_refl _))
+    (fun w exactV => let ⟨same,back⟩ := after w exactV
+      ⟨same,Assertions.frame back (entails_refl _)⟩)
+  apply sequencing (frame := frame) rfl call
+  exact next_pc k
+
+private theorem borrow_block {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p q : Pointer} {old : Bytes} {i dst slot next : Nat}
+    {ticket : Nat} {idle live : List Nat}
+    (cell : l 1 = some (.ptr p)) (destSlot : l slot = some (.ptr q))
+    (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (distinct : slot ≠ i ∧ slot ≠ dst)
+    (ptr : local_type frame i = some (.scalar .non_null))
+    (result : local_type frame dst = some (guardType true))
+    (fits : live.length + 1 < 2 ^ 63) (k : next < 2 ^ 32) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩
+      ((RefCell.readers (permit C p) p (ticket :: idle) live ∗ (contents C q old ∗ R)) ∗ L.obligations me [])
+      (run (putBody i dst slot 13 next (.generic 13)) l)
+      (exactFlow (.normally (putLocals l p i dst next (guardValue true p)))
+        (((RefCell.readers (permit C p) p idle (ticket :: live) ∗ permit C p ticket) ∗
+          (contents C q (guardBytes p) ∗ R)) ∗ L.obligations me [])) := by
+  have registered : api C ⟨13,[]⟩ (shared.borrowEffect (permit C p) p ticket idle live) :=
+    .inr (.inr (.inr ⟨p,.borrow rfl idle live ((abi_bounds p).mp bounds) fits⟩))
+  have typedPtr := Rust.Storage.address_type (D := D) bounds.1
+    (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
+  apply call_store cell destSlot bounds aligned distinct ptr result (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl) (by constructor <;> with_unfolding_all rfl)
+    (encode_guard bounds true) rfl registered (.cons typedPtr .nil) _ _ k
+  · rw [show (shared.borrowEffect (permit C p) p ticket idle live).pre [.ptr p] =
+        given ([Value.ptr p] = [.ptr p]) (RefCell.readers (permit C p) p (ticket :: idle) live) from rfl,
+      given_eq_true _ rfl]
+    exact entails_refl _
+  · exact fun _ h => ⟨h,entails_refl _⟩
+
+private theorem try_block {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p q : Pointer} {old : Bytes} {i dst slot next : Nat}
+    {idle live : List Nat}
+    (cell : l 1 = some (.ptr p)) (destSlot : l slot = some (.ptr q))
+    (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (distinct : slot ≠ i ∧ slot ≠ dst)
+    (ptr : local_type frame i = some (.scalar .non_null))
+    (result : local_type frame dst = some resultType)
+    (k : next < 2 ^ 32) :
+    let L := logic interpret claims
+    let state := if live.isEmpty then RefCell.flag C p true ∗ RefCell.permits (permit C p) idle
+      else RefCell.readers (permit C p) p idle live
+    let bytes := if live.isEmpty then guardBytes p else errorBytes
+    Triple L ⟨me,partial_fold⟩
+      ((RefCell.readers (permit C p) p idle live ∗ (contents C q old ∗ R)) ∗ L.obligations me [])
+      (run (putBody i dst slot 14 next (.generic 15)) l)
+      (exactFlow (.normally (putLocals l p i dst next (borrowResult p (!live.isEmpty))))
+        ((state ∗ (contents C q bytes ∗ R)) ∗ L.obligations me [])) := by
+  intro L state bytes
+  have enc : (layout_for D resultType).encode 0 (borrowResult p (!live.isEmpty)) = some bytes := by
+    cases live
+    · exact encode_result bounds
+    · exact errorEncoding p
+  have plain : has_nan (borrowResult p (!live.isEmpty)) = false := by cases live <;> rfl
+  have registered : api C ⟨14,[]⟩ (shared.writerEffect (permit C p) p idle live) :=
+    .inr (.inr (.inr ⟨p,.writer rfl idle live ((abi_bounds p).mp bounds)⟩))
+  have typedPtr := Rust.Storage.address_type (D := D) bounds.1
+    (Nat.lt_of_le_of_lt (Nat.le_add_right ..) bounds.2)
+  apply call_store cell destSlot bounds aligned distinct ptr result (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl) (by constructor <;> with_unfolding_all rfl)
+    enc plain registered (.cons typedPtr .nil) _ _ k
+  · rw [show (shared.writerEffect (permit C p) p idle live).pre [.ptr p] =
+        given ([Value.ptr p] = [.ptr p]) (RefCell.readers (permit C p) p idle live) from rfl,
+      given_eq_true _ rfl]
+    exact entails_refl _
+  · exact fun _ h => ⟨h,entails_refl _⟩
+
+private theorem drop_reader_block {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p q : Pointer} {slot loaded dst id next : Nat}
+    {ticket : Nat} {idle left right : List Nat}
+    (stored : l slot = some (.ptr q)) (bounds : InBounds p) (aligned : q.address % 8 = 0)
+    (fromSlot : local_type frame loaded = some (guardType true))
+    (result : local_type frame dst = some (.scalar .unit))
+    (which : sharedImports id = some .drop) (k : next < 2 ^ 32) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩
+      (((RefCell.readers (permit C p) p idle (left ++ ticket :: right) ∗ permit C p ticket) ∗
+        (contents C q (guardBytes p) ∗ R)) ∗ L.obligations me [])
+      (run (dropBody slot loaded dst id next (.generic 13)) l)
+      (exactFlow (.normally (dropLocals l p true loaded dst next))
+        ((RefCell.readers (permit C p) p (ticket :: idle) (left ++ right) ∗
+          (contents C q (guardBytes p) ∗ R)) ∗ L.obligations me [])) := by
+  have registered : api C ⟨id,[]⟩ (shared.readerDropEffect (permit C p) p ticket idle left right) :=
+    .inr (.inr (.inr ⟨p,.drop which idle left right⟩))
+  apply drop_block true stored bounds aligned (by with_unfolding_all rfl) fromSlot result
+    registered (.cons (typed_guard bounds true) .nil) _ _ k
+  · change Entails _ (given ([guardValue true p] = [guardValue true p]) _)
+    rw [given_eq_true _ rfl]
+    exact entails_refl _
+  · exact fun _ h => ⟨h,entails_refl _⟩
+
+private def finishBody : Body :=
+  .seq (.assign 46 (.load (.field_of (home 14 (.generic 15)) 0 0)))
+    (.seq (.assign 47 (.operand (.copy 46)))
+      (.seq (.store (home 17 (.generic 14)) (.copy 47))
+        (.seq (.assign 0 (.operand (.constant .bool 1)))
+          (dropBody 17 48 22 19 17 (.generic 14)))))
+
+private def finishLocals (l : Locals) (p : Pointer) :=
+  dropLocals (put (put (put l 46 (guardValue false p)) 47 (guardValue false p)) 0 (.bool true))
+    p false 48 22 17
+
+private theorem writer_release {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p r q : Pointer} {old : Bytes}
+    (resultSlot : l 14 = some (.ptr r)) (guardSlot : l 17 = some (.ptr q))
+    (bounds : InBounds p) (ra : r.address % 8 = 0) (qa : q.address % 8 = 0) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩
+      ((RefCell.flag C p true ∗ (contents C r (guardBytes p) ∗ (contents C q old ∗ R))) ∗ L.obligations me [])
+      (run finishBody l)
+      (exactFlow (.normally (finishLocals l p))
+        ((RefCell.flag C p false ∗ (contents C r (guardBytes p) ∗
+          (contents C q (guardBytes p) ∗ R))) ∗ L.obligations me [])) := by
+  intro L
+  let O := Ledger L me
+  let resultMem := contents C r (guardBytes p)
+  let G := contents C q (guardBytes p)
+  let before := RefCell.flag C p true
+  let after := RefCell.flag C p false
+  let carry := before ∗ contents C q old ∗ R ∗ O
+  let pl := Place.field_of (home 14 (.generic 15)) 0 0
+  have base := locate_home (frame := frame) (ty := .generic 15) (t := resultType) resultSlot (by with_unfolding_all rfl)
+  have loc : Located frame l pl r (guardType false) := by
+    constructor
+    · intro k
+      unfold pl
+      rw [with_place,base.resolve]
+      with_unfolding_all rfl
+    · intro _; rfl
+  have read := load_guard (L := L) (claims := claims) (c := ⟨me,partial_fold⟩) (R := carry)
+    (i := 46) rfl false loc bounds ra (by with_unfolding_all rfl)
+  unfold finishBody
+  rw [show (before ∗ (resultMem ∗ (contents C q old ∗ R))) ∗ O = resultMem ∗ carry by
+    unfold carry; ac_rfl]
+  apply sequencing (frame := frame) rfl read
+  let y := put l 46 (guardValue false p)
+  let x := put y 47 (guardValue false p)
+  change Triple L _ _ (run (.seq (.assign 47 (.operand (.copy 46))) _) y) _
+  have copy : evaluate ctx y (.operand (.copy 46)) = gives (guardValue false p) := by
+    with_unfolding_all rfl
+  apply pure_step (frame := frame) (l' := x) rfl
+    (assign_value (F := frame) (b := 47) (by with_unfolding_all rfl)
+      (typed_guard bounds false) copy (fun _ => rfl))
+  have access : Located frame x (home 17 (.generic 14)) q (guardType false) :=
+    locate_home (by exact guardSlot) (by with_unfolding_all rfl)
+  have write := store_at (frame := frame) access (op := .copy 47) (by with_unfolding_all rfl)
+    (encode_guard bounds false) (by unfold HasLayout; with_unfolding_all rfl)
+    (n := 16) (by with_unfolding_all rfl) (a := 8) (by with_unfolding_all rfl)
+  let keep := before ∗ resultMem ∗ R ∗ O
+  have store := store_step (frame := frame) (L := L) (claims := claims) (c := ⟨me,partial_fold⟩)
+    (R := keep) (xs := old) rfl qa (by with_unfolding_all rfl) write
+  change Triple L _ (resultMem ∗ carry)
+    (run (.seq (.store (home 17 (.generic 14)) (.copy 47)) _) x) _
+  rw [show resultMem ∗ carry = contents C q old ∗ keep by unfold carry keep; ac_rfl]
+  apply sequencing (frame := frame) rfl store
+  let z := put x 0 (.bool true)
+  apply pure_step (frame := frame) (l' := z) rfl (by with_unfolding_all rfl)
+  have call := drop_block (interpret := interpret) (claims := claims) (me := me) (R := resultMem ∗ R)
+    (P := before) (S := after) (l := z) (slot := 17) (loaded := 48) (dst := 22) (next := 17) (t := .generic 14)
+    false (by exact guardSlot) bounds qa (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (show api C ⟨19,[]⟩ (abi.dropEffect C p) from .inr (.inr (.inl ⟨rfl,p,rfl⟩)))
+    (.cons (typed_guard bounds false) .nil)
+    (by
+      change Entails before (given (RefCell.flagPointer [guardValue false p] = some p) before)
+      rw [given_eq_true _ (by with_unfolding_all rfl)]; exact entails_refl _)
+    (fun _ h => ⟨h,entails_refl _⟩) (by decide)
+  change Triple L _ (G ∗ keep) _ _
+  rw [show G ∗ keep = (before ∗ (G ∗ (resultMem ∗ R))) ∗ O by unfold keep; ac_rfl]
+  refine Bind.consequence (entails_refl _) call (fun f => ?_)
+  have order : (after ∗ (G ∗ (resultMem ∗ R))) ∗ O = (after ∗ (resultMem ∗ (G ∗ R))) ∗ O := by
+    ac_rfl
+  intro u bank h
+  change (exactFlow (.normally (finishLocals l p)) ((after ∗ (G ∗ (resultMem ∗ R))) ∗ O) f).holds u bank at h
+  rw [order] at h
+  exact h
+
+
+private theorem next_block {L : Logic (space C)} {c : Claim} {P Start S : Pred C}
+    {Q : Flow → Pred C} {l l' : Locals} {k : Nat}
+    (one : Triple L c Start (run (arm k) l) (exactFlow (.normally l') S))
+    (read : l 26 = some (.int .u32 (.pos k))) (bits : k < 2 ^ 32)
+    (reorder : P = Start) (more : Triple L c S (step (.loop dispatchBody) l') Q) :
+    Triple L c P (step (.loop dispatchBody) l) Q := by
+  rw [reorder]
+  exact loop_next (frame := frame) (choose_arm read bits one) more
+
+private theorem read_permits_restored (C : Type) (p : Pointer) (pa : p.address % 8 = 0) :
+    (RefCell.flag C p false ∗ RefCell.permits (permit C p) [0,1]) ∗ emptyTail C p =
+      contents C p (cellBytes false 0) := by
+  rw [permit_cell C p pa,RefCell.readers]
+  simp only [List.append_nil,List.length_nil,
+    given_eq_true _ (by decide : ([0,1] : List Nat).Nodup ∧ 0 < 2 ^ 63)]
+  rfl
+
+private theorem dispatcher {interpret : C → Pred C} {claims : RunClaims} {me : Nat}
+    {R : Pred C} {l : Locals} {p first second two one last writer : Pointer}
+    {bp bf bs bt bo bl bw : Bytes}
+    (hc : l 1 = some (.ptr p)) (hf : l 2 = some (.ptr first))
+    (hs : l 4 = some (.ptr second)) (ht : l 6 = some (.ptr two))
+    (ho : l 10 = some (.ptr one)) (hl : l 14 = some (.ptr last))
+    (hw : l 17 = some (.ptr writer))
+    (bounds : InBounds p) (pa : p.address % 8 = 0)
+    (fa : first.address % 8 = 0) (sa : second.address % 8 = 0)
+    (ta : two.address % 8 = 0) (oa : one.address % 8 = 0)
+    (la : last.address % 8 = 0) (wa : writer.address % 8 = 0) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩
+      ((contents C p bp ∗ (contents C first bf ∗ contents C second bs ∗ contents C two bt ∗
+        contents C one bo ∗ contents C last bl ∗ contents C writer bw ∗ R)) ∗ L.obligations me [])
+      (step (.loop dispatchBody) (pc l 0))
+      (exactFlow (.returning (.bool true))
+        ((contents C p (cellBytes false 0) ∗ (contents C first (guardBytes p) ∗
+          contents C second (guardBytes p) ∗ contents C two errorBytes ∗ contents C one errorBytes ∗
+          contents C last (guardBytes p) ∗ contents C writer (guardBytes p) ∗ R)) ∗ L.obligations me [])) := by
+  intro L
+  let O := Ledger L me
+  let K := emptyTail C p ∗ R
+  let S (idle live : List Nat) := RefCell.readers (permit C p) p idle live
+  let F0 := contents C first bf
+  let F1 := contents C first (guardBytes p)
+  let G0 := contents C second bs
+  let G1 := contents C second (guardBytes p)
+  let T0 := contents C two bt
+  let T1 := contents C two errorBytes
+  let U0 := contents C one bo
+  let U1 := contents C one errorBytes
+  let V0 := contents C last bl
+  let V1 := contents C last (guardBytes p)
+  let W0 := contents C writer bw
+  let W1 := contents C writer (guardBytes p)
+  let l0 := pc l 0
+  let l1 := pc (put l0 25 (newCell (payloadValue 0))) 1
+  let l2 := putLocals l1 p 3 27 2 (guardValue true p)
+  let l3 := putLocals l2 p 5 28 3 (guardValue true p)
+  let l4 := putLocals l3 p 7 29 4 (borrowResult p true)
+  let l6 := checkLocals l4 30 8 31 1 6
+  let l7 := dropLocals l6 p true 35 19 7
+  let l8 := putLocals l7 p 11 36 8 (borrowResult p true)
+  let l10 := checkLocals l8 37 12 38 1 10
+  let l11 := dropLocals l10 p true 42 21 11
+  let l12 := putLocals l11 p 15 43 12 (borrowResult p false)
+  let l13 := checkLocals l12 44 16 45 0 13
+  let l17 := finishLocals l13 p
+  apply next_block (init_block (interpret := interpret) (claims := claims) (me := me) (l := l0)
+    (by exact hc) pa) rfl (by decide) rfl
+  have opened :
+      (contents C p (cellBytes false 0) ∗ (F0 ∗ G0 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ R)) ∗ O =
+        ((S [0,1] [] ∗ emptyTail C p) ∗ (F0 ∗ G0 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ R)) ∗ O := by
+    rw [permit_cell C p pa]
+  refine Bind.consequence (Read.entails_of_eq opened) ?_ (fun _ => entails_refl _)
+  have b1 := borrow_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l1) (old := bf) (i := 3) (dst := 27) (slot := 2) (next := 2)
+    (ticket := 0) (idle := [1]) (live := []) (R := G0 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)
+    (by exact hc) (by exact hf) bounds fa (by decide)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by decide) (by decide)
+  apply next_block (k := 1) b1 rfl (by decide)
+  · change _ = (S [0,1] [] ∗ (F0 ∗ G0 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    unfold K
+    ac_rfl
+  have b2 := borrow_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l2) (old := bs) (i := 5) (dst := 28) (slot := 4) (next := 3)
+    (ticket := 1) (idle := []) (live := [0]) (R := permit C p 0 ∗ F1 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)
+    (by exact hc) (by exact hs) bounds sa (by decide)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by decide) (by decide)
+  apply next_block (k := 2) b2 rfl (by decide)
+  · change ((S [1] [0] ∗ permit C p 0) ∗ (F1 ∗ G0 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      (S [1] [0] ∗ (G0 ∗ permit C p 0 ∗ F1 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  have b3 := try_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l3) (old := bt) (i := 7) (dst := 29) (slot := 6) (next := 4)
+    (idle := []) (live := [1,0]) (R := permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K)
+    (by exact hc) (by exact ht) bounds ta (by decide)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by decide)
+  apply next_block (k := 3) b3 rfl (by decide)
+  · change ((S [] [1,0] ∗ permit C p 1) ∗ (G1 ∗ permit C p 0 ∗ F1 ∗ T0 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      (S [] [1,0] ∗ (T0 ∗ permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  have b4 := check_block (L := L) (claims := claims) (c := ⟨me,partial_fold⟩)
+    (l := l4) (slot := 6) (tag := 30) (intermediate := 8) (index := 31) (no := 6) (yes := 5)
+    (R := (S [] [1,0] ∗ permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K) ∗ O)
+    rfl (by exact ht) bounds ta (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by decide) (by decide) true
+  apply next_block (k := 4) b4 rfl (by decide)
+  · change (S [] [1,0] ∗ (T1 ∗ permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      T1 ∗ ((S [] [1,0] ∗ permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K) ∗ O)
+    ac_rfl
+  have b6 := drop_reader_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l6) (slot := 4) (loaded := 35) (dst := 19) (id := 16) (next := 7)
+    (ticket := 1) (idle := []) (left := []) (right := [0])
+    (R := permit C p 0 ∗ F1 ∗ T1 ∗ U0 ∗ V0 ∗ W0 ∗ K)
+    (by exact hs) bounds sa (by with_unfolding_all rfl) (by with_unfolding_all rfl) rfl (by decide)
+  apply next_block (k := 6) b6 rfl (by decide)
+  · change T1 ∗ ((S [] [1,0] ∗ permit C p 0 ∗ permit C p 1 ∗ F1 ∗ G1 ∗ U0 ∗ V0 ∗ W0 ∗ K) ∗ O) =
+      ((S [] [1,0] ∗ permit C p 1) ∗ (G1 ∗ permit C p 0 ∗ F1 ∗ T1 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  have b7 := try_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l7) (old := bo) (i := 11) (dst := 36) (slot := 10) (next := 8)
+    (idle := [1]) (live := [0]) (R := permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K)
+    (by exact hc) (by exact ho) bounds oa (by decide)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by decide)
+  apply next_block (k := 7) b7 rfl (by decide)
+  · change (S [1] [0] ∗ (G1 ∗ permit C p 0 ∗ F1 ∗ T1 ∗ U0 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      (S [1] [0] ∗ (U0 ∗ permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  have b8 := check_block (L := L) (claims := claims) (c := ⟨me,partial_fold⟩)
+    (l := l8) (slot := 10) (tag := 37) (intermediate := 12) (index := 38) (no := 10) (yes := 9)
+    (R := (S [1] [0] ∗ permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K) ∗ O)
+    rfl (by exact ho) bounds oa (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by decide) (by decide) true
+  apply next_block (k := 8) b8 rfl (by decide)
+  · change (S [1] [0] ∗ (U1 ∗ permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      U1 ∗ ((S [1] [0] ∗ permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K) ∗ O)
+    ac_rfl
+  have b10 := drop_reader_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l10) (slot := 2) (loaded := 42) (dst := 21) (id := 18) (next := 11)
+    (ticket := 0) (idle := [1]) (left := []) (right := [])
+    (R := G1 ∗ T1 ∗ U1 ∗ V0 ∗ W0 ∗ K)
+    (by exact hf) bounds fa (by with_unfolding_all rfl) (by with_unfolding_all rfl) rfl (by decide)
+  apply next_block (k := 10) b10 rfl (by decide)
+  · change U1 ∗ ((S [1] [0] ∗ permit C p 0 ∗ F1 ∗ G1 ∗ T1 ∗ V0 ∗ W0 ∗ K) ∗ O) =
+      ((S [1] [0] ∗ permit C p 0) ∗ (F1 ∗ G1 ∗ T1 ∗ U1 ∗ V0 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  have b11 := try_block (interpret := interpret) (claims := claims) (me := me)
+    (l := l11) (old := bl) (i := 15) (dst := 43) (slot := 14) (next := 12)
+    (idle := [0,1]) (live := []) (R := F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K)
+    (by exact hc) (by exact hl) bounds la (by decide)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl) (by decide)
+  apply next_block (k := 11) b11 rfl (by decide)
+  · change (S [0,1] [] ∗ (F1 ∗ G1 ∗ T1 ∗ U1 ∗ V0 ∗ W0 ∗ K)) ∗ O =
+      (S [0,1] [] ∗ (V0 ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K)) ∗ O
+    ac_rfl
+  let B := RefCell.flag C p true
+  let permits := RefCell.permits (permit C p) [0,1]
+  have b12 := check_block (L := L) (claims := claims) (c := ⟨me,partial_fold⟩)
+    (l := l12) (slot := 14) (tag := 44) (intermediate := 16) (index := 45) (no := 14) (yes := 13)
+    (R := (B ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K) ∗ O)
+    rfl (by exact hl) bounds la (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by decide) (by decide) false
+  apply next_block (k := 12) b12 rfl (by decide)
+  · change ((B ∗ permits) ∗ (V1 ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K)) ∗ O =
+      V1 ∗ ((B ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K) ∗ O)
+    ac_rfl
+  have b13 := writer_release (interpret := interpret) (claims := claims) (me := me)
+    (l := l13) (old := bw) (R := permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ K)
+    (by exact hl) (by exact hw) bounds la wa
+  apply next_block (k := 13) b13 rfl (by decide)
+  · change V1 ∗ ((B ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ W0 ∗ K) ∗ O) =
+      (B ∗ (V1 ∗ (W0 ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ K))) ∗ O
+    ac_rfl
+  let closed := contents C p (cellBytes false 0) ∗ (F1 ∗ G1 ∗ T1 ∗ U1 ∗ V1 ∗ W1 ∗ R)
+  change Triple L _ ((RefCell.flag C p false ∗ (V1 ∗ W1 ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ K)) ∗ O)
+    (step (.loop dispatchBody) l17) _
+  have repack : (RefCell.flag C p false ∗ (V1 ∗ W1 ∗ permits ∗ F1 ∗ G1 ∗ T1 ∗ U1 ∗ K)) ∗ O =
+      closed ∗ O := by
+    unfold K closed permits
+    rw [← read_permits_restored C p pa]
+    ac_rfl
+  rw [repack]
+  have returned : (run (arm 17) l17).raw.out.1 = .ret (.returning (.bool true)) := by
+    with_unfolding_all rfl
+  apply loop_done (frame := frame) (choose_arm (n := 17) rfl (by decide)
+    (Triple.of_ret returned (fun _ _ h => ⟨rfl,h⟩)))
+  exact fun _ _ h => ⟨rfl,h⟩
+
+
+private theorem scoped_body {L : Logic (space C)} {claims : RunClaims} {c : Claim}
+    {l : Locals} {i : Nat} {ty : Ty} {t : Concrete} {body : Body}
+    {P : Pred C} {Q : Flow → Pred C}
+    (machine : L.machine_state = machine_state C claims) (platform : L.target = D.target)
+    (dest : local_type frame i = some (.scalar .non_null))
+    (decl : concrete ctx ty = some t) (valid : HasLayout D t)
+    (size : (layout_for D t).size = 16) (align : (layout_for D t).align = 8)
+    (inside : ∀ p, InBounds p → p.address % 8 = 0 → ∀ xs,
+      Triple L c (inSlot C p xs ∗ P) (run body (put l i (.ptr p)))
+        (fun flow => withSlot C p (Q flow))) :
+    Triple L c P (run (.seq (.with_storage i ty body) .skip) l) Q := by
+  apply trailing_skip (F := frame) rfl
+  exact scope (frame := frame) machine platform dest decl valid size align inside
+
+private theorem caller_body {interpret : C → Pred C} {claims : RunClaims} (me : Nat) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ (Ledger L me) (run target.body (fun _ => none))
+      (exactFlow (.returning (.bool true)) (Ledger L me)) := by
+  intro L
+  let O := Ledger L me
+  have body : target.body = underScopes scopes
+      (.seq (toBlock 26 0) (.seq (.loop dispatchBody) .skip)) := exact_body
+  rw [body]
+  simp only [scopes,underScopes]
+  apply scoped_body (L := L) (claims := claims) (t := cellType) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro p pb pa bp
+  apply scoped_body (L := L) (claims := claims) (t := (guardType true)) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro first _ fa bf
+  apply scoped_body (L := L) (claims := claims) (t := (guardType true)) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro second _ sa bs
+  apply scoped_body (L := L) (claims := claims) (t := resultType) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro two _ ta bt
+  apply scoped_body (L := L) (claims := claims) (t := (guardType false)) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro unused0 _ _ bu0
+  apply scoped_body (L := L) (claims := claims) (t := resultType) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro one _ oa bo
+  apply scoped_body (L := L) (claims := claims) (t := (guardType false)) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro unused1 _ _ bu1
+  apply scoped_body (L := L) (claims := claims) (t := resultType) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro last _ la bl
+  apply scoped_body (L := L) (claims := claims) (t := (guardType false)) rfl rfl
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+    (by unfold HasLayout; with_unfolding_all rfl)
+    (by with_unfolding_all rfl) (by with_unfolding_all rfl)
+  intro writer _ wa bw
+  let l : Locals :=
+    put (put (put (put (put (put (put (put (put (fun _ => none) 1 (.ptr p))
+      2 (.ptr first)) 4 (.ptr second)) 6 (.ptr two)) 9 (.ptr unused0))
+      10 (.ptr one)) 13 (.ptr unused1)) 14 (.ptr last)) 17 (.ptr writer)
+  apply pure_step (frame := frame) (l' := pc l 0) rfl
+    (run_toBlock (F := frame) (pc := 26) (by with_unfolding_all rfl) (n := 0) (by decide))
+  apply trailing_skip (F := frame) rfl
+  let R := stackToken C p ∗ stackToken C first ∗ stackToken C second ∗ stackToken C two ∗
+    stackToken C one ∗ stackToken C last ∗ stackToken C writer ∗
+    inSlot C unused0 bu0 ∗ inSlot C unused1 bu1
+  have trace := dispatcher (interpret := interpret) (claims := claims) (me := me)
+    (l := l) (R := R) (bp := bp) (bf := bf) (bs := bs) (bt := bt) (bo := bo) (bl := bl) (bw := bw)
+    (p := p) (first := first) (second := second) (two := two) (one := one) (last := last) (writer := writer)
+    rfl rfl rfl rfl rfl rfl rfl pb pa fa sa ta oa la wa
+  refine Bind.consequence ?_ trace ?_
+  · change Entails
+      (inSlot C writer bw ∗ inSlot C last bl ∗ inSlot C unused1 bu1 ∗ inSlot C one bo ∗
+        inSlot C unused0 bu0 ∗ inSlot C two bt ∗ inSlot C second bs ∗ inSlot C first bf ∗
+        inSlot C p bp ∗ O) _
+    have order :
+        (inSlot C writer bw ∗ inSlot C last bl ∗ inSlot C unused1 bu1 ∗ inSlot C one bo ∗
+          inSlot C unused0 bu0 ∗ inSlot C two bt ∗ inSlot C second bs ∗ inSlot C first bf ∗
+          inSlot C p bp ∗ O) =
+        (contents C p bp ∗ (contents C first bf ∗ contents C second bs ∗ contents C two bt ∗
+          contents C one bo ∗ contents C last bl ∗ contents C writer bw ∗ R)) ∗ O := by
+      unfold R inSlot
+      ac_rfl
+    rw [order]
+    exact entails_refl _
+  · intro flow
+    let final :=
+      inSlot C writer (guardBytes p) ∗ inSlot C last (guardBytes p) ∗ inSlot C unused1 bu1 ∗
+        inSlot C one errorBytes ∗ inSlot C unused0 bu0 ∗ inSlot C two errorBytes ∗
+        inSlot C second (guardBytes p) ∗ inSlot C first (guardBytes p) ∗ inSlot C p (cellBytes false 0) ∗ O
+    have order :
+        (contents C p (cellBytes false 0) ∗ (contents C first (guardBytes p) ∗
+          contents C second (guardBytes p) ∗ contents C two errorBytes ∗ contents C one errorBytes ∗
+          contents C last (guardBytes p) ∗ contents C writer (guardBytes p) ∗ R)) ∗ O = final := by
+      unfold final R inSlot
+      ac_rfl
+    change Entails (given (flow = .returning (.bool true)) _) _
+    rw [order]
+    rintro v bank ⟨same,owned⟩
+    rcases owned with ⟨a,b,j,w,a1,b1,j1,w1,a2,b2,j2,w2,a3,b3,j3,w3,a4,b4,j4,w4,
+      a5,b5,j5,w5,a6,b6,j6,w6,a7,b7,j7,w7,a8,b8,j8,w8,h⟩
+    exact ⟨guardBytes p,a,b,j,w,guardBytes p,a1,b1,j1,w1,bu1,a2,b2,j2,w2,errorBytes,a3,b3,j3,w3,
+      bu0,a4,b4,j4,w4,errorBytes,a5,b5,j5,w5,guardBytes p,a6,b6,j6,w6,guardBytes p,a7,b7,j7,w7,
+      cellBytes false 0,a8,b8,j8,w8,same,h⟩
+
+private theorem entry_runs (interpret : C → Pred C) (claims : RunClaims) (me : Nat) :
+    let L := logic interpret claims
+    Triple L ⟨me,partial_fold⟩ (Ledger L me)
+      (enter program (.call ⟨0,[]⟩ [] (.scalar .bool)))
+      (fun v => given (v = .bool true) (Ledger L me)) := by
+  intro L
+  have found : program.functions 0 = some target := by with_unfolding_all rfl
+  have decls : program.declarations = D := (Linked.declarations_eq (by decide +kernel)).symm
+  rw [enter,found]
+  change Triple L _ _ (denotation program.declarations target [] [] (.scalar .bool)) _
+  rw [decls,denotation,Denotation.prologue]
+  apply Triple.reserve (room := .for_frame) (Bind.root_node _)
+  have tables : builds_tables target = true := by decide +kernel
+  rw [tables]
+  apply Triple.reserve (room := .for_tables) (Bind.root_node _)
+  have context : context_of D target [] = some ctx := by with_unfolding_all rfl
+  have starts : goes_on ctx target [] (.scalar .bool) = true := by decide +kernel
+  have result : check_result ctx target (.scalar .bool) = some () := by with_unfolding_all rfl
+  rw [context]
+  simp only [or_fault,Bind.pure_bind,starts,cond,result,run_function]
+  have params : only_if (have_types ctx [] target.parameters) (fun i : Nat => ([] : List Value)[i]?) =
+      some (fun _ => none) := by with_unfolding_all rfl
+  rw [params]
+  simp only [Bind.pure_bind]
+  apply Bind.bind_when (caller_body (interpret := interpret) (claims := claims) me)
+  rintro _ rfl
+  have ret : returned_value ctx target.result (.returning (.bool true)) = some (.bool true) := by
+    with_unfolding_all rfl
+  rw [ret]
+  change Triple L _ _ (Trees.pure (Value.bool true)) _
+  exact Triple.ret (fun _ _ h => ⟨rfl,h⟩)
+
+open Rattle.Sep.Adequate
+
+/-- Each library implementation and the emitted caller satisfy the same registry. -/
+theorem linked_bodies (interpret : C → Pred C) (claims : RunClaims)
+    (platform : program.system_calls = claims.system_calls) :
+    Bodies (logic interpret claims) program where
+  target := rfl
+  platform := platform
+  meets := by
+    rintro ⟨callee,vs,result⟩ me row
+    have reg := row.property.1
+    rcases reg with ⟨calleeEq,effectEq⟩ | providers
+    · obtain ⟨e,_,resultEq,args⟩ := row
+      change e = mainEffect C at effectEq
+      change result = e.result at resultEq
+      subst e result callee
+      change ArgumentTypes D [] vs at args
+      cases args
+      let L := logic interpret claims
+      change Triple L ⟨me,partial_fold⟩
+        (given ([] = ([] : List Value)) emp ∗ Ledger L me)
+        (enter program (.call ⟨0,[]⟩ [] (.scalar .bool)))
+        (fun w => given (HasType D (.scalar .bool) w ∧ w = .bool true) (emp ∗ Ledger L me))
+      rw [given_eq_true emp rfl,emp_sep]
+      apply Bind.consequence (entails_refl _) (entry_runs interpret claims me)
+      rintro _ _ _ ⟨rfl,h⟩
+      exact ⟨⟨⟨rfl,_,rfl⟩,rfl⟩,h⟩
+    · exact provider_meets interpret claims me row providers
+
+private def claims : RunClaims where
+  static_pointer _ := none
+  fold := partial_fold
+  is_free _ := false
+  Allowed _ := True
+  system_calls _ := none
+  may_hang _ := false
+  sets_back _ := false
+  Final ending _ := ending = .with_result (.bool true)
+  joins_all := false
+  retires_main := false
+
+private def interpretation : Unit → Pred Unit := fun _ => emp
+
+private theorem initialized :
+    Initialized (support interpretation D claims (effectContracts D (api Unit)))
+      program (.call ⟨0,[]⟩ [] (.scalar .bool)) := by
+  apply Started.initialized
+  apply started (by with_unfolding_all rfl) (fun _ => rfl) trivial
+  let L := logic interpretation claims
+  let O := Ledger L 0
+  let rest := L.all_joined ∗ var Unit .locals 0 (.half .whole) [] ∗ L.vacant_stake 0
+  have split : main_rights L = O ∗ rest := by
+    change L.all_joined ∗ (O ∗ var Unit .locals 0 (.half .whole) []) ∗ _ = _
+    unfold rest
+    ac_rfl
+  let invocation := Invocation.call ⟨0,[]⟩ [] (.scalar .bool)
+  let row : L.Ghost invocation := ⟨mainEffect Unit,.inl ⟨rfl,rfl⟩,rfl,.nil⟩
+  change Entails (main_rights L) (main_call L invocation)
+  rw [split]
+  intro v r owns
+  refine ⟨row,⟨fun _ => rfl,.inl trivial⟩,?_⟩
+  change (free L 0 (meets_row L 0 invocation row (finishes L ⟨0,claims.fold⟩))).holds v r
+  refine under_free 0 ?_ v r (empty_obligations L 0 rest v r owns)
+  unfold meets_row
+  apply Assertions.frame
+  · change Entails O (given ([] = ([] : List Value)) emp ∗ O)
+    rw [given_eq_true emp rfl,emp_sep]
+    exact entails_refl _
+  intro view bank kept w u grow a total together post
+  obtain ⟨⟨_,rfl⟩,returned⟩ := post
+  apply main_finishes (D := D) (interpret := interpretation)
+    (contracts := effectContracts D (api Unit)) (fun _ => rfl)
+  change (main_rights L).holds u total
+  rw [split]
+  change (emp ∗ O).holds u a at returned
+  rw [emp_sep] at returned
+  exact ⟨a,bank,(space Unit).comm together,returned,rest.mono grow ((space Unit).right_unit _) kept⟩
+
+/-- The linked caller and its library providers cannot fault. -/
+theorem caller_no_fault : Rust.NoFault program (.call ⟨0,[]⟩ [] (.scalar .bool)) :=
+  Rust.Proofs.no_fault (linked_bodies interpretation claims rfl) initialized
+
+/-- Every return takes the branch with two failed writer attempts followed by a
+    successful acquisition, as indicated by the caller's `true` result. -/
+theorem caller_returns_true {v : Value} {events : List Event}
+    (returns : Rattle.Machine.MayEnd program (.call ⟨0,[]⟩ [] (.scalar .bool))
+      (.returned v) events) : v = .bool true := by
+  have permitted := (adequate (linked_bodies interpretation claims rfl) initialized).outcome
+    (.returned v) events returns
+  change Ending.with_result v = Ending.with_result (.bool true) at permitted
+  exact Ending.with_result.inj permitted
+
+private def exampleOutcome : Option Rattle.Machine.Outcome := do
+  let initial ← Rattle.Machine.start (.call ⟨0,[]⟩ [] (.scalar .bool))
+    (Rattle.Machine.initial_memory program (Rattle.Machine.placement program))
+  let (outcome, _) ← Rattle.Machine.run program 3000 [] initial
+  return outcome
+
+#guard match exampleOutcome with | some (.returned (.bool true)) => true | _ => false
+
+end Tests.RefCellReaders
